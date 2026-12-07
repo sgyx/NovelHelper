@@ -1,0 +1,281 @@
+// 本卷大纲与写作进度。存在卷对话自己的 chat_metadata 里：一卷一个对话，大纲天然跟着这一卷走，
+// 也不占世界书。每次请求只注入「当前章 + 后两章预告」，不依赖大纲那条消息还在不在上下文里。
+
+import { cardWords, lengthRule, parseWords } from './wordcount.js';
+import { OUTLINE_KEY } from './constants.js';
+import { getLimit, getSettings } from './settings.js';
+import { tailRule } from './archive-tail.js';
+
+export const VOLUME_KEY = 'novel_writing_workflow';
+export const INJECT_KEY = 'novel-writing-workflow-outline';
+const FIELDS = [
+    ['承接', 'carry'],
+    ['必达', 'must'],
+    // 「重场与目标字数」（旧模板）也含「字数」，要让它先匹配到重场
+    ['重场', 'scene'],
+    ['字数', 'words'],
+    ['收章', 'end'],
+];
+const DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const UNITS = { 十: 10, 百: 100, 千: 1000 };
+const NUMBER = '[\\d零〇一二三四五六七八九十百千两]+';
+
+/** 「第十二章」「第 12 章」里的数字。认不出返回 null。 */
+export function parseNumber(text) {
+    const raw = String(text ?? '').trim();
+    if (/^\d+$/.test(raw)) return Number(raw);
+    if (!raw || [...raw].some(char => !(char in DIGITS) && !(char in UNITS))) return null;
+    let total = 0;
+    let digit = 0;
+    for (const char of raw) {
+        if (char in DIGITS) digit = DIGITS[char];
+        else {
+            // 「十二」开头省略了「一」。
+            total += (digit || 1) * UNITS[char];
+            digit = 0;
+        }
+    }
+    return total + digit;
+}
+
+/** 文本里最后一个「第N章」的章号，用来认「第二卷第7章」这类写法里的章。 */
+export function chapterNumberIn(text) {
+    const matches = [...String(text ?? '').matchAll(new RegExp(`第\\s*(${NUMBER})\\s*章`, 'g'))];
+    return matches.length ? parseNumber(matches.at(-1)[1]) : null;
+}
+
+export function volumeNumberIn(text) {
+    const match = String(text ?? '').match(new RegExp(`第\\s*(${NUMBER})\\s*卷`));
+    return match ? parseNumber(match[1]) : null;
+}
+
+/** 回复开头是不是章节标题（允许 Markdown 标题、加粗、「第二卷」前缀）。返回章号或 null。 */
+export function leadingChapter(text) {
+    const head = String(text ?? '').trimStart().split('\n', 3).join('\n');
+    // 后面紧跟「｜」的是章节卡（「第13章｜大比开幕」），不是正文标题：排纲回复的第三行常常就是第一张卡
+    const match = head.match(new RegExp(`^\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*(?:第\\s*${NUMBER}\\s*卷\\s*)?第\\s*(${NUMBER})\\s*章(?!\\s*[｜|])`, 'm'));
+    return match ? parseNumber(match[1]) : null;
+}
+
+function cleanLine(line) {
+    return line.replace(/\*\*/g, '').replace(/^\s*(?:#{1,6}|[-*•>]|\d+[.、])\s*/, '').trim();
+}
+
+/**
+ * 把排纲回复解析成章节卡。格式按「开卷排纲」模板约定，但对模型常见的走样宽容：
+ * Markdown 标题、加粗、全角/半角分隔符、「必达事件」这类加长的字段名都认。
+ * 一张卡至少要有章号和「必达」，否则不算（防止把正文里提到的「第三章」当成卡）。
+ */
+export function parseOutline(text) {
+    const lines = String(text ?? '').split('\n').map(cleanLine);
+    const cards = [];
+    let goal = '';
+    let current = null;
+    let lastField = null;
+    const headRe = new RegExp(`^第\\s*(${NUMBER})\\s*章\\s*(?:[｜|:：\\s]\\s*(.*))?$`);
+    for (const line of lines) {
+        if (!line) {
+            // 空行结束字段续写：否则大纲后面的「以上供参考」之类会被拼进最后一章的收章。
+            lastField = null;
+            continue;
+        }
+        const goalMatch = line.match(/^【?本卷目标】?\s*[｜|:：]?\s*(.+)$/);
+        if (goalMatch && !current) {
+            goal = goalMatch[1].trim();
+            continue;
+        }
+        const head = line.match(headRe);
+        if (head && parseNumber(head[1]) !== null) {
+            current = { number: parseNumber(head[1]), title: (head[2] ?? '').trim(), carry: '', must: '', scene: '', words: '', end: '' };
+            cards.push(current);
+            lastField = null;
+            continue;
+        }
+        if (!current) continue;
+        const field = line.match(/^([^｜|:：]{1,10})[｜|:：]\s*(.*)$/);
+        const key = field && FIELDS.find(([label]) => field[1].includes(label));
+        if (key) {
+            current[key[1]] = field[2].trim();
+            lastField = key[1];
+        } else if (lastField) {
+            // 字段内容换行续写的情况。
+            current[lastField] += `\n${line}`;
+        }
+    }
+    // 字数栏解析成数字；没有字数栏的旧格式从重场描述里认，认不出就是 null（不限制篇幅）。
+    for (const card of cards) card.words = parseWords(card.words) ?? cardWords({ scene: card.scene });
+    const seen = new Set();
+    return {
+        goal,
+        cards: cards.filter(card => card.must && !seen.has(card.number) && seen.add(card.number)).sort((a, b) => a.number - b.number),
+    };
+}
+
+// summaries：章号 → 本章摘要，第三期收卷时拿来写卷回顾。
+// stateHistory：定稿覆盖剧情状态之前的旧版本，最多留 STATE_HISTORY 份，用来回滚。
+export const STATE_HISTORY = 5;
+
+// closed：已收卷。previousEnding：上一卷最后一章的结尾原文，开新卷时带过来，写第一章时注入。
+// startedThrough：开卷时的进度。续写卷从原作最后一章算起（比如 12），不是 0。
+// journal：本卷每次定稿的撤销记录（见 history.js），卷内回退靠它精确撤销。
+// rolledBack：这个对话已经回退过、在分支里接着写了，这里只剩旧版，不能再定稿。
+// replanFrom：回退时选了「从第 N 章起重排大纲」，新大纲保存前「下一步」一直提示重排。
+// rewrite：重写某一卷的对话才有，见 rewrite.js。epoch：开卷时这本书的合并次数，见 history.js 的 supersededBy。
+export function emptyVolume() {
+    return {
+        volume: null, goal: '', cards: [], archivedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
+        role: '', continuation: null, borrowed: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
+    };
+}
+
+export function readVolume(context) {
+    const saved = context.chatMetadata?.[VOLUME_KEY];
+    if (!saved || typeof saved !== 'object') return emptyVolume();
+    return {
+        volume: Number.isInteger(saved.volume) ? saved.volume : null,
+        goal: typeof saved.goal === 'string' ? saved.goal : '',
+        cards: Array.isArray(saved.cards) ? saved.cards : [],
+        archivedThrough: Number.isInteger(saved.archivedThrough) ? saved.archivedThrough : 0,
+        summaries: saved.summaries && typeof saved.summaries === 'object' && !Array.isArray(saved.summaries) ? saved.summaries : {},
+        stateHistory: Array.isArray(saved.stateHistory) ? saved.stateHistory : [],
+        closed: saved.closed === true,
+        previousEnding: typeof saved.previousEnding === 'string' ? saved.previousEnding : '',
+        // role = 'discussion'：开书讨论的对话，不在这里写正文。
+        role: saved.role === 'discussion' ? 'discussion' : '',
+        // 续写讨论对话才有：{ title, lastVolume, lastChapter, lastChapterTitle, ending, planned }
+        continuation: saved.continuation && typeof saved.continuation === 'object' ? saved.continuation : null,
+        // 只借设定开新书的讨论对话才有：{ title, names, style, styleSample }。names 是原作人物名单，
+        // 新建世界书时拿来查条目里有没有混进原作人物；style / styleSample 用来加「原作文风样本」条目（没勾就是空）
+        borrowed: saved.borrowed && typeof saved.borrowed === 'object' ? saved.borrowed : null,
+        startedThrough: Number.isInteger(saved.startedThrough) ? saved.startedThrough : 0,
+        journal: Array.isArray(saved.journal) ? saved.journal : [],
+        rolledBack: saved.rolledBack && typeof saved.rolledBack === 'object' ? saved.rolledBack : null,
+        replanFrom: Number.isInteger(saved.replanFrom) ? saved.replanFrom : null,
+        rewrite: saved.rewrite && typeof saved.rewrite === 'object' ? saved.rewrite : null,
+        epoch: Number.isInteger(saved.epoch) ? saved.epoch : 0,
+    };
+}
+
+export async function writeVolume(context, volume) {
+    context.updateChatMetadata({ [VOLUME_KEY]: volume });
+    await context.saveMetadata();
+}
+
+export function nextCard(volume) {
+    return volume.cards.find(card => card.number > volume.archivedThrough) ?? null;
+}
+
+export function chapterLabel(volume, card) {
+    const prefix = volume.volume ? `第${volume.volume}卷` : '';
+    return `${prefix}第${card.number}章${card.title ? ` ${card.title}` : ''}`;
+}
+
+function cardFields(card) {
+    const words = cardWords(card);
+    return [
+        `承接｜${card.carry}`,
+        `必达｜${card.must}`,
+        `重场｜${card.scene}`,
+        ...(words ? [`字数｜约${words}字`] : []),
+        `收章｜${card.end}`,
+    ];
+}
+
+export function formatCard(volume, card) {
+    return [`章号｜${chapterLabel(volume, card)}`, ...cardFields(card)].join('\n');
+}
+
+/** 存好的章节卡写回「开卷排纲」的格式，供「本卷大纲」弹窗编辑后再解析回来。 */
+export function outlineText(volume) {
+    const blocks = volume.cards.map(card => [`第${card.number}章｜${card.title}`, ...cardFields(card)].join('\n'));
+    return [volume.goal ? `【本卷目标】${volume.goal}` : '', ...blocks].filter(Boolean).join('\n\n');
+}
+
+/** 上一卷结尾只在本卷还没定稿任何章节时注入：排纲和写第一章需要衔接，之后就是浪费上下文。 */
+function endingBlock(volume) {
+    // 比的是「开卷时的进度」而不是 0：续写卷一开始进度就是原作最后一章
+    if (!volume.previousEnding || volume.archivedThrough > volume.startedThrough) return '';
+    return `【上一卷结尾原文节选】（仅用于衔接文风和情节，不要复述）\n${volume.previousEnding}`;
+}
+
+/**
+ * 「保留结局」的重写卷：本卷必须收在原版卷末的局面。只在排纲和最后两章注入 ——
+ * 中间各章带着它没用，还每次多占一千多字。
+ */
+function rewriteTargetBlock(volume) {
+    const rewrite = volume.rewrite;
+    if (!rewrite || rewrite.mode !== 'keep' || rewrite.merged || !rewrite.targetEnd) return '';
+    const card = nextCard(volume);
+    const remaining = card ? volume.cards.filter(item => item.number >= card.number).length : 0;
+    if (volume.cards.length && (!card || remaining > 2)) return '';
+    return `【重写目标·本卷结局】这是第${rewrite.volume}卷的重写，过程可以和原版完全不同，但本卷最后要收在下面这个局面（人物位置、关系、知情、道具去向以它为准），后面各卷照原样接着它写：\n${rewrite.targetEnd}`;
+}
+
+/** 每次请求都注入的内容。后两章只给必达和收章，并明确是预告，防止模型抢写后面的情节。 */
+/** extra：开关打开时附在章节卡后面的【定稿资料】规则；只在有当前章节卡（真要写正文）时才带。 */
+export function injectionText(volume, extra = '') {
+    const card = nextCard(volume);
+    const ending = endingBlock(volume);
+    const target = rewriteTargetBlock(volume);
+    if (!volume.cards.length) return [ending, target].filter(Boolean).join('\n\n');
+    const head = `【本卷大纲·写作进度】${volume.volume ? `第${volume.volume}卷　` : ''}${volume.goal ? `本卷目标：${volume.goal}` : ''}`.trim();
+    if (!card) return `${head}\n本卷大纲中的章节已全部定稿。`;
+    const later = volume.cards.filter(item => item.number > card.number).slice(0, 2)
+        .map(item => `第${item.number}章${item.title ? ` ${item.title}` : ''}｜必达：${item.must}｜收章：${item.end}`);
+    return [
+        ...(ending ? [ending, ''] : []),
+        head,
+        volume.archivedThrough ? `已定稿至第${volume.archivedThrough}章。` : '本卷尚未定稿任何章节。',
+        '当前章节卡：',
+        formatCard(volume, card),
+        ...(cardWords(card) ? [lengthRule(cardWords(card))] : []),
+        ...(later.length ? ['后续预告（仅供铺垫，不要提前写出）：', ...later] : []),
+        ...(target ? ['', target] : []),
+        ...(extra ? ['', extra] : []),
+    ].join('\n');
+}
+
+/**
+ * 保存大纲时和旧卡合并：从第 N 章起重排的回复只有第 N 章往后的卡，
+ * 前面已定稿的卡要留着 —— 收卷写卷回顾按卡取各章摘要，进度显示也按卡数算。
+ */
+export function mergeCards(oldCards, newCards, archivedThrough) {
+    if (!newCards.length) return oldCards;
+    const start = Math.min(...newCards.map(card => card.number));
+    const kept = (oldCards ?? []).filter(card => card.number < start && card.number <= archivedThrough);
+    return [...kept, ...newCards].sort((a, b) => a.number - b.number);
+}
+
+export function applyInjection(context, volume) {
+    // getContext() 没有暴露这两个枚举，只能写数值：IN_CHAT = 1，SYSTEM = 0（见酒馆 script.js）。
+    // 放在聊天记录倒数第 1 条之前（深度 1），离生成点近、模型最看得见；文本为空时等于撤掉注入。
+    const extra = getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '';
+    context.setExtensionPrompt(INJECT_KEY, injectionText(volume, extra), 1, 1, false, 0);
+}
+
+/**
+ * 回退后从第 from 章起重排大纲的指令。带上【全书总纲】让总纲条目被调出；
+ * 前面已定稿章节只给摘要（剧情状态已经倒回到第 from-1 章，常驻发送）。
+ */
+export function replanPrompt(volume, from) {
+    const done = volume.cards.filter(card => card.number < from && card.number > volume.startedThrough)
+        .map(card => `第${card.number}章${card.title ? ` ${card.title}` : ''}：${String(volume.summaries?.[card.number] ?? '').trim() || card.must}`);
+    return `${OUTLINE_KEY}
+本卷从第${from}章起重新排纲：第${from}章往后原来的章节已经作废。参考世界书里的总纲、剧情状态（已倒回第${from - 1}章结束时）和下面的已定稿章节摘要，按本卷目标和【调整】重新排第${from}章到本卷结束的章节卡，章号从第${from}章起编。
+篇幅随戏剧分量安排：「字数」写全章目标字数；「重场」逐个写出重场并标注约多少字，重场加上过场大致等于全章字数。
+严格按下面的格式输出，不要改字段名，不要用表格，每章之间空一行：
+【本卷目标】一两句话（沿用原目标，或按调整修改）
+第${from}章｜章名
+承接｜
+必达｜
+重场｜
+字数｜
+收章｜
+
+【原本卷目标】${volume.goal || '（没有）'}
+
+【已定稿章节摘要】
+${done.join('\n') || '（本卷还没有已定稿章节）'}
+
+【调整】`;
+}

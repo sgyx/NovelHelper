@@ -1,0 +1,526 @@
+// 自动写本卷：按本卷大纲一章接一章地「写正文 →（审稿 → 按意见改一轮）→ 定稿」，写到指定章或本卷最后一章停，不自动收卷。
+//
+// 每一步都和手动点按钮走同一套代码：写正文用同一条写本章指令（发进聊天，走酒馆自己的生成，预设、破限、注入照常生效）；
+// 审稿用 review.js 的 runReview；定稿用 finalize.js 的 requestState / requestLore / writeFinalize，
+// 撤销记录、隐藏旧章节和手动定稿完全一样，跑完发现哪章不对，可以用「回退到第 N 章」退回去。
+//
+// 定下的规则：条目全部写入（依据对不上的也写，只在记录里标出来）；字数不管；
+// 模型请求类的问题自动重试，连续出错 10 次停止；其他问题（切了对话、世界书读写失败、剧情状态被别处改过）直接停。
+//
+// 每一轮都按「对话里现在是什么样」决定下一步（下一张没定稿的卡、它有没有正文、审过没有），不记「做到第几步」：
+// 中途停下、刷新页面、甚至手动补写了一章，再点开始都能接着跑。
+import { is_send_press } from '../../../../script.js';
+import { assertSameChat, chapterFromHeading, findState, readBook, activeBook } from './world-state.js';
+import { chapterLabel, formatCard, nextCard, readVolume } from './volume.js';
+import { latestChapterReply } from './textfilter.js';
+import { buildLoreRequest, parseLoreResponse } from './lore.js';
+import { parseStateReply, requestLore, requestState, writeFinalize } from './finalize.js';
+import { runReview } from './review.js';
+import { revisionPrompt } from './discussion.js';
+import { checkEvidence, futureEchoes } from './evidence.js';
+import { cardWords, countChars } from './wordcount.js';
+import { getLimit, getSettings } from './settings.js';
+import { ABORT_NAME } from './llm.js';
+import { buildRoutePicker } from './route-picker.js';
+import {
+    MAX_ERRORS, MIN_REPLY_CHARS, RUN_KEY, VERDICT_LABELS, appendLog, dropEchoLines, hasIssues, parseVerdict, readRun, retryDelay,
+} from './autopilot-logic.js';
+
+const STOP_NAME = 'NovelAutopilotStop';
+
+/** 模型那一侧的问题：重试能解决的（请求失败、回空、格式不对、截断、没写章号标题）。 */
+class RetryableError extends Error {}
+
+function stopError() {
+    const error = new Error('已停止');
+    error.name = STOP_NAME;
+    return error;
+}
+
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+/**
+ * deps 由 index.js 传进来（这些函数在 index.js 里，autopilot 不反过来引用它，免得循环依赖）：
+ * - buildInstruction(volume, card)：写本章指令（和点「写本章」插进输入框的完全一样）
+ * - prepareMain(text)：按设置加「附带定稿资料」的钩子、切到写正文用的连接；切换失败要抛错
+ * - assertWritable(context)：回退过的旧对话、被合并作废的旧卷不能写
+ * - onChange()：刷新面板状态
+ * - setProgress(text | null)：输入框上方的进度按钮
+ */
+export function createAutopilot({ getContext, notice, buildInstruction, prepareMain, assertWritable, onChange, setProgress }) {
+    let running = false;
+    let controller = null;
+    let stopReason = '';
+    let target = null;
+    let run = null;
+    let phase = '';
+    let mainBusy = false;
+    // 定稿两部分一成一败时，成功的那部分留着，重试只补失败的那部分（和定稿弹窗的「只重试这部分」一个道理）
+    let finalizeCache = null;
+    const listeners = new Set();
+
+    const signal = () => controller?.signal;
+    const changed = () => listeners.forEach(listener => listener());
+
+    function setPhase(card, text) {
+        phase = `第 ${card.number} 章 · ${text}`;
+        setProgress(`自动 第${card.number}/${run.until}章·${text}`);
+        changed();
+    }
+
+    async function saveRun(patch = {}) {
+        run = { ...run, ...patch };
+        const context = getContext();
+        // 切走了对话就不往别的对话里写运行记录
+        if (target && activeBook(context)?.chatId === target.chatId) {
+            context.updateChatMetadata({ [RUN_KEY]: run });
+            await context.saveMetadata();
+        }
+        changed();
+    }
+
+    async function log(text, tone = '', chapter = null) {
+        await saveRun({ log: appendLog(run.log, { text, tone, chapter }) });
+    }
+
+    function sleep(seconds) {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, seconds * 1000);
+            signal()?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(stopError());
+            }, { once: true });
+        });
+    }
+
+    /** 停止生成后酒馆要过一会儿才解锁；没解锁就删消息、发下一条，会被它当成「正在生成」拒掉。 */
+    async function waitIdle() {
+        for (let i = 0; i < 75 && is_send_press; i++) await new Promise(resolve => setTimeout(resolve, 200));
+    }
+
+    /** 删到只剩 length 条：失败或停下时，把这一步发出去的指令和半截回复一起撤掉，下次从干净的状态重发。 */
+    async function trimTo(length) {
+        const context = getContext();
+        // 切走了对话就一条都不能删：这时的 chat 是别的对话。留下的半截由 pending 记着，回到这个对话再开始时清理
+        if (activeBook(context)?.chatId !== target?.chatId) return;
+        let removed = 0;
+        while (context.chat.length > length && removed < 20) {
+            await context.deleteLastMessage();
+            removed++;
+        }
+        if (removed) await context.saveChat();
+    }
+
+    /** 包住一次后台模型调用：被停止就转成停止，其余错误都算模型那一侧的、可以重试。 */
+    async function model(call) {
+        try {
+            return await call();
+        } catch (error) {
+            if (signal()?.aborted || error?.name === ABORT_NAME) throw stopError();
+            throw new RetryableError(error?.message || String(error));
+        }
+    }
+
+    function checkReply(context, number, baseLength) {
+        const reply = latestChapterReply(context, number);
+        if (!reply || reply.index < baseLength) {
+            const answered = context.chat.slice(baseLength).some(message => !message.is_user && !message.is_system);
+            return { reason: answered ? `回复开头不是第 ${number} 章的章号标题（可能写错了章、没写标题，或者回的是报错）` : '模型没有回复' };
+        }
+        const count = countChars(reply.text);
+        if (count < MIN_REPLY_CHARS) return { reason: `回复只有 ${count} 字，不像一章正文（可能被拦截或中途断了）` };
+        return { reply, count };
+    }
+
+    /**
+     * 把一条指令发进聊天并等它生成完。用酒馆自己的 generate：和用户按发送键一样，预设、世界书、本卷注入全都照常带上。
+     * 不合格（没回、回错章、太短）就把这一步发的指令和回复一起删掉再抛可重试的错，下一轮从头重发，不在半截上接着补。
+     */
+    async function sendAndCheck(kind, card, text) {
+        const context = getContext();
+        const composer = document.getElementById('send_textarea');
+        if (!composer) throw new Error('找不到酒馆的输入框。');
+        // 酒馆没连上接口时 generate 直接返回、什么都不发，只会表现成「模型没有回复」，这里先说清楚
+        if (context.onlineStatus === 'no_connection') throw new RetryableError('酒馆显示没有连接到接口（顶部「API 连接」里点连接，或切一次连接配置）');
+        const baseLength = context.chat.length;
+        await saveRun({ pending: { kind, chapter: card.number, baseLength } });
+        let failure = null;
+        mainBusy = true;
+        try {
+            composer.value = text;
+            composer.dispatchEvent(new Event('input', { bubbles: true }));
+            await context.generate('normal');
+        } catch (error) {
+            failure = error;
+        } finally {
+            mainBusy = false;
+            // 没发出去的时候指令会留在输入框里；不清掉的话，下次重发或用户手动发消息都会把它带上
+            composer.value = '';
+            composer.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (signal()?.aborted) {
+            await waitIdle();
+            await trimTo(baseLength);
+            await saveRun({ pending: null });
+            throw stopError();
+        }
+        const result = checkReply(getContext(), card.number, baseLength);
+        if (!result.reply) {
+            await waitIdle();
+            await trimTo(baseLength);
+            await saveRun({ pending: null });
+            const reason = failure ? `生成失败：${failure?.message || failure?.error?.message || '酒馆报错'}` : result.reason;
+            throw new RetryableError(reason);
+        }
+        await saveRun({ pending: null });
+        return result;
+    }
+
+    /** 上次停在一次发送的半路（刷新了页面、断线）：回复合格就留着，不合格就删掉那一步发的消息。 */
+    async function recoverPending(context) {
+        const pending = run.pending;
+        if (!pending) return;
+        if (context.chat.length > pending.baseLength && !checkReply(context, pending.chapter, pending.baseLength).reply) {
+            await trimTo(pending.baseLength);
+            await log(`第 ${pending.chapter} 章上次${pending.kind === 'write' ? '写' : '改'}到一半停了，已删掉半截的消息重来`, 'warn', pending.chapter);
+        }
+        await saveRun({ pending: null });
+    }
+
+    async function writeStep(volume, card) {
+        setPhase(card, '写正文');
+        const text = await prepareMain(buildInstruction(volume, card));
+        const { count } = await sendAndCheck('write', card, text);
+        await log(`写完（约 ${count} 字）`, '', card.number);
+    }
+
+    async function reviewStep(volume, card, reply) {
+        const key = String(card.number);
+        let saved = run.reviews[key];
+        if (!saved) {
+            setPhase(card, '审稿');
+            const result = await model(() => runReview(getContext(), target, reply.text, formatCard(volume, card), signal()));
+            const verdict = parseVerdict(result.text);
+            const cleaned = dropEchoLines(result.text, futureEchoes(result.text, result.futureSources));
+            saved = { text: cleaned.text, verdict, dropped: cleaned.dropped, at: new Date().toISOString() };
+            await saveRun({ reviews: { ...run.reviews, [key]: saved } });
+            await log(`审稿：${VERDICT_LABELS[verdict]}${cleaned.dropped ? `；去掉了 ${cleaned.dropped} 行照抄后续章节卡的意见` : ''}`, verdict === 'rewrite' ? 'warn' : '', card.number);
+        }
+        if (saved.verdict === 'ok' || !hasIssues(saved.text)) {
+            await saveRun({ revised: { ...run.revised, [key]: true } });
+            await log('审稿没有要改的，直接定稿', '', card.number);
+            return;
+        }
+        setPhase(card, '按审稿意见修改');
+        const text = await prepareMain(revisionPrompt(saved.text, cardWords(card)));
+        const { count } = await sendAndCheck('revise', card, text);
+        await saveRun({ revised: { ...run.revised, [key]: true } });
+        await log(`已按审稿意见改完（约 ${count} 字）`, '', card.number);
+    }
+
+    async function finalizeStep(volume, card, reply) {
+        setPhase(card, '定稿');
+        const context = getContext();
+        const book = await readBook(context, target.name);
+        const original = findState(book);
+        const oldState = original?.content ?? '';
+        const chapterName = chapterFromHeading(reply.text) || chapterLabel(volume, { ...card, title: '' });
+        const manuscript = reply.text.trim();
+        // 正文或旧状态变了（比如手动改过正文），缓存的半份结果就不能用了
+        const key = JSON.stringify([card.number, manuscript, oldState]);
+        if (finalizeCache?.key !== key) finalizeCache = { key, state: null, lore: null };
+        const cache = finalizeCache;
+
+        // 开了「正文结尾附带剧情状态」：先用回复里附的那段，拆不出来或不完整才单独请求
+        if (!cache.state && getSettings(context).stateInReply && reply.tail) {
+            try {
+                const parsed = parseStateReply(reply.tail, chapterName);
+                if (parsed.complete) cache.state = { ...parsed, fromTail: true };
+            } catch {
+                // 拆不出来就当没有，下面照常请求
+            }
+        }
+        const { candidates, user } = buildLoreRequest(book, manuscript, chapterName);
+        const jobs = [];
+        if (!cache.state) {
+            jobs.push(model(() => requestState(context, { chapterName, manuscript, oldState, signal: signal() })).then(raw => {
+                let parsed;
+                try {
+                    parsed = parseStateReply(raw, chapterName);
+                } catch (error) {
+                    throw new RetryableError(`剧情状态：${error.message}`);
+                }
+                if (!parsed.complete) throw new RetryableError('剧情状态的回复末尾没有【完】，可能被最大长度截断');
+                cache.state = parsed;
+            }));
+        }
+        if (!cache.lore) {
+            jobs.push(model(() => requestLore(context, user, signal())).then(raw => {
+                try {
+                    cache.lore = parseLoreResponse(raw, candidates, book);
+                } catch (error) {
+                    throw new RetryableError(`人物条目：${error.message}`);
+                }
+            }));
+        }
+        const settled = await Promise.allSettled(jobs);
+        const failed = settled.find(item => item.status === 'rejected');
+        if (failed) throw failed.reason;
+
+        // 有意为之：条目全部写入。依据对不上正文的照样写，只在记录里点出来，跑完可以对着记录去核对
+        const changes = cache.lore.changes;
+        const doubtful = changes.filter(change => !checkEvidence(change.evidence, manuscript).trusted).map(change => change.title);
+        assertSameChat(target, getContext());
+        const result = await writeFinalize(getContext, {
+            target, original, oldState, chapterName,
+            content: cache.state.state,
+            summary: cache.state.summary,
+            picked: changes,
+            hide: true,
+            keepChapters: getLimit(context, 'keepChapters'),
+        });
+        finalizeCache = null;
+        // 定稿了就清掉这章的审稿记录：以后回退到这章重写，新写的那版要重新审，不能被「审过了」跳过
+        const chapterKey = String(card.number);
+        const { [chapterKey]: _review, ...reviews } = run.reviews;
+        const { [chapterKey]: _revised, ...revised } = run.revised;
+        await saveRun({ reviews, revised });
+        const notes = [...result.report];
+        if (cache.state.fromTail) notes.unshift('剧情状态取自正文结尾的定稿资料');
+        if (!changes.length) notes.push(`条目没有改动（本章涉及 ${candidates.length} 个现有条目）`);
+        if (doubtful.length) notes.push(`依据对不上正文、照样写入的条目：${doubtful.join('、')}`);
+        await log(`定稿：${notes.join('；')}`, doubtful.length || result.skipped.length ? 'warn' : '', card.number);
+        onChange();
+    }
+
+    /** 做一步。返回字符串表示正常跑完（说明为什么停），返回 undefined 表示接着下一轮。 */
+    async function step() {
+        const context = getContext();
+        assertSameChat(target, context);
+        assertWritable(context);
+        const volume = readVolume(context);
+        const card = nextCard(volume);
+        if (!card) return '本卷章节卡都已定稿，停在收卷之前，请手动收卷';
+        if (card.number > run.until) return `已写到第 ${run.until} 章`;
+        await recoverPending(context);
+        const reply = latestChapterReply(getContext(), card.number);
+        if (!reply) return void await writeStep(volume, card);
+        if (run.review && !run.revised[String(card.number)]) return void await reviewStep(volume, card, reply);
+        await finalizeStep(volume, card, reply);
+    }
+
+    async function loop() {
+        let errors = 0;
+        let finished = '';
+        while (!signal()?.aborted) {
+            try {
+                const done = await step();
+                errors = 0;
+                if (done) {
+                    finished = done;
+                    break;
+                }
+            } catch (error) {
+                if (signal()?.aborted || error?.name === STOP_NAME) break;
+                if (!(error instanceof RetryableError)) {
+                    stopReason = `出错停止：${error?.message || error}`;
+                    break;
+                }
+                errors++;
+                await log(`出错（连续第 ${errors} 次）：${error.message}`, 'warn');
+                if (errors >= MAX_ERRORS) {
+                    stopReason = `连续出错 ${MAX_ERRORS} 次，已停止`;
+                    break;
+                }
+                try {
+                    await sleep(retryDelay(errors));
+                } catch {
+                    break;
+                }
+            }
+        }
+        return finished;
+    }
+
+    function validate(context, until, card) {
+        const book = activeBook(context);
+        if (!book) throw new Error('这个对话还没有绑作品世界书。');
+        assertWritable(context);
+        const volume = readVolume(context);
+        if (volume.role === 'discussion') throw new Error('这是讨论对话，请在卷对话里自动写作。');
+        if (!volume.cards.length) throw new Error('还没有保存本卷大纲，先排纲并保存。');
+        if (volume.replanFrom) throw new Error(`回退时选了从第 ${volume.replanFrom} 章起重排大纲，先保存重排的大纲。`);
+        if (!card) throw new Error('本卷章节卡都已定稿，没有可以自动写的章了。');
+        if (!Number.isInteger(until) || until < card.number) throw new Error(`「写到第几章」不能小于下一章（第 ${card.number} 章）。`);
+        if (is_send_press) throw new Error('酒馆正在生成，等它结束再开始。');
+        return book;
+    }
+
+    async function start({ until, review }) {
+        if (running) return;
+        const context = getContext();
+        const card = nextCard(readVolume(context));
+        target = validate(context, until, card);
+        run = { ...readRun(context.chatMetadata?.[RUN_KEY]), until, review };
+        running = true;
+        stopReason = '';
+        finalizeCache = null;
+        controller = new AbortController();
+        await log(`开始：从第 ${card.number} 章写到第 ${until} 章，${review ? '每章先审稿再定稿' : '不审稿'}`);
+        let finished = '';
+        try {
+            finished = await loop();
+        } catch (error) {
+            stopReason = `出错停止：${error?.message || error}`;
+        } finally {
+            running = false;
+            mainBusy = false;
+            controller = null;
+            phase = '';
+            setProgress(null);
+            const reason = finished || stopReason || '已停止';
+            try {
+                await saveRun({ lastStop: { reason, at: new Date().toISOString() } });
+                await log(reason, finished ? '' : 'warn');
+            } catch (error) {
+                console.warn('[novel-writing-workflow] 保存自动写作记录失败。', error);
+            }
+            notice(`自动写作：${reason}`, finished ? 'success' : 'warning');
+            onChange();
+            changed();
+        }
+    }
+
+    function stop(reason = '已手动停止') {
+        if (!running) return;
+        stopReason = reason;
+        controller?.abort();
+        // 正在聊天里生成正文：停掉酒馆的生成（等同点输入框旁的停止按钮），半截的回复由 sendAndCheck 删掉
+        if (mainBusy) getContext().stopGeneration();
+        changed();
+    }
+
+    const { eventSource, eventTypes } = getContext();
+    eventSource.on(eventTypes.CHAT_CHANGED, () => {
+        if (running && activeBook(getContext())?.chatId !== target?.chatId) stop('切换了对话，已停止');
+    });
+
+    return {
+        start,
+        stop,
+        isRunning: () => running,
+        phase: () => phase,
+        stopReason: () => stopReason,
+        savedRun: () => readRun(getContext().chatMetadata?.[RUN_KEY]),
+        currentRun: () => run,
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+    };
+}
+
+/** 设置和运行记录弹窗：没在跑时设置并开始，跑着时看进度、停止。关掉弹窗不影响运行。 */
+export async function showAutopilotDialog({ getContext, notice, autopilot }) {
+    const root = el('section', 'novel-workflow-archive');
+    root.innerHTML = `
+        <h3>自动写本卷</h3>
+        <p class="novel-workflow-hint">从下一章开始按本卷大纲自动往下写：写正文 →（独立审稿 → 按意见改一轮）→ 定稿（剧情状态和人物条目全部写入，并隐藏旧章节）→ 下一章。写到指定的章或本卷最后一章就停，不自动收卷。</p>
+        <p class="novel-workflow-hint">模型那边的问题（请求失败、回空、被拦截、格式不对、被截断、没写章号标题）自动重试，连续出错 ${MAX_ERRORS} 次停止；切换对话、世界书读写失败、剧情状态被别处改过，直接停止。字数不检查。</p>
+        <p class="novel-workflow-hint" data-tone="warn">运行时不要在这个对话里手动发消息、改消息或切换对话。这个弹窗可以关掉，进度显示在输入框上方。每章定稿都有撤销记录，跑完发现哪章不对，用「回退到第 N 章」从那里重来。</p>
+        <div class="novel-workflow-limit">
+            <span>写到第几章</span><input data-until type="number" class="text_pole" min="1">
+            <span class="novel-workflow-hint" data-until-hint></span>
+        </div>
+        <label class="novel-workflow-history-row"><input data-review type="checkbox"> <span>每章定稿前先独立审稿，按意见让写作模型改一轮</span></label>
+        <p class="novel-workflow-hint">正文在聊天里写：「写正文」选了配置的，每章发出前会把酒馆的连接切过去，不切换就用当前连接。审稿和定稿单独发请求，各用自己选的模型。跑的时候也能换，从下一章起生效。</p>
+        <div class="novel-workflow-actions">
+            <button data-start type="button" class="menu_button">开始</button>
+            <button data-stop type="button" class="menu_button" hidden>停止</button>
+            <span data-status role="status" aria-live="polite"></span>
+        </div>
+        <details data-log-box open><summary>运行记录</summary><div data-log class="novel-workflow-evidence"></div></details>`;
+    const $ = selector => root.querySelector(selector);
+    const untilInput = $('[data-until]');
+    const reviewBox = $('[data-review]');
+    const startButton = $('[data-start]');
+    const stopButton = $('[data-stop]');
+    const status = $('[data-status]');
+    const logBox = $('[data-log]');
+    const picker = buildRoutePicker(getContext, ['main', 'review', 'archive', 'lore'], { busy: () => false });
+    startButton.parentElement.before(picker.root);
+
+    const context = getContext();
+    const volume = readVolume(context);
+    const card = nextCard(volume);
+    const last = volume.cards.at(-1)?.number ?? null;
+    const saved = autopilot.savedRun();
+    untilInput.value = String(saved.until && card && saved.until >= card.number && saved.until <= (last ?? saved.until) ? saved.until : last ?? '');
+    $('[data-until-hint]').textContent = card ? `下一章是第 ${card.number} 章，本卷大纲到第 ${last} 章` : '本卷章节卡都已定稿';
+    reviewBox.checked = getSettings(context).autoReview !== false;
+    reviewBox.addEventListener('change', () => {
+        getSettings(getContext()).autoReview = reviewBox.checked;
+        getContext().saveSettingsDebounced();
+    });
+
+    function renderLog() {
+        const entries = (autopilot.currentRun() ?? autopilot.savedRun()).log.slice(-80).reverse();
+        logBox.replaceChildren();
+        if (!entries.length) {
+            logBox.append(el('span', 'novel-workflow-hint', '还没有运行过。'));
+            return;
+        }
+        for (const entry of entries) {
+            const line = el('div', 'novel-workflow-quote');
+            if (entry.tone === 'warn') line.dataset.found = 'no';
+            const time = entry.at ? new Date(entry.at).toLocaleTimeString() : '';
+            line.append(el('span', 'novel-workflow-hint', `${time} `));
+            if (entry.chapter) line.append(el('b', '', `第${entry.chapter}章 `));
+            line.append(el('span', '', entry.text));
+            logBox.append(line);
+        }
+    }
+
+    function render() {
+        const running = autopilot.isRunning();
+        startButton.hidden = running;
+        stopButton.hidden = !running;
+        untilInput.disabled = reviewBox.disabled = running;
+        picker.refresh();
+        if (running) status.textContent = `运行中：${autopilot.phase() || '准备中'}`;
+        else {
+            const stop = autopilot.savedRun().lastStop;
+            status.textContent = stop ? `上次：${stop.reason}（${new Date(stop.at).toLocaleString()}）` : '';
+        }
+        renderLog();
+    }
+
+    startButton.addEventListener('click', () => {
+        const until = Number(untilInput.value);
+        // 不 await：跑起来以后这个弹窗随时可以关，循环在后台继续
+        autopilot.start({ until, review: reviewBox.checked }).catch(error => {
+            status.textContent = error.message || '无法开始。';
+            notice(error.message || '无法开始自动写作。', 'error');
+        });
+        render();
+    });
+    stopButton.addEventListener('click', () => {
+        autopilot.stop();
+        status.textContent = '正在停止…';
+    });
+
+    const unsubscribe = autopilot.subscribe(render);
+    render();
+    const { Popup, POPUP_TYPE } = getContext();
+    const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
+    try {
+        await popup.show();
+    } finally {
+        unsubscribe();
+    }
+}

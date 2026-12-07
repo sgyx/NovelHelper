@@ -1,0 +1,782 @@
+/* ---------- 扩展面板 ---------- */
+
+.novel-workflow-panel {
+    padding-block: 0.25rem 0.5rem;
+}
+
+.novel-workflow-status {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.2rem 0.75rem;
+    margin: 0 0 0.6rem;
+    padding: 0.45rem 0.65rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+    background-color: var(--black30a);
+    font-size: 0.9em;
+}
+
+.novel-workflow-status dt {
+    color: var(--SmartThemeEmColor);
+}
+
+.novel-workflow-status dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.novel-workflow-status dd[data-tone="warn"] {
+    color: var(--SmartThemeQuoteColor);
+}
+
+.novel-workflow-status dd[data-tone="muted"] {
+    color: var(--SmartThemeEmColor);
+}
+
+/* 字数后面的「压缩」按钮跟在文字后面，同样要防 .menu_button 的 min-content 把中文压成竖条 */
+:is(#novel-writing-workflow, #novel-workflow-popover) .novel-workflow-inline-button {
+    display: inline-flex;
+    width: max-content;
+    margin: 0.25rem 0 0;
+    padding: 0.15rem 0.6rem;
+    font-size: 0.95em;
+}
+
+/* 上面设了 display，hidden 属性就不生效了，要单独写回去 */
+:is(#novel-writing-workflow, #novel-workflow-popover) .novel-workflow-inline-button[hidden] {
+    display: none;
+}
+
+.novel-workflow-length > span {
+    margin-right: 0.5rem;
+}
+
+.novel-workflow-group {
+    display: grid;
+    gap: 0.3rem;
+    margin-top: 0.6rem;
+}
+
+.novel-workflow-group-title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    font-weight: 600;
+}
+
+.novel-workflow-step {
+    display: inline-grid;
+    place-items: center;
+    width: 1.3em;
+    height: 1.3em;
+    border-radius: 50%;
+    background-color: var(--SmartThemeQuoteColor);
+    color: var(--SmartThemeBlurTintColor);
+    font-size: 0.8em;
+    align-self: center;
+}
+
+.novel-workflow-group-hint {
+    color: var(--SmartThemeEmColor);
+    font-size: 0.82em;
+    font-weight: normal;
+}
+
+/* 酒馆的 .menu_button 是 width: min-content，中文每个字都可以断行，
+   直接放进 flex 容器会被压成一字宽的竖条。这里整块改成占满一行的卡片式按钮。 */
+:is(#novel-writing-workflow, #novel-workflow-popover, #novel-workflow-prompts) .novel-workflow-action {
+    display: grid;
+    grid-template-columns: 1.6em 1fr;
+    align-items: center;
+    column-gap: 0.5rem;
+    row-gap: 0.1rem;
+    width: 100%;
+    margin: 0;
+    padding: 0.45rem 0.65rem;
+    text-align: start;
+    justify-content: stretch;
+}
+
+:is(#novel-writing-workflow, #novel-workflow-popover, #novel-workflow-prompts) .novel-workflow-action > i {
+    grid-row: span 2;
+    text-align: center;
+    color: var(--SmartThemeQuoteColor);
+}
+
+.novel-workflow-action-label {
+    font-weight: 600;
+}
+
+.novel-workflow-action-desc {
+    color: var(--SmartThemeEmColor);
+    font-size: 0.82em;
+    line-height: 1.35;
+}
+
+:is(#novel-writing-workflow, #novel-workflow-popover) .novel-workflow-next {
+    margin-bottom: 0.2rem;
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+:is(#novel-writing-workflow, #novel-workflow-popover) .novel-workflow-next[disabled] {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.novel-workflow-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.4rem;
+    margin-top: 0.6rem;
+}
+
+#novel-writing-workflow .novel-workflow-version {
+    margin-inline-start: 0.4rem;
+    font-weight: normal;
+    font-size: 0.8em;
+    color: var(--SmartThemeEmColor);
+}
+
+/* ---------- 弹窗 ---------- */
+
+/* 同面板里的问题：.menu_button 是 min-content，两个按钮并排就被压成竖条。 */
+.novel-workflow-archive .menu_button {
+    width: max-content;
+    max-width: 100%;
+    flex: none;
+    white-space: nowrap;
+}
+
+/* 酒馆给 .menu_button 写了 display: flex，压过了浏览器对 [hidden] 的 display: none，
+   结果续写补档里「开始 / 暂停 / 接受 / 重跑 / 从头重来」五个按钮永远全显示。所有弹窗里按 hidden 切换的元素都靠这条。 */
+.novel-workflow-archive [hidden] {
+    display: none !important;
+}
+
+.novel-workflow-routes {
+    display: grid;
+    gap: 0.9rem;
+}
+
+.novel-workflow-route {
+    display: grid;
+    gap: 0.35rem;
+    padding: 0.6rem 0.7rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+}
+
+.novel-workflow-route-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.novel-workflow-route-row select {
+    flex: 1 1 14rem;
+    min-width: 0;
+}
+
+.novel-workflow-route-row input[type="number"] {
+    width: 7rem;
+}
+
+.novel-workflow-archive .novel-workflow-route-row label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    white-space: nowrap;
+}
+
+.novel-workflow-entries {
+    display: grid;
+    gap: 0.2rem;
+    max-height: 12rem;
+    overflow: auto;
+}
+
+.novel-workflow-archive .novel-workflow-entries label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.novel-workflow-entries input[type="checkbox"] {
+    margin: 0;
+    flex: none;
+}
+
+.novel-workflow-outline-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9em;
+}
+
+.novel-workflow-outline-table th,
+.novel-workflow-outline-table td {
+    padding: 0.3rem 0.4rem;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    text-align: start;
+    vertical-align: top;
+    white-space: pre-wrap;
+}
+
+.novel-workflow-outline-table tr[data-done="true"] {
+    opacity: 0.55;
+}
+
+.novel-workflow-outline-table tr[data-current="true"] td:first-child {
+    color: var(--SmartThemeQuoteColor);
+    font-weight: 600;
+}
+
+.novel-workflow-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+#novel-workflow-archive-button {
+    margin-inline-start: 0.35rem;
+    padding: 0.35rem 0.45rem;
+}
+
+.novel-workflow-archive {
+    display: grid;
+    gap: 0.7rem;
+    text-align: start;
+}
+
+.novel-workflow-archive h3,
+.novel-workflow-archive p {
+    margin: 0;
+}
+
+.novel-workflow-archive label {
+    display: block;
+}
+
+/* 只拉宽文本类输入框；复选框也套这条会变成整行的白条。 */
+.novel-workflow-archive input:not([type="checkbox"]),
+.novel-workflow-archive textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-top: 0.25rem;
+}
+
+.novel-workflow-archive textarea {
+    resize: vertical;
+}
+
+.novel-workflow-archive pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 12em;
+    overflow: auto;
+}
+
+.novel-workflow-archive [data-generate] {
+    justify-self: start;
+}
+
+.novel-workflow-hint {
+    opacity: 0.75;
+    font-size: 0.85em;
+}
+
+.novel-workflow-book-preview {
+    display: grid;
+    gap: 0.75rem;
+}
+
+.novel-workflow-archive .novel-workflow-limit {
+    display: grid;
+    grid-template-columns: 1fr 7rem;
+    align-items: center;
+    gap: 0.2rem 0.6rem;
+}
+
+.novel-workflow-limit .novel-workflow-hint {
+    grid-column: 1 / -1;
+}
+
+/* ---------- 定稿弹窗 ---------- */
+
+.novel-workflow-section {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.6rem 0.7rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+}
+
+.novel-workflow-section > h4 {
+    margin: 0;
+}
+
+/* 标题右侧的「只重试这部分」：小一号，靠右，窄屏放不下时整个换到下一行仍贴右边 */
+.novel-workflow-section > h4:has(.novel-workflow-redo) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.5rem;
+}
+
+.novel-workflow-redo {
+    margin: 0 0 0 auto;
+    padding: 2px 8px;
+    font-size: 0.85em;
+    font-weight: normal;
+    width: auto;
+}
+
+.novel-workflow-change {
+    display: grid;
+    gap: 0.3rem;
+    padding: 0.5rem 0;
+    border-top: 1px dashed var(--SmartThemeBorderColor);
+}
+
+.novel-workflow-archive .novel-workflow-change-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.novel-workflow-badge {
+    padding: 0 0.4rem;
+    border-radius: 3px;
+    font-size: 0.8em;
+    border: 1px solid var(--SmartThemeQuoteColor);
+    color: var(--SmartThemeQuoteColor);
+}
+
+.novel-workflow-diff {
+    margin: 0;
+    padding: 0.35rem 0.5rem;
+    border-radius: 4px;
+    background-color: var(--black30a);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.9em;
+}
+
+.novel-workflow-diff del {
+    color: #e06c75;
+}
+
+.novel-workflow-diff ins {
+    color: #98c379;
+    text-decoration: none;
+}
+
+.novel-workflow-history {
+    display: grid;
+    gap: 0.4rem;
+}
+
+.novel-workflow-archive .novel-workflow-history-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+/* 原文依据：定稿条目、剧情状态的变化依据、审稿引用、查原文的回答共用 */
+.novel-workflow-evidence {
+    display: grid;
+    gap: 0.15rem;
+    font-size: 0.85em;
+}
+
+.novel-workflow-quote {
+    overflow-wrap: anywhere;
+    opacity: 0.85;
+}
+
+.novel-workflow-quote-mark {
+    display: inline-block;
+    width: 1.2em;
+    color: #98c379;
+}
+
+.novel-workflow-quote[data-found="no"] {
+    opacity: 1;
+}
+
+.novel-workflow-quote[data-found="no"] .novel-workflow-quote-mark {
+    color: #e06c75;
+}
+
+.novel-workflow-badge[data-evidence="unverified"],
+.novel-workflow-badge[data-evidence="missing"],
+.novel-workflow-badge[data-evidence="partial"] {
+    border-color: #e06c75;
+    color: #e06c75;
+}
+
+.novel-workflow-badge[data-evidence="verified"] {
+    border-color: #98c379;
+    color: #98c379;
+}
+
+/* 查原文：可勾选的章节列表 */
+.novel-workflow-lookup-list {
+    display: grid;
+    gap: 0.2rem;
+    max-height: 14rem;
+    overflow-y: auto;
+    padding: 0.3rem 0.4rem;
+    border-radius: 4px;
+    background-color: var(--black30a);
+}
+
+.novel-workflow-lookup-list label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+[data-tone="warn"].novel-workflow-hint,
+.novel-workflow-hint[data-tone="warn"] {
+    color: var(--SmartThemeQuoteColor);
+    opacity: 1;
+}
+
+/* ---------- 输入框上方的快捷按钮 ---------- */
+
+/* order 和酒馆快捷回复栏一样排在输入行前面；占满一行，按钮居中，挤不下时横向滚动而不是换行把输入框顶高 */
+#novel-workflow-chips {
+    order: 1;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.35rem;
+    width: 100%;
+    padding: 0.25rem 0.4rem 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+/* 居中但挤不下时从左边开始滚：直接 justify-content: center 溢出时最左边的按钮会被切掉、滚不回来 */
+#novel-workflow-chips::before,
+#novel-workflow-chips::after {
+    content: '';
+    margin: auto;
+}
+
+@media screen and (max-width: 600px) {
+    #novel-workflow-chips .novel-workflow-chip {
+        max-width: 11rem;
+    }
+}
+
+#novel-workflow-chips[hidden],
+#novel-workflow-chips .novel-workflow-chip[hidden],
+.novel-workflow-popover[hidden] {
+    display: none;
+}
+
+#novel-workflow-chips .novel-workflow-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex: none;
+    width: max-content;
+    max-width: 16rem;
+    margin: 0;
+    padding: 0.15rem 0.6rem;
+    border-radius: 999px;
+    font-size: 0.85em;
+    white-space: nowrap;
+}
+
+#novel-workflow-chips .novel-workflow-chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#novel-workflow-chips .novel-workflow-chip > i {
+    color: var(--SmartThemeQuoteColor);
+}
+
+#novel-workflow-chips .novel-workflow-chip-next {
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+#novel-workflow-chips .novel-workflow-chip[data-tone="warn"] {
+    color: var(--SmartThemeQuoteColor);
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+#novel-workflow-chips .novel-workflow-chip[data-tone="muted"] {
+    opacity: 0.8;
+}
+
+/* 弹出菜单：固定定位挂在 body 上，位置由脚本按按钮栏算 */
+.novel-workflow-popover {
+    position: fixed;
+    z-index: 3000;
+    overflow-y: auto;
+    padding: 0.5rem 0.65rem 0.65rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    background-color: var(--SmartThemeBlurTintColor);
+    backdrop-filter: blur(var(--SmartThemeBlurStrength));
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+    color: var(--SmartThemeBodyColor);
+}
+
+.novel-workflow-popover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.4rem;
+}
+
+#novel-workflow-popover .novel-workflow-popover-close {
+    width: max-content;
+    margin: 0;
+    padding: 0.2rem 0.45rem;
+}
+
+/* 弹出菜单里的面板：按钮只留名字（说明在悬停提示里），分组按钮两列排，一屏放得下 */
+.novel-workflow-compact .novel-workflow-group {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+    gap: 0.3rem;
+}
+
+.novel-workflow-compact .novel-workflow-group-title {
+    grid-column: 1 / -1;
+}
+
+#novel-workflow-popover .novel-workflow-compact .novel-workflow-group .novel-workflow-action {
+    padding: 0.3rem 0.5rem;
+}
+
+#novel-workflow-popover .novel-workflow-compact .novel-workflow-group .novel-workflow-action > i {
+    grid-row: auto;
+}
+
+/* 弹窗里的「模型」一行：和「生成」按钮挨着，换完直接点生成；预设条目和回复长度收在下面的折叠里 */
+.novel-workflow-route-picker {
+    display: grid;
+    gap: 0.25rem;
+    padding: 0.4rem 0.6rem;
+    border: 1px dashed var(--SmartThemeBorderColor);
+    border-radius: 5px;
+}
+
+.novel-workflow-route-picker-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.8rem;
+}
+
+.novel-workflow-route-picker-row label {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex: 1 1 14rem;
+    min-width: 0;
+}
+
+.novel-workflow-route-picker select {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.novel-workflow-route-picker-row label > span,
+.novel-workflow-route-picker-title {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.novel-workflow-route-picker-title {
+    font-weight: bold;
+}
+
+.novel-workflow-route-current {
+    overflow-wrap: anywhere;
+}
+
+.novel-workflow-route-help > summary,
+.novel-workflow-route-more > summary {
+    cursor: pointer;
+    font-size: 0.9em;
+    opacity: 0.8;
+}
+
+.novel-workflow-route-help[open] {
+    flex-basis: 100%;
+}
+
+.novel-workflow-route-more[open] > summary {
+    margin-bottom: 0.3rem;
+}
+
+.novel-workflow-route-advanced {
+    display: grid;
+    gap: 0.3rem;
+    margin-bottom: 0.4rem;
+}
+
+.novel-workflow-route-advanced .novel-workflow-route-row label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+.novel-workflow-route-advanced .novel-workflow-route-row label > span {
+    white-space: nowrap;
+}
+
+.novel-workflow-route-advanced input[type="number"] {
+    width: 7rem;
+    flex: 0 0 auto;
+}
+
+/* ---------- 总览 ---------- */
+
+.novel-workflow-overview-tabs {
+    display: flex;
+    gap: 0.4rem;
+    margin-bottom: 0.6rem;
+}
+
+.novel-workflow-overview .novel-workflow-overview-tabs .menu_button {
+    width: max-content;
+    flex: none;
+}
+
+.novel-workflow-overview-tabs .novel-workflow-tab-active {
+    border-color: var(--SmartThemeQuoteColor);
+    color: var(--SmartThemeQuoteColor);
+}
+
+.novel-workflow-overview-page[hidden] {
+    display: none;
+}
+
+.novel-workflow-overview-head {
+    margin: 0 0 0.3rem;
+    font-weight: 600;
+}
+
+.novel-workflow-overview-block {
+    margin: 0.5rem 0;
+    padding: 0.35rem 0.6rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+}
+
+.novel-workflow-overview-block > summary {
+    cursor: pointer;
+}
+
+.novel-workflow-overview-text {
+    margin: 0.4rem 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: inherit;
+    font-size: 0.92em;
+}
+
+/* 总览的各章表：已定稿的行不变灰（摘要正是要看的），没写的章用暗色区分 */
+.novel-workflow-overview .novel-workflow-outline-table td[data-kind="must"] {
+    color: var(--SmartThemeEmColor);
+}
+
+.novel-workflow-overview-lore details {
+    padding: 0.2rem 0;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+}
+
+.novel-workflow-overview-lore summary {
+    cursor: pointer;
+}
+
+.novel-workflow-overview-lore .novel-workflow-badge {
+    margin-inline-start: 0.4rem;
+}
+
+.novel-workflow-overview-volumes {
+    margin-top: 0.8rem;
+}
+
+/* 规划提示词菜单：每项前面是阶段序号（按顺序用），占的位置和面板按钮的图标一样 */
+#novel-workflow-prompts .novel-workflow-popover-head {
+    font-weight: 600;
+}
+
+#novel-workflow-prompts .novel-workflow-prompts-hint {
+    display: block;
+    margin-bottom: 0.4rem;
+}
+
+#novel-workflow-prompts .novel-workflow-action + .novel-workflow-action {
+    margin-top: 0.3rem;
+}
+
+#novel-workflow-prompts .novel-workflow-prompts-number {
+    grid-row: span 2;
+    text-align: center;
+    font-weight: 600;
+    color: var(--SmartThemeQuoteColor);
+}
+
+/* ---------- 上手指南 ---------- */
+/* 酒馆给列表留了很大的上下边距，指南里一屏要放下整个流程，收紧一点 */
+.novel-workflow-guide ol,
+.novel-workflow-guide ul {
+    margin: 0.2rem 0 0.4rem;
+    padding-inline-start: 1.4rem;
+}
+
+.novel-workflow-guide li {
+    margin: 0.15rem 0;
+}
+
+.novel-workflow-guide h4 {
+    margin: 0.6rem 0 0.1rem;
+}
+
+.novel-workflow-guide p {
+    margin: 0.3rem 0;
+}
+
+/* 整理进总纲的起点：和「模型」一行同一种虚线框，看得出是整理前要核对的设置 */
+.novel-workflow-plan-from {
+    display: grid;
+    gap: 0.25rem;
+    padding: 0.4rem 0.6rem;
+    border: 1px dashed var(--SmartThemeBorderColor);
+    border-radius: 5px;
+}
+
+.novel-workflow-plan-from[hidden] {
+    display: none;
+}
+
+.novel-workflow-plan-from label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.6rem;
+}
+
+.novel-workflow-plan-from select {
+    flex: 1 1 14rem;
+    min-width: 0;
+    margin: 0;
+}

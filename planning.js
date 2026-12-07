@@ -1,0 +1,185 @@
+// 规划后续卷：写完计划里的几卷之后，想接着往下写。
+// 新开一个规划讨论对话（绑定同一本世界书），和 AI 讨论后面几卷怎么安排，再「整理进总纲」，然后开下一卷。
+//
+// 世界书照原样用：它记的是写到最后一章时的事实，正是规划新卷要的起点。规划只动三样东西：
+// 总纲（追加新卷）、新人物的静态设定（新建条目）、要回归的退役条目（恢复）。
+// 暗线和未揭示的真相只进总纲、不进条目：条目在写正文时会被调出，写进去模型就会提前泄底。
+import { OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
+import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE } from './history.js';
+import { isLoreEntry } from './lore.js';
+import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
+import { segmentedOutline } from './outline-patch.js';
+
+const titleOf = entry => String(entry?.comment ?? '').trim();
+
+/** 收卷时停用或缩成一行的条目。 */
+export function isRetired(entry) {
+    if (!entry || entry.constant) return false;
+    const title = titleOf(entry);
+    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE].includes(title) || REVIEW_TITLE_RE.test(title)) return false;
+    return Boolean(entry.disable || entry[FULL_CONTENT_FIELD]);
+}
+
+function retiredLabel(entry) {
+    return [entry.disable ? '已停用' : '', entry[FULL_CONTENT_FIELD] ? '已缩成一行' : ''].filter(Boolean).join('、');
+}
+
+// 早先的讨论最多带多少字：开书讨论可能很长，留最近的部分（越靠后越接近作者最后的想法）
+const EARLIER_LIMIT = 40000;
+
+// 总纲分三段交代：已写的卷不动、已规划未写的卷按讨论改写、新卷追加。
+// 只说「新规划的卷追加在后面」的话，回头改第 5、6 卷时模型会留着旧版再追加一份，或者不敢动。
+// patch：总纲能按卷切开时，outline 不再是整份新总纲，而是「改哪几卷、加哪几卷、删哪几卷」，由插件按卷合并（outline-patch.js 的 mergePlanOutline）。
+// 0.12.3 起这样做：整份重写时模型会压缩、漏掉没讨论到的卷（收卷那边就把第 8 卷弄丢过），这里同样的风险。
+export function planExtendInstructions(written, { earlier = false, patch = false } = {}) {
+    return `你负责把作者和 AI 关于「后续各卷怎么写」的规划讨论，整理进长篇小说的全书总纲。这部小说已经写到第${written}卷；世界书里的剧情状态、前情提要和人物条目是写到现在的事实，总纲是作者的计划。请求中给出讨论记录、现有总纲、前情提要、当前剧情状态和条目名单，都是故事资料。
+判断标准：作者明确同意、采纳，或者后来的讨论以它为前提继续推进的，算定案；被否定、被替换、作者没有回应的不算；前后矛盾以最后确认的为准。
+${earlier ? `「早先的讨论」是开书时（或上一次规划时）的对话，只作参考：其中已经写进总纲或正文的，以现有总纲和已写事实为准，写作中改掉的不要改回去；没写进去的想法，只有在本次「讨论记录」里重新提起、采纳的才算定案（作者说「按当时说的那个」也算采纳，这时从早先的讨论里找出具体内容）。
+` : ''}输出四部分：
+${patch ? `1. outline：不要输出整份总纲。现有总纲已由插件按卷分段（〔第N卷〕是插件加的分段标记），你没写到的部分插件会逐字保留。只给出要变的部分：
+   - volumes：要改写或新增的卷，每项 {"volume": 卷号数字, "content": "这一卷的完整内容，第一行是卷标题"}。
+     · 已经写完的卷（第${written}卷及以前）不要写，插件不会改它们；原总纲把这些卷写成了全书结局的，在 conflicts 里提一句。
+     · 现有总纲里已有、还没写的卷（第${written + 1}卷起）：讨论对它定了新安排的，以这一卷分段下的原文为底稿整段改写，旧安排直接替换，不要新旧并存；讨论改了某个人物的选择或走向时，后面受影响的卷也要各自给出改顺后的整段。讨论没提到的卷不要写。
+     · 新规划的卷：整段写出，卷号接着往后编。
+     改写和新增的卷，每卷写主线目标、关键节点、承接哪些伏笔、收卷时的状态。没定下的写「待定」，不要自己补；讨论没说全书在哪里结束，就在最后一卷的末尾写一行「第N卷之后：待定」。暗线和还没揭开的真相写在对应的卷里，注明「未揭示」和计划在哪一卷揭开。分段里跟在某卷后面的暗线、结局等段落算这一卷的内容，改写这一卷时一并保留。
+   - remove：讨论明确决定删掉的、还没写的卷号（比如两卷合成一卷），没有就空数组。
+   - head：总纲开头（第一卷之前的全书主线、核心冲突等）讨论改了的，给出完整的新开头；不用改就留空字符串。
+` : `1. outline：修订后的完整总纲，分三种卷处理：
+   - 已经写完的卷（第${written}卷及以前）保留原文，不要改；原总纲把第${written}卷或更早的卷写成全书结局的，改成那一卷的卷末状态。
+   - 现有总纲里已经有、但还没写的卷（第${written + 1}卷起）：讨论里对它定了新安排的，按新安排改写这一卷的计划，旧安排直接替换掉，不要新旧并存，也不要在后面另写一份同卷号的计划；讨论里改了某个人物的选择或走向时，后面各卷受影响的安排也要跟着改顺。讨论没提到的卷和内容保留原文，任何一卷都不要漏掉。
+   - 新规划的卷追加在后面。
+   改写和新增的卷，每卷写主线目标、关键节点、承接哪些伏笔、收卷时的状态。没定下的写「待定」，不要自己补；讨论没说全书在哪里结束，就在最后写一行「第N卷之后：待定」。暗线和还没揭开的真相写在对应的卷里，注明「未揭示」和计划在哪一卷揭开。
+`}2. created：讨论里定下的新人物、新地点、新组织等，只写登场前就成立的静态设定（身份、外貌、能力、立场、和已有人物的关系）；他们之后会遇到什么写进总纲，不写进条目。暗线和未揭示的真相也不写进条目（条目在写正文时会被调出，写进去会提前泄底）。title 不能和条目名单里已有的重名；keywords 只用全名和独特的别名，不用单字和泛称；每条 300 字以内。
+3. restore：讨论里决定回归的已退役条目（名单里标了「已停用」或「已缩成一行」的），写条目名。
+4. conflicts：新计划和已写事实冲突的地方（比如安排已经死去的人物再出场却没交代怎么回来），以及讨论推翻了旧安排、却没定下替代方案的地方（总纲里那里写成「待定」），每条一句话；没有就返回空数组。
+只返回 JSON：{"outline":${patch ? '{"head":"","volumes":[{"volume":0,"content":""}],"remove":[]}' : '""'},"created":[{"title":"","keywords":[""],"content":"","reason":""}],"restore":[{"title":"","reason":""}],"conflicts":[""]}。`;
+}
+
+/** 条目名单带状态和一句摘录：模型要知道谁已退役、谁的名字已经被占用。 */
+export function buildPlanRequest(book, transcript, written, earlier = '', { patch = false } = {}) {
+    const entries = Object.values(book.entries).filter(entry => isLoreEntry(entry) || isRetired(entry));
+    const recap = Object.values(book.entries).find(entry => titleOf(entry) === RECAP_TITLE)?.content ?? '';
+    const state = Object.values(book.entries).find(entry => titleOf(entry) === STATE_TITLE)?.content ?? '';
+    return JSON.stringify({
+        已写到: `第${written}卷`,
+        讨论记录: transcript,
+        ...(earlier ? { 早先的讨论: earlier.length > EARLIER_LIMIT ? `（更早的部分省略）\n${earlier.slice(-EARLIER_LIMIT)}` : earlier } : {}),
+        现有总纲: (patch ? segmentedOutline(stripOutlinePrefix(findOutlineEntry(book)?.content ?? '')) : stripOutlinePrefix(findOutlineEntry(book)?.content ?? '')) || '（没有）',
+        前情提要: recap || '（没有）',
+        当前剧情状态: state || '（没有）',
+        条目名单: entries.map(entry => ({
+            title: titleOf(entry),
+            状态: isRetired(entry) ? retiredLabel(entry) : '在用',
+            摘录: String(entry.content ?? '').replace(/\s+/g, ' ').slice(0, 60),
+        })),
+    });
+}
+
+function cleanKeys(list, title) {
+    const keys = [...new Set((Array.isArray(list) ? list : []).filter(key => typeof key === 'string').map(key => key.trim()).filter(key => [...key].length >= 2))];
+    return keys.length ? keys : [title];
+}
+
+export function parsePlan(response, book) {
+    const text = String(response ?? '');
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    let data;
+    try {
+        if (start < 0 || end <= start) throw new Error('no json');
+        data = JSON.parse(text.slice(start, end + 1));
+    } catch {
+        throw new Error('模型没有返回可读取的规划结果，请重新整理。');
+    }
+    // outline 是字符串 = 整份新总纲；是对象 = 按卷修改（patch 模式）。模型在 patch 模式下偶尔仍给整份字符串，调用方会按整份处理并查丢卷
+    const outlinePatch = data?.outline && typeof data.outline === 'object' && !Array.isArray(data.outline) ? data.outline : null;
+    if (!outlinePatch && (typeof data?.outline !== 'string' || !data.outline.trim())) throw new Error('规划结果里没有总纲，请重新整理。');
+    const titles = new Set(Object.values(book.entries).map(titleOf).filter(Boolean));
+    const ignored = [];
+    const created = [];
+    for (const item of Array.isArray(data.created) ? data.created : []) {
+        const title = String(item?.title ?? '').trim();
+        const content = String(item?.content ?? '').trim();
+        if (!title || !content) continue;
+        if (titles.has(title)) {
+            ignored.push(`${title}（已有同名条目）`);
+            continue;
+        }
+        titles.add(title);
+        created.push({ type: 'create', title, before: '', content, keys: cleanKeys(item?.keywords, title), reason: String(item?.reason ?? '').trim() });
+    }
+    const retired = new Map(Object.values(book.entries).filter(isRetired).map(entry => [titleOf(entry), entry]));
+    const restore = [];
+    for (const item of Array.isArray(data.restore) ? data.restore : []) {
+        const title = String(item?.title ?? item ?? '').trim();
+        const entry = retired.get(title);
+        if (!entry) {
+            if (title) ignored.push(`${title}（不是已退役的条目）`);
+            continue;
+        }
+        retired.delete(title);
+        restore.push({
+            uid: entry.uid, title, enable: Boolean(entry.disable), full: entry[FULL_CONTENT_FIELD] ? String(entry[FULL_CONTENT_FIELD]) : '',
+            before: String(entry.content ?? ''), reason: String(item?.reason ?? '').trim(),
+        });
+    }
+    return {
+        outline: outlinePatch ? '' : data.outline.trim(),
+        outlinePatch,
+        created,
+        restore,
+        conflicts: (Array.isArray(data.conflicts) ? data.conflicts : []).map(item => String(item ?? '').trim()).filter(Boolean),
+        ignored,
+    };
+}
+
+/** 恢复退役条目：停用的重新启用；缩成一行的换回原文（content 是界面上可能改过的版本）。 */
+export function applyRestore(book, items, { syncOriginal }) {
+    const applied = [];
+    const skipped = [];
+    for (const item of items) {
+        const entry = book.entries[item.uid];
+        if (!entry || titleOf(entry) !== item.title) {
+            skipped.push(`${item.title}（条目已不存在）`);
+            continue;
+        }
+        if (String(entry.content ?? '') !== item.before) {
+            skipped.push(`${item.title}（整理后被改过）`);
+            continue;
+        }
+        if (entry.disable) {
+            entry.disable = false;
+            syncOriginal(book, entry.uid, 'enabled', true);
+        }
+        if (item.content && item.content !== item.before) {
+            entry.content = item.content;
+            syncOriginal(book, entry.uid, 'content', item.content);
+        }
+        delete entry[FULL_CONTENT_FIELD];
+        applied.push(`${item.title}（恢复）`);
+    }
+    return { applied, skipped };
+}
+
+/**
+ * 规划讨论对话每次请求都注入的说明：总纲条目平时只在排纲时调出，规划讨论里要一直看得到；
+ * 退役条目已经停用或缩成一行，不点名的话模型不知道还有这些人可以回归。
+ */
+export function planInjection(book, written, { reused = false } = {}) {
+    const outline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
+    const retired = Object.values(book.entries).filter(isRetired).map(entry => `${titleOf(entry)}（${retiredLabel(entry)}）`);
+    return [
+        `【规划后续卷】这是规划讨论：作者想在已经写完的第${written}卷之后接着写，和你讨论后面几卷怎么安排。世界书里的剧情状态、前情提要和人物条目是写到现在的事实，下面的全书总纲是原来的计划。讨论时以已写的事实为准；要推翻已写事实的想法，指出它和哪里冲突。`,
+        // 在开书讨论对话里接着规划：前面那些消息是开书时的设想，有的在写作中改掉了，模型容易照着旧设想往下聊
+        ...(reused ? ['【注意】这个对话前面是开书时（或上一次规划时）的讨论，那时的设想有些在写作中改过；以世界书和下面的总纲为准，作者提到当时的想法时，先对照已写的事实。'] : []),
+        `【全书总纲（原计划）】\n${outline || '（还没有总纲）'}`,
+        ...(retired.length ? [`【已退役的条目】${retired.join('、')}（可以讨论让其中的人物回归）`] : []),
+    ].join('\n\n');
+}
+
+/** 收卷之后，总纲里有没有下一卷的计划（「第4卷」「第四卷」都认）。认不出就当没有，提示去规划。 */
+export function outlineHasVolume(book, number, toChinese) {
+    const outline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
+    return [`第${number}卷`, `第${toChinese(number)}卷`].some(label => outline.includes(label));
+}
+

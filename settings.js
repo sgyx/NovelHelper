@@ -1,0 +1,184 @@
+// 扩展的全局设置（存在酒馆的 extension_settings 里，跟着酒馆设置走，不跟对话走）。
+// 每个任务用哪个连接配置（在各弹窗的「模型」一行里改）、篇幅上限和几个开关（面板底部「设置」）。
+
+export const SETTINGS_KEY = 'novelWritingWorkflow';
+
+/**
+ * 插件里所有会调 AI 的任务。
+ * - kind 'main'：发生在聊天对话里（写本章、开卷排纲），插件不自己发请求，
+ *   只能在插入指令前把酒馆的当前连接切过去。
+ * - kind 'side'：插件自己在后台发请求（不进聊天记录），可以单独指定连接配置，
+ *   且不影响界面上正在用的连接。
+ * 加新任务：往这里追加，再在用到它的弹窗里放一个 buildRoutePicker（route-picker.js）。
+ * 没有统一的模型设置菜单，弹窗里不放的话，用户就没地方给这一步选模型、调预设条目和回复长度。
+ */
+export const TASKS = [
+    {
+        id: 'main',
+        kind: 'main',
+        label: '正文：开卷排纲、写本章',
+        hint: '在聊天里生成。设了配置就在插入指令前切过去；选「不切换」则用你当前的连接。建议最强的模型。',
+    },
+    {
+        id: 'buildBook',
+        kind: 'side',
+        label: '生成作品世界书',
+        hint: '每部小说一次，包括「整理定案」和「生成条目」两步，决定世界书质量，建议用强模型。',
+        maxTokens: 8192,
+    },
+    {
+        id: 'archive',
+        kind: 'side',
+        label: '定稿：剧情状态与本章摘要',
+        hint: '每章一次，偏事实整理，Sonnet 这一档通常够用。',
+        maxTokens: 8192,
+    },
+    {
+        id: 'lore',
+        kind: 'side',
+        label: '定稿：人物与设定条目',
+        hint: '每章一次，和剧情状态同时发出；只发本章提到的条目。Sonnet 这一档通常够用。',
+        maxTokens: 8192,
+    },
+    {
+        id: 'continueChunk',
+        kind: 'side',
+        label: '续写补档：逐段整理原作',
+        hint: '方式 A 全书每段一次，方式 B 只跑最后几章；每段带着滚动档案。建议用上下文大、读得准的模型。',
+        maxTokens: 16384,
+    },
+    {
+        id: 'review',
+        kind: 'side',
+        label: '独立审稿',
+        hint: '每章可选。建议用和写正文不同的模型，换个视角更容易挑出问题。',
+        maxTokens: 8192,
+    },
+    {
+        id: 'lookup',
+        kind: 'side',
+        label: '查原文：按问题查已写章节',
+        hint: '按需使用，只发勾选章节的原文。偏阅读理解，上下文大、读得准的便宜模型就够。',
+        maxTokens: 4096,
+    },
+    {
+        id: 'closeVolume',
+        kind: 'side',
+        label: '收卷：卷回顾、前情提要、总纲修订',
+        hint: '每卷一次，决定长期记忆的质量，建议用强模型。',
+        maxTokens: 12288,
+    },
+    {
+        id: 'retire',
+        kind: 'side',
+        label: '收卷：退役条目',
+        hint: '每卷一次，和上一项同时发出；只给条目摘录。Sonnet 这一档通常够用。',
+        maxTokens: 8192,
+    },
+    {
+        id: 'plan',
+        kind: 'side',
+        label: '规划后续卷：整理进总纲',
+        hint: '每次扩展计划一次，通读规划讨论，追加新卷、补新人物设定。建议用强模型。',
+        maxTokens: 12288,
+    },
+    {
+        id: 'rewind',
+        kind: 'side',
+        label: '回退与重写：AI 倒推世界书',
+        hint: '只在没有留底的旧章节、旧卷上用：把剧情状态和条目倒回到更早的时间点。建议用强模型。',
+        maxTokens: 12288,
+    },
+];
+
+/** 篇幅控制。数值都是「字」，按中文字符数算。 */
+export const LIMITS = [
+    { id: 'stateLimit', label: '剧情状态字数上限', hint: '定稿时要求模型把状态控制在这个字数内，超了就压掉已了结的线索。', min: 300, step: 100, fallback: 1500 },
+    { id: 'constantLimit', label: '常驻条目总字数预算', hint: '作品世界书里所有蓝灯条目加起来的建议上限，超了面板会标黄提醒。', min: 500, step: 500, fallback: 3000 },
+    { id: 'recapLimit', label: '前情提要字数上限', hint: '收卷时整体重写的全书前情，常驻发送，越短越省。', min: 200, step: 100, fallback: 1000 },
+    { id: 'reviewLimit', label: '卷回顾字数上限', hint: '每卷一条，不常驻，提到卷名时才调出。', min: 300, step: 100, fallback: 1500 },
+    { id: 'keepChapters', label: '定稿后保留最近几章可见', hint: '更早的章节会被隐藏（不发给 AI，聊天里仍可查看和取消隐藏）。剧情状态替代了它们的作用。', min: 1, step: 1, fallback: 2 },
+];
+
+export const PRESET_MODES = ['preset', 'custom', 'none'];
+
+const DEFAULTS = {
+    // taskId → { profileId: '' 表示跟随当前连接 / 不切换, presetMode, presetEntries: [identifier], maxTokens }
+    // presetMode：preset = 预设里启用的条目全带（默认，破限才生效）；custom = 只带勾选的；none = 都不带。
+    routes: {},
+    limits: {},
+    // 用酒馆正则插件清理正文和模型输出，默认开。
+    useRegex: true,
+    // 输入框上方显示「写作助手 / 下一步 / 本章字数」快捷按钮，默认开。
+    showChips: true,
+    // 写正文时在同一条回复的正文后面附上剧情状态、本章摘要（【定稿资料】），定稿时直接取，剧情状态不再单独请求。默认关。
+    stateInReply: false,
+    // 自动写本卷时每章先独立审稿、按意见改一轮再定稿（自动写作弹窗里的勾选框）
+    autoReview: true,
+    // 续写补档：按模型记「单次最多发多少字」{ 模型名: { cap, ok, learned } }，做法同 AI 大纲。
+    caps: {},
+    // 重写合并记录，按书名：{ epoch, merges: [{ epoch, from, to, at }] }。见 history.js 的 supersededBy。
+    books: {},
+};
+
+export function getSettings(context) {
+    const all = context.extensionSettings;
+    if (!all[SETTINGS_KEY] || typeof all[SETTINGS_KEY] !== 'object') all[SETTINGS_KEY] = structuredClone(DEFAULTS);
+    const settings = all[SETTINGS_KEY];
+    if (!settings.routes || typeof settings.routes !== 'object') settings.routes = {};
+    if (!settings.limits || typeof settings.limits !== 'object') settings.limits = {};
+    if (!settings.caps || typeof settings.caps !== 'object') settings.caps = {};
+    if (!settings.books || typeof settings.books !== 'object') settings.books = {};
+    // 0.10.1 的按模型字数校准已撤掉（字数主要看预设），清掉它留下的记录，免得设置里一直挂着没人用的数据
+    delete settings.calibration;
+    delete settings.autoCalibrate;
+    return settings;
+}
+
+/** 某本书的重写合并记录。存在全局设置里而不是世界书里：不想往作品世界书里塞一条不给模型看的条目。 */
+export function bookRegistry(context, name) {
+    const saved = getSettings(context).books[name];
+    return {
+        epoch: Number.isInteger(saved?.epoch) ? saved.epoch : 0,
+        merges: Array.isArray(saved?.merges) ? saved.merges : [],
+    };
+}
+
+/** 记一次合并，返回新的 epoch。to = null 表示改了结局，from 往后的卷全部作废。 */
+export function recordMerge(context, name, from, to) {
+    const registry = bookRegistry(context, name);
+    const epoch = registry.epoch + 1;
+    getSettings(context).books[name] = { epoch, merges: [...registry.merges, { epoch, from, to, at: new Date().toISOString() }] };
+    context.saveSettingsDebounced();
+    return epoch;
+}
+
+export function getLimit(context, id) {
+    const spec = LIMITS.find(item => item.id === id);
+    const value = Number(getSettings(context).limits[id]);
+    return Number.isFinite(value) && value >= spec.min ? Math.round(value) : spec.fallback;
+}
+
+export function saveLimit(context, id, value) {
+    getSettings(context).limits[id] = value;
+    context.saveSettingsDebounced();
+}
+
+export function getRoute(context, taskId) {
+    const task = TASKS.find(item => item.id === taskId);
+    const saved = getSettings(context).routes[taskId] ?? {};
+    const presetEntries = Array.isArray(saved.presetEntries) ? saved.presetEntries.filter(id => typeof id === 'string') : [];
+    // 0.8.0 之前没有 presetMode：当时勾过条目的算「只带勾选的」，没勾的（旧默认）改成跟随预设。
+    const presetMode = PRESET_MODES.includes(saved.presetMode) ? saved.presetMode : presetEntries.length ? 'custom' : 'preset';
+    return {
+        profileId: typeof saved.profileId === 'string' ? saved.profileId : '',
+        presetMode,
+        presetEntries,
+        maxTokens: Number(saved.maxTokens) > 0 ? Number(saved.maxTokens) : task?.maxTokens ?? 4096,
+    };
+}
+
+export function saveRoute(context, taskId, route) {
+    getSettings(context).routes[taskId] = route;
+    context.saveSettingsDebounced();
+}

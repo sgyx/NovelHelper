@@ -1,0 +1,232 @@
+// 定稿时更新人物、地点等世界书条目。只放纯逻辑（不碰酒馆接口），方便单独测试。
+//
+// 关键约束：只把「本章正文里提到的条目」发给模型，而不是整本世界书。
+// 写到第五、六卷时世界书会有一两百条，全发既贵又会让模型乱改不相干的条目。
+import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
+import { evidenceList } from './evidence.js';
+
+export const MAX_CANDIDATES = 30;
+export const ENTRY_LIMIT = 300;
+
+// 第 3 条的变化清单和末尾「逐条检查过……才返回空数组」是 0.11.13 加的：原来的规则几乎全是「不要写」，
+// 结尾又是「没有就返回空数组」，Gemini 常常整章都走这个出口，明显的结仇、突破、得失物品也不改。
+// 清单只说「出现哪些变化必须改」，不放宽第 2 条的分工（此刻处境、伤势、谁知道什么仍归剧情状态）。
+export const LORE_INSTRUCTIONS = `你负责维护长篇小说世界书里的人物、地点、组织、能力、物品等条目。请求里给出本章定稿正文、本章涉及的现有条目，以及全部条目名单。
+1. 只依据定稿正文里已经发生的事实修改。人物的推测、谎言、误会按各自的知情范围理解，不当作事实写入。
+2. 条目只写会持续一段时间的状态：身份、实力境界、立场、人际关系、持有的重要物品、长期目标。此刻在哪、在做什么、伤势、谁知道什么，由常驻的「剧情状态」维护，条目里不写，免得两处各写一份、日后互相矛盾。不要追加「第N章发生了……」式的经历；过去的经历只保留会影响后文的因果，压成一两句。
+3. 逐个检查「本章涉及的现有条目」，对照定稿正文看本章有没有让它发生下面这些长期变化，有任何一项而条目里还没写或写的是旧情况，就要改写：
+   - 人际关系：初次结识、结仇、结盟、拜师收徒、确立或断绝关系、对某人的好感或敌意明显转变；
+   - 实力境界与能力：突破、学会新能力，或长期性的受损（如修为被废、落下残疾；一时的伤势归剧情状态）；
+   - 重要物品：得到、失去、交出、毁坏；
+   - 身份：地位升降、加入或离开组织、身份公开（只有个别人知道的仍是剧情状态里的信息差）；
+   - 立场与态度：倒戈、投靠、对某件事的看法根本改变；
+   - 长期目标：立下、放弃、达成；
+   - 地点、组织、物品等条目：归属、势力格局、存亡的变化。
+   没有这些变化的条目不要输出。改写时给出该条目的完整新正文，保留仍然成立的旧信息。
+4. 正文中首次出现、后文很可能再出现的专名才新建条目；路人和一次性事物不建。新建前核对全部条目名单，已有的不要重复建。
+5. keywords 只用全名和独特的别名，不用单字，不用「师父」「长老」「少年」这类泛称。
+6. 每个条目正文控制在 ${ENTRY_LIMIT} 字以内。
+7. 每处改动和新建都在 evidence 里给出 1～3 句定稿正文的原句作依据：逐字照抄，每句不超过 40 字，不要改写、概括或把几句拼成一句。在定稿正文里找不到依据的改动不要输出。
+只返回 JSON：{"updates":[{"title":"现有条目名","content":"完整新正文","reason":"一句话说明改了什么","evidence":["定稿正文原句"]}],"created":[{"title":"","keywords":[""],"content":"","reason":"","evidence":["定稿正文原句"]}]}。逐条检查过、确实没有长期变化也没有要新建的，才返回空数组。`;
+
+function keyMatcher(key) {
+    const raw = String(key ?? '').trim();
+    if (!raw) return null;
+    // 酒馆允许把关键词写成 /正则/标志 的形式。
+    const regex = raw.match(/^\/(.+)\/([a-z]*)$/s);
+    if (regex) {
+        try {
+            const pattern = new RegExp(regex[1], regex[2].replace('g', ''));
+            return text => pattern.test(text);
+        } catch {
+            return null;
+        }
+    }
+    return text => text.includes(raw);
+}
+
+/** 不参与条目更新的：剧情状态（另有专门流程）、总纲、常驻条目（世界规则，很少因一章改变）、已停用的。 */
+export function isLoreEntry(entry) {
+    if (!entry || entry.disable || entry.constant) return false;
+    const title = String(entry.comment ?? '').trim();
+    // 卷回顾和前情提要是收卷流程管的，不让每章的条目更新去动它们。
+    if (title === STATE_TITLE || title === OUTLINE_TITLE || title === RECAP_TITLE || REVIEW_TITLE_RE.test(title)) return false;
+    if (Array.isArray(entry.key) && entry.key.includes(OUTLINE_KEY)) return false;
+    return true;
+}
+
+/**
+ * 找出正文里提到的条目，按出现次数排序，最多 MAX_CANDIDATES 条。
+ * 用条目名和全部主关键词去匹配，命中任意一个就算提到。
+ */
+export function findCandidates(book, text) {
+    const hits = [];
+    for (const entry of Object.values(book.entries)) {
+        if (!isLoreEntry(entry)) continue;
+        const keys = [entry.comment, ...(Array.isArray(entry.key) ? entry.key : [])];
+        let count = 0;
+        for (const key of keys) {
+            const match = keyMatcher(key);
+            if (match?.(text)) count += String(key).startsWith('/') ? 1 : text.split(String(key).trim()).length - 1;
+        }
+        if (count > 0) hits.push({ entry, count });
+    }
+    return hits.sort((a, b) => b.count - a.count).slice(0, MAX_CANDIDATES).map(item => item.entry);
+}
+
+export function buildLoreRequest(book, manuscript, chapterName) {
+    const candidates = findCandidates(book, manuscript);
+    const roster = Object.values(book.entries).filter(isLoreEntry)
+        .map(entry => `${entry.comment || '（无名）'}：${(entry.key ?? []).join('、')}`);
+    return {
+        candidates,
+        user: JSON.stringify({
+            定稿章节: chapterName,
+            本章涉及的现有条目: candidates.map(entry => ({ title: entry.comment, keywords: entry.key, content: entry.content })),
+            全部条目名单: roster,
+            定稿正文: manuscript,
+        }),
+    };
+}
+
+function cleanKeywords(list, title) {
+    const keys = Array.isArray(list) ? list : [];
+    // 单字关键词几乎每章都会误触发，直接丢掉；一个都不剩时退回用条目名。
+    const kept = [...new Set(keys.filter(key => typeof key === 'string').map(key => key.trim()).filter(key => [...key].length >= 2))];
+    return kept.length ? kept : [title];
+}
+
+/**
+ * 解析模型回复，并和发出去的候选条目对上号。
+ * 只接受对「发出去的条目」的改写：模型没看过原文的条目，改写等于凭空覆盖。
+ */
+export function parseLoreResponse(response, candidates, book) {
+    const text = String(response ?? '');
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    let data;
+    try {
+        if (start < 0 || end <= start) throw new Error('no json');
+        data = JSON.parse(text.slice(start, end + 1));
+    } catch {
+        throw new Error('模型没有返回可读取的条目更新，请重新生成。');
+    }
+    const byTitle = new Map(candidates.map(entry => [String(entry.comment ?? '').trim(), entry]));
+    const existingTitles = new Set(Object.values(book.entries).map(entry => String(entry?.comment ?? '').trim()).filter(Boolean));
+    const changes = [];
+    const ignored = [];
+
+    for (const item of Array.isArray(data.updates) ? data.updates : []) {
+        const title = String(item?.title ?? '').trim();
+        const content = String(item?.content ?? '').trim();
+        const entry = byTitle.get(title);
+        if (!entry) {
+            if (title) ignored.push(`${title}（不在本章涉及的条目里）`);
+            continue;
+        }
+        if (!content || content === String(entry.content ?? '').trim()) continue;
+        changes.push({ type: 'update', uid: entry.uid, title, before: String(entry.content ?? ''), content, keys: entry.key, reason: String(item?.reason ?? '').trim(), evidence: evidenceList(item?.evidence) });
+    }
+    for (const item of Array.isArray(data.created) ? data.created : []) {
+        const title = String(item?.title ?? '').trim();
+        const content = String(item?.content ?? '').trim();
+        if (!title || !content) continue;
+        if (existingTitles.has(title) || [STATE_TITLE, '全书总纲'].includes(title)) {
+            ignored.push(`${title}（已有同名条目）`);
+            continue;
+        }
+        existingTitles.add(title);
+        changes.push({ type: 'create', title, before: '', content, keys: cleanKeywords(item?.keywords, title), reason: String(item?.reason ?? '').trim(), evidence: evidenceList(item?.evidence) });
+    }
+    return { changes, ignored };
+}
+
+/** 按句子做最长公共子序列对比。条目一般只有一两段，按行比会整段标红，看不出改了哪句。 */
+export function diffSentences(before, after) {
+    const split = text => String(text ?? '').split(/(?<=[。！？；!?;\n])/).filter(part => part.length);
+    const a = split(before);
+    const b = split(after);
+    const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+    for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) {
+            dp[i][j] = a[i].trim() === b[j].trim() ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+    }
+    const parts = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+        if (a[i].trim() === b[j].trim()) {
+            parts.push({ type: 'same', text: b[j] });
+            i++;
+            j++;
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+            parts.push({ type: 'removed', text: a[i++] });
+        } else {
+            parts.push({ type: 'added', text: b[j++] });
+        }
+    }
+    while (i < a.length) parts.push({ type: 'removed', text: a[i++] });
+    while (j < b.length) parts.push({ type: 'added', text: b[j++] });
+    return parts;
+}
+
+/**
+ * 把勾选的改动写进刚从服务器重读的世界书数据。
+ * snapshot 是生成时看到的条目正文：写回前条目被手动改过就跳过它，不覆盖用户的修改。
+ */
+export function applyLoreChanges(book, changes, { createEntry, syncOriginal }) {
+    const applied = [];
+    const skipped = [];
+    // 真正落盘的改动，定稿日志靠它撤销（见 history.js）
+    const records = [];
+    for (const change of changes) {
+        if (change.type === 'update') {
+            const entry = book.entries[change.uid];
+            if (!entry || String(entry.comment ?? '').trim() !== change.title) {
+                skipped.push(`${change.title}（条目已不存在）`);
+                continue;
+            }
+            if (String(entry.content ?? '') !== change.before) {
+                skipped.push(`${change.title}（生成后被手动改过）`);
+                continue;
+            }
+            entry.content = change.content;
+            syncOriginal(book, entry.uid, 'content', change.content);
+            applied.push(change.title);
+            records.push({ type: 'update', uid: entry.uid, title: change.title, before: change.before, after: change.content });
+        } else {
+            if (Object.values(book.entries).some(entry => String(entry?.comment ?? '').trim() === change.title)) {
+                skipped.push(`${change.title}（已有同名条目）`);
+                continue;
+            }
+            const entry = createEntry('', book);
+            if (!entry) {
+                skipped.push(`${change.title}（无法创建条目）`);
+                continue;
+            }
+            Object.assign(entry, {
+                comment: change.title,
+                content: change.content,
+                key: change.keys,
+                constant: false,
+                position: 1,
+                addMemo: true,
+                matchWholeWords: false,
+                displayIndex: entry.uid,
+                // 人物条目里常提到别的人名，开递归会连锁触发一串条目。
+                preventRecursion: true,
+            });
+            applied.push(`${change.title}（新建）`);
+            records.push({ type: 'create', uid: entry.uid, title: change.title, before: '', after: change.content });
+        }
+    }
+    return { applied, skipped, records };
+}
+
+/** 作品世界书里常驻（蓝灯、未停用）条目的总字数，面板和定稿弹窗用来提示是否超出预算。 */
+export function constantChars(book) {
+    return Object.values(book.entries)
+        .filter(entry => entry && entry.constant && !entry.disable)
+        .reduce((sum, entry) => sum + [...String(entry.content ?? '')].length, 0);
+}

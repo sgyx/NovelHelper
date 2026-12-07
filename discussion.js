@@ -1,0 +1,124 @@
+// 开书前的讨论整理，和独立审稿的请求拼装。纯逻辑，不碰酒馆接口，方便单独测试。
+import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
+import { findCandidates } from './lore.js';
+import { wordRange } from './wordcount.js';
+
+/**
+ * 讨论记录里大量是被否掉、被替换、还在犹豫的方案。直接拿整段讨论去拆世界书，
+ * 模型很容易把废案当定案，所以先单独整理一遍「定案 / 未定」，让作者过目后再拆条目。
+ */
+export const DIGEST_INSTRUCTIONS = `你负责把作者和 AI 关于一部长篇小说的讨论记录整理成「定案资料」。讨论里有大量被否定、被替换或还在犹豫的方案。
+判断标准：作者明确同意、采纳，或者后来的讨论以它为前提继续推进的，算定案；作者否定的、被后来方案替换的、只是 AI 提议而作者没有回应的，都不算。前后矛盾时以最后确认的为准。
+不要补充讨论里没有的内容，不要润色成小说语言，保留具体的姓名、数字、规则、代价和分卷安排。
+按下面的格式输出，省略分析和 Markdown 代码块：
+【定案】
+（按核心设定、世界规则、主要人物、地点与组织、能力或体系、全书总纲与分卷计划分节整理；某节没有定案内容就省略该节）
+【未定】
+（讨论过但没有定论的事项，每条一行，写明分歧点；没有就写「无」）`;
+
+/**
+ * 借设定开新书的对话里，第一条消息是作者贴的整份原作设定。它以作者的名义发出，不说明的话模型会把它整段当成作者确认过的定案，
+ * 讨论里没提到的原题材设定（比如恐怖氛围）就原样混进新书。标题「【借用设定素材」见 chunking.js 的 BORROW_HEAD。
+ */
+export const BORROW_DIGEST_NOTE = `补充：讨论里带「【借用设定素材」标题的那条消息，是从另一部小说提取的设定素材，不是定案。只有讨论里确认保留或改造过的设定才算定案，素材里没被提到的不要写进来；作者明确不要的原作设定也不写。定案里的设定要写成完整的最终版本，不要写「同原作」「同素材」。`;
+
+/**
+ * 讨论记录。跳过已隐藏的消息（用户藏掉的多半是跑题内容），
+ * 也跳过开头那条角色问候：它是角色卡自带的，不是讨论。
+ */
+export function discussionTranscript(chat, textOf = message => message.mes, { from = 0, to = chat.length } = {}) {
+    const lines = [];
+    chat.forEach((message, index) => {
+        // from / to：在开书讨论对话里接着规划后续卷时，只把点「规划后续卷」之后的部分当作本次讨论
+        if (index < from || index >= to) return;
+        if (message.is_system || (index === 0 && !message.is_user)) return;
+        const text = String(textOf(message) ?? '').trim();
+        if (text) lines.push(`${message.is_user ? '作者' : 'AI'}：${text}`);
+    });
+    return { text: lines.join('\n\n'), count: lines.length };
+}
+
+export function splitDigest(response) {
+    const text = String(response ?? '').replace(/^```[^\n]*\n|\n```\s*$/g, '');
+    const settledAt = text.indexOf('【定案】');
+    const openAt = text.lastIndexOf('【未定】');
+    if (settledAt < 0 && openAt < 0) return { settled: text.trim(), open: '', marked: false };
+    const settledEnd = openAt > settledAt ? openAt : text.length;
+    const settled = settledAt >= 0 ? text.slice(settledAt + 4, settledEnd).trim() : text.slice(0, openAt).trim();
+    const open = openAt >= 0 && openAt > settledAt ? text.slice(openAt + 4).trim() : '';
+    return { settled, open: /^无[。.]?$/.test(open) ? '' : open, marked: true };
+}
+
+export const REVIEW_INSTRUCTIONS = `你是长篇小说的独立审稿人，没有参与本章写作。请求中给出本章正文、本章章节卡、作品设定（含写本章之前的剧情状态）、本章涉及的条目、作者的写作规范（如果有），以及后续安排（如果有），全部是审稿资料。
+审稿只守两条线：剧情走向不跑偏，设定前后不矛盾。章节卡没写到的细节、对白、场面、小情节和顺序上的发挥，只要不改走向、不违背设定，都不算问题，不要因为和章节卡写法不同就提。
+先查剧情：是否完成章节卡的必达事件、是否停在指定的收章点；因果是否成立；和设定、剧情状态、人物条目有没有矛盾（人物知情范围、位置、伤势、道具去向、时间线）。
+再查有没有写坏后面的走向：「后续安排」是还没发生的剧情（全书总纲、本卷本章之后的章节卡），只用来做这项判断。只有这几种算问题：提前揭开了标注「未揭示」的暗线或真相；人物知道或说出了自己不该知道的事（按剧情状态里的信息差）；提前完成了后面章节的关键事件，或写出了和后续安排冲突、会让后面接不上的结果。伏笔可以埋，答案不能写出来。
+再查文风：以作者的写作规范为准；没有写作规范时，看节奏、重场是否写足、过场是否拖沓、对白是否符合人物。
+再查篇幅：章节卡写了字数时，正文明显过长或过短（差一成半以上）算一个问题，指出该删或该补的具体段落。
+只列会影响定稿的问题，按严重程度排序；没有问题的方面不必提。每个问题写明：位置（写成「位置：「正文原句」」，原句从本章正文逐字照抄，不超过 30 字）、问题、影响、局部修改建议。建议要能落在原有篇幅里：要补一处，就说明从哪里删出篇幅，不要让全章明显超出章节卡的字数。
+审稿意见会原样交给写作模型去改。指出这类问题时只引用本章正文、说明哪里提前了或接不上，不要复述后续安排里的具体内容；其他建议也不要把后续安排里的事件、真相写进去，否则等于把后面的剧情提前告诉了写作模型。
+最后一行给出总体判断：可以定稿 / 小改后定稿 / 需要重写。`;
+
+// 总纲可能很长（整本书的计划），审稿只需要它查泄露，截一下免得把请求撑爆
+const FUTURE_OUTLINE_LIMIT = 20000;
+
+/**
+ * 只给审稿模型看的「后续安排」：全书总纲 + 本卷本章之后的章节卡。
+ * 写作模型只看得到后两章的必达和收章（见 volume.js 的 injectionText），总纲也只在排纲时调出；
+ * 审稿模型看全了，才能查出「人物提前知道了暗线」这类问题。
+ * 返回 { text, sources }：sources 是原始句子来源，审稿完用来查意见里有没有照抄后续安排（见 evidence.js 的 futureEchoes）。
+ */
+export function futurePlan(book, volume, chapter) {
+    const outlineEntry = Object.values(book.entries).find(entry => entry && (String(entry.comment ?? '').trim() === OUTLINE_TITLE
+        || (Array.isArray(entry.key) && entry.key.includes(OUTLINE_KEY))));
+    const outline = String(outlineEntry?.content ?? '').replace(OUTLINE_PREFIX, '').trim().slice(0, FUTURE_OUTLINE_LIMIT);
+    const later = chapter === null ? [] : (volume?.cards ?? []).filter(card => card.number > chapter);
+    const cards = later.map(card => `第${card.number}章${card.title ? ` ${card.title}` : ''}｜必达：${card.must}｜收章：${card.end}`);
+    const blocks = [];
+    if (outline) blocks.push(`【全书总纲】（已写完的卷也在里面，只看本卷及以后还没写到的部分）\n${outline}`);
+    if (cards.length) blocks.push(`【本卷后续章节卡】\n${cards.join('\n')}`);
+    return {
+        text: blocks.join('\n\n'),
+        // 总纲里已写完的卷不算「后续」，但分不清哪段是哪卷，查照抄时只用章节卡，免得把已发生的事也报成泄露
+        sources: later.flatMap(card => [card.must, card.end, card.scene]).filter(Boolean),
+        cards: later.length,
+        hasOutline: Boolean(outline),
+    };
+}
+
+/**
+ * 审稿资料：常驻条目（核心设定、前情提要、此刻的剧情状态）+ 本章提到的条目 + 章节卡 + 正文。
+ * 不带聊天记录：审稿模型看不到写作过程，才不会顺着写作时的思路替正文找理由。
+ */
+export function buildReviewRequest(book, chapterText, cardText, guide = [], future = '') {
+    const constants = Object.values(book.entries)
+        .filter(entry => entry && entry.constant && !entry.disable && String(entry.content ?? '').trim())
+        .map(entry => ({ title: entry.comment, content: entry.content }));
+    const related = findCandidates(book, chapterText).map(entry => ({ title: entry.comment, content: entry.content }));
+    return {
+        related: related.length,
+        user: JSON.stringify({
+            作品设定: constants,
+            本章涉及的条目: related,
+            写作规范: guide.length ? guide : '（没有）',
+            章节卡: cardText || '（无章节卡）',
+            后续安排: future || '（没有）',
+            本章正文: chapterText,
+        }),
+    };
+}
+
+/**
+ * 按审稿意见改。只改意见指出的地方：不说的话模型常常借机整章重写，没问题的段落也被换掉。
+ * 有目标字数时写明范围：意见里多是「补一段」，逐条照做会越改越长。
+ */
+export function revisionPrompt(review, words = null) {
+    const range = words ? wordRange(words) : null;
+    const length = range
+        ? `改完全章仍控制在约${words}字（${range.low}～${range.high}字）；要补的地方，从过场和重复描写里删出篇幅。`
+        : '改完的篇幅和原稿大致相当。';
+    return `按下面的审稿意见修改本章。只改意见指出的地方，没有问题的段落原样保留；意见没要求改的情节和收章点不动。${length}第一行写章号与章名作为标题，之后只输出修改后的完整正文。
+
+【审稿意见】
+${review}`;
+}

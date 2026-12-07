@@ -1,0 +1,246 @@
+// 回退与重写用到的纯逻辑：定稿日志的撤销计划、快照的命名与元数据、重写合并后旧对话的作废判断。
+// 不碰酒馆接口，方便单独测试。
+//
+// 为什么卷内回退用「逐章日志」、跨卷重写用「卷末快照」两套东西：
+// 卷内每次定稿只改剧情状态和本章涉及的几条条目，倒着撤销是精确的；
+// 收卷会整段重写前情提要、退役条目，倒着推回去不可靠，只能靠收卷那一刻存下的整本快照。
+import { OUTLINE_TITLE, RECAP_TITLE, STATE_TITLE } from './constants.js';
+import { chapterNumberIn } from './volume.js';
+
+export const SNAPSHOT_PREFIX = '〔快照〕';
+export const SNAPSHOT_INFO_TITLE = '〔快照信息〕';
+// 缩成一行的退役条目，原文存在条目的这个字段里；规划后续卷时「恢复条目」要用。
+export const FULL_CONTENT_FIELD = 'novelWorkflowFull';
+
+const titleOf = entry => String(entry?.comment ?? '').trim();
+
+/* ───────────── 定稿日志 ───────────── */
+
+/**
+ * 一次定稿的撤销记录。lore 里每项是写回时真正落盘的改动：
+ * update 记旧正文和新正文，create 记新条目的 uid（撤销时删掉）。
+ * 新正文也要记：撤销前用它判断条目在这之后有没有被手动改过。
+ */
+export function journalRecord({ chapter, archivedBefore, summaryBefore, stateBefore, stateAfter, lore }) {
+    return {
+        chapter,
+        at: new Date().toISOString(),
+        archivedBefore,
+        summaryBefore: summaryBefore ?? null,
+        state: { before: stateBefore ?? null, after: stateAfter },
+        lore: (lore ?? []).map(item => ({ type: item.type, uid: item.uid, title: item.title, before: item.before ?? '', after: item.after })),
+    };
+}
+
+/**
+ * 从第 from 章往后的撤销计划。按「第一次定稿到第 from 章（或更后）的那条记录」切开，
+ * 它之后的记录全部撤销：哪怕中间重定稿过更早的章，也是建立在要作废的那几章之上。
+ * 同一条目被多次改动时，目标是最早那次改动之前的正文，预期的当前正文是最后一次改动之后的。
+ */
+export function planUndo(journal, from, book) {
+    const records = Array.isArray(journal) ? journal : [];
+    const first = records.findIndex(record => record.chapter >= from);
+    if (first < 0) return { first: -1, records: [], chapters: [], state: null, entries: [] };
+    const undone = records.slice(first);
+    const chapters = [...new Set(undone.map(record => record.chapter))].sort((a, b) => a - b);
+
+    const stateEntry = Object.values(book.entries).find(entry => titleOf(entry) === STATE_TITLE) ?? null;
+    const stateTarget = undone[0].state?.before ?? null;
+    const stateExpected = undone.at(-1).state?.after ?? null;
+    const stateCurrent = stateEntry ? String(stateEntry.content ?? '') : null;
+    const state = {
+        target: stateTarget,
+        current: stateCurrent,
+        conflict: stateExpected !== null && stateCurrent !== stateExpected,
+        uid: stateEntry?.uid ?? null,
+    };
+
+    const byUid = new Map();
+    for (const record of undone) {
+        for (const item of record.lore ?? []) {
+            const key = String(item.uid);
+            if (!byUid.has(key)) byUid.set(key, { first: item, last: item });
+            else byUid.get(key).last = item;
+        }
+    }
+    const entries = [];
+    for (const [uid, { first: earliest, last }] of byUid) {
+        const entry = book.entries[uid];
+        const present = entry && titleOf(entry) === earliest.title;
+        const action = earliest.type === 'create' ? 'delete' : 'restore';
+        if (!present) {
+            // 要删的已经不在了，什么都不用做；要恢复的不在了，只能提示
+            entries.push({ uid, title: earliest.title, action, target: earliest.before, current: null, conflict: action === 'restore', missing: true });
+            continue;
+        }
+        const current = String(entry.content ?? '');
+        entries.push({ uid, title: earliest.title, action, target: earliest.before, current, conflict: current !== last.after, missing: false });
+    }
+    return { first, records: undone, chapters, state, entries };
+}
+
+/**
+ * 执行撤销。picked 是要处理的 uid 集合（冲突项默认不勾），restoreState 决定剧情状态要不要回去。
+ * state.target 为 null 表示那时还没有剧情状态条目：删掉它。
+ */
+export function applyUndo(book, plan, { picked, restoreState, stateOverride = null }, { syncOriginal, deleteEntry }) {
+    const applied = [];
+    const skipped = [];
+    if (restoreState && plan.state) {
+        const target = stateOverride ?? plan.state.target;
+        const entry = plan.state.uid !== null ? book.entries[plan.state.uid] : null;
+        if (target === null) {
+            if (entry) {
+                deleteEntry(book, entry.uid);
+                applied.push(`${STATE_TITLE}（删除）`);
+            }
+        } else if (entry) {
+            entry.content = target;
+            syncOriginal(book, entry.uid, 'content', target);
+            applied.push(STATE_TITLE);
+        } else {
+            skipped.push(`${STATE_TITLE}（条目不存在）`);
+        }
+    }
+    for (const item of plan.entries) {
+        if (!picked.has(String(item.uid)) || item.missing) continue;
+        const entry = book.entries[item.uid];
+        if (!entry || titleOf(entry) !== item.title) {
+            skipped.push(`${item.title}（条目已不存在）`);
+            continue;
+        }
+        if (item.action === 'delete') {
+            deleteEntry(book, entry.uid);
+            applied.push(`${item.title}（删除）`);
+        } else {
+            entry.content = item.target;
+            syncOriginal(book, entry.uid, 'content', item.target);
+            applied.push(item.title);
+        }
+    }
+    return { applied, skipped };
+}
+
+/**
+ * 没有日志的章节（这个版本之前定稿的）：第 from 章到最早一条日志之前。
+ * 这一段只能靠 AI 倒推，所以单独算出来给界面提示。
+ */
+export function legacyRange(volume, from) {
+    const archived = volume.archivedThrough;
+    if (from > archived) return null;
+    const logged = (volume.journal ?? []).filter(record => record.chapter >= from).map(record => record.chapter);
+    const firstLogged = logged.length ? Math.min(...logged) : archived + 1;
+    // 日志从 from 往后连续覆盖 → 没有要倒推的
+    if (firstLogged <= from) return null;
+    return { from, to: firstLogged - 1 };
+}
+
+/** 历史版本里「截至第 N 章」的那一份剧情状态（倒推前先找现成的）。 */
+export function stateFromHistory(history, chapter) {
+    for (const item of [...(history ?? [])].reverse()) {
+        const head = String(item?.content ?? '').split('\n', 1)[0];
+        if (chapterNumberIn(head) === chapter) return item.content;
+    }
+    return null;
+}
+
+/** 回退后，本卷历史版本里「截至第 N 章及以后」的都作废：留着的话从历史恢复会把作废的剧情带回来。 */
+export function trimHistory(history, lastKept) {
+    return (history ?? []).filter(item => {
+        const number = chapterNumberIn(String(item?.content ?? '').split('\n', 1)[0]);
+        return number === null || number <= lastKept;
+    });
+}
+
+/* ───────────── 快照 ───────────── */
+
+export function volumeEndLabel(volume) {
+    return volume > 0 ? `第${volume}卷末` : '开书时';
+}
+
+export function snapshotName(book, label) {
+    return `${SNAPSHOT_PREFIX}${book}·${label}`;
+}
+
+export function isSnapshotName(name) {
+    return String(name ?? '').startsWith(SNAPSHOT_PREFIX);
+}
+
+export function stamp(date = new Date()) {
+    const pad = value => String(value).padStart(2, '0');
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+/** 快照信息条目：停用状态，就算有人把快照绑到对话上也不会被发给模型。 */
+export function snapshotInfo(book) {
+    const entry = Object.values(book.entries).find(item => titleOf(item) === SNAPSHOT_INFO_TITLE);
+    if (!entry) return null;
+    try {
+        return JSON.parse(entry.content);
+    } catch {
+        return null;
+    }
+}
+
+/** 去掉快照信息条目后的条目副本，复制成工作副本或整本还原时用。 */
+export function stripSnapshotInfo(data) {
+    const copy = structuredClone(data);
+    for (const [uid, entry] of Object.entries(copy.entries)) {
+        if (titleOf(entry) === SNAPSHOT_INFO_TITLE) delete copy.entries[uid];
+    }
+    return copy;
+}
+
+/** 给快照数据加上信息条目。uid 取现有最大值 + 1，不和原条目撞。 */
+export function withSnapshotInfo(data, meta) {
+    const copy = stripSnapshotInfo(data);
+    const uid = Math.max(-1, ...Object.keys(copy.entries).map(Number).filter(Number.isFinite)) + 1;
+    copy.entries[uid] = {
+        uid, comment: SNAPSHOT_INFO_TITLE, content: JSON.stringify(meta), key: [], keysecondary: [], constant: false,
+        disable: true, position: 1, order: 0, displayIndex: uid, addMemo: true,
+    };
+    return copy;
+}
+
+/* ───────────── 重写合并后的旧对话 ───────────── */
+
+/**
+ * 合并记录存在全局设置里（按书名），每合并一次 epoch 加一。
+ * 对话开卷时记下当时的 epoch；之后有合并覆盖了它的卷号，它就是旧版，只能看不能再定稿。
+ * to = null 表示改了结局：从那一卷往后全部作废。
+ */
+export function supersededBy(registry, volume) {
+    if (!registry || !Number.isInteger(volume?.volume)) return null;
+    const epoch = Number.isInteger(volume.epoch) ? volume.epoch : 0;
+    return (registry.merges ?? []).find(merge => merge.epoch > epoch && volume.volume >= merge.from && (merge.to === null || merge.to === undefined || volume.volume <= merge.to)) ?? null;
+}
+
+/* ───────────── 全局误开的世界书 ───────────── */
+
+// 重写工作副本的书名后缀，和 rewrite.js 的 workBookName 对应
+export const WORK_BOOK_RE = /·重写第\d+卷$/;
+
+/** 第几卷末的快照都有哪些（卷号从大到小）。作废的要读快照信息才知道，留给调用方过滤。 */
+export function volumeEndNumbers(names, book) {
+    const prefix = snapshotName(book, '第');
+    return names
+        .filter(name => name.startsWith(prefix) && name.endsWith('卷末'))
+        .map(name => Number(name.slice(prefix.length, -2)))
+        .filter(number => Number.isInteger(number) && number > 0)
+        .sort((a, b) => b - a);
+}
+
+/**
+ * 全局开着的书会和本对话的作品世界书一起发给模型（酒馆只对「同一本」去重），
+ * 快照、重写副本、别的小说世界书里的剧情事实会和本书的混在一起，模型分不清哪份是现在。
+ * 返回一句说明；不会混淆的（写作规范之类）返回空字符串。
+ */
+export function strayBookLabel(name, data, current) {
+    if (!name || name === current) return '';
+    if (isSnapshotName(name)) return '快照，旧时间点的状态';
+    if (WORK_BOOK_RE.test(name)) return '重写工作副本';
+    if (current && WORK_BOOK_RE.test(current) && current.replace(WORK_BOOK_RE, '') === name) return '本书的主世界书，重写时带上会泄露后面各卷';
+    const titles = new Set(Object.values(data?.entries ?? {}).map(titleOf));
+    if ([STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE].some(title => titles.has(title))) return current ? '另一部小说的世界书' : '小说世界书';
+    return '';
+}

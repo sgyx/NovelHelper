@@ -1,0 +1,136 @@
+import { METADATA_KEY } from '../../../world-info.js';
+
+import { STATE_TITLE } from './constants.js';
+import { END_MARK } from './endmark.js';
+
+export { STATE_TITLE };
+
+/**
+ * 剧情状态 + 本章摘要。limit 是状态全文的字数上限：常驻条目只增不减会冲淡要紧信息，
+ * 所以每次都要求模型把已了结的线索压掉，而不是等超了再处理。
+ */
+export function archiveInstructions(limit) {
+    return `你负责更新长篇小说的剧情状态。请求中的旧状态和定稿正文是故事资料，按下列规则处理。
+输出一份可以替换旧状态的完整文本。保留后续仍有用的既有事实，按本章定稿更新已经发生变化的事实。人物推测、谎言和误会仍按各自的知情范围表述。正文未交代的事情维持原样。只采用已定稿事实。
+剧情状态只写「此刻的处境」：接续点、时间、主要人物此刻在哪、在做什么、伤势和身体状况、谁知道什么（信息差）、道具去向、伏笔与未解决事项。本章没有出场的人物，保留旧状态里最后已知的位置和状况，不要因为本章没写到就删掉。用简短条目，按资料的实际需要取舍栏目，优先保留会影响后续因果的信息。
+人物的身份、实力境界、立场、人际关系、长期目标这类会持续一段时间的设定，由世界书里的人物条目单独维护，这里不写，免得两处各写一份、日后互相矛盾。
+剧情状态全文控制在约 ${limit} 字以内。接近上限时，删去已经了结的线索和不再影响后文的细节，不要删未解决的伏笔和还没揭开的信息差（谁瞒着谁、谁还不知道什么）。
+另写一段本章摘要，100 字左右，交代本章发生了什么、留下什么悬念，供日后写卷回顾用。
+最后列出变化依据：本章让剧情状态发生的每处变化各写一行「变化｜定稿正文原句」。原句逐字照抄，不超过 40 字，不要改写或概括；找不到原句依据的变化不要写进剧情状态。没有变化就写「无」。
+按下面的格式输出，省略章号标题、分析和 Markdown 代码块：
+【剧情状态】
+（条目正文）
+【本章摘要】
+（摘要正文）
+【变化依据】
+（每行一处：变化｜原句）
+${END_MARK}`;
+}
+
+/**
+ * 拆出状态、摘要和变化依据。marked = 剧情状态或摘要至少有一个标记：两个都没有时，多半是模型没执行任务、
+ * 在续写正文，调用方应该拦下来，而不是把它当剧情状态写进世界书。
+ * 【变化依据】（0.11.0 起）只用来在弹窗里核对，不写进世界书；缺了不算格式错误，旧模型、旧预设照常能用。
+ */
+export function splitArchive(text) {
+    const full = String(text ?? '');
+    const basisAt = full.lastIndexOf('【变化依据】');
+    const basis = basisAt >= 0 ? full.slice(basisAt + 6).trim() : '';
+    const raw = basisAt >= 0 ? full.slice(0, basisAt) : full;
+    const summaryAt = raw.lastIndexOf('【本章摘要】');
+    const stateAt = raw.indexOf('【剧情状态】');
+    const marked = summaryAt >= 0 || stateAt >= 0;
+    if (summaryAt < 0) return { state: stateAt >= 0 ? raw.slice(stateAt + 6) : raw, summary: '', basis, marked };
+    const state = raw.slice(stateAt >= 0 && stateAt < summaryAt ? stateAt + 6 : 0, summaryAt);
+    return { state, summary: raw.slice(summaryAt + 6).trim(), basis, marked };
+}
+
+export function chapterFromHeading(text) {
+    const opening = text.trimStart().split('\n', 3).join('\n');
+    // 允许「第 7 章」这种带空格的写法，归档弹窗的占位提示就是这么写的。
+    return opening.match(/^\s*(?:#{1,6}\s*)?(?:\*\*)?\s*((?:第\s*[\d零〇一二三四五六七八九十百千两]+\s*卷\s*)?第\s*[\d零〇一二三四五六七八九十百千两]+\s*章)/m)?.[1] ?? '';
+}
+
+export function formatState(chapter, modelText) {
+    const body = String(modelText ?? '').trim()
+        .replace(/^```[^\n]*\n([\s\S]*?)\n```$/, '$1').trim()
+        .replace(/^#{0,6}\s*当前剧情状态[^\n]*(?:\n|$)/, '').trim();
+    if (!body) throw new Error('没有收到可用的剧情状态，请重新生成。');
+    return `${STATE_TITLE}｜截至${chapter}\n${body}`;
+}
+
+export function activeChat(context) {
+    const character = context.characters?.[context.characterId];
+    if (context.groupId || !context.chatId || !character?.avatar) {
+        throw new Error('请先打开一个单人写作对话。');
+    }
+    return { avatar: character.avatar, chatId: context.chatId };
+}
+
+export function activeBook(context) {
+    const chat = activeChat(context);
+    const character = context.characters[context.characterId];
+    const name = context.chatMetadata?.[METADATA_KEY] || character.data?.extensions?.world;
+    return name ? { name, ...chat } : null;
+}
+
+export function assertSameChat(expected, context) {
+    const current = activeBook(context);
+    if (!current || current.name !== expected.name || current.avatar !== expected.avatar || current.chatId !== expected.chatId) {
+        throw new Error('对话或归档世界书已经切换。请重新打开定稿归档。');
+    }
+}
+
+export function assertNovelBook(book) {
+    if (Object.values(book.entries).some(entry => entry?.comment === '通用正文写作规范')) {
+        throw new Error('通用写作指导应跨书共用。请用「本卷世界书」选择这部小说的专属世界书。');
+    }
+}
+
+export function findState(book) {
+    assertNovelBook(book);
+    const matches = Object.values(book.entries).filter(entry => entry?.comment?.trim() === STATE_TITLE);
+    if (matches.length > 1) throw new Error(`发现多条「${STATE_TITLE}」。请在世界书中保留一个同名条目。`);
+    return matches[0] ?? null;
+}
+
+export function updateState(book, originalEntry, content, createEntry, syncOriginal) {
+    const currentEntry = findState(book);
+    if (JSON.stringify(currentEntry) !== JSON.stringify(originalEntry)) {
+        throw new Error('「当前剧情状态」已被其他操作更新。请重新打开归档，继续使用最新状态。');
+    }
+    const entry = currentEntry ?? createEntry('', book);
+    if (!entry) throw new Error('无法创建剧情状态条目。');
+
+    // Existing entries keep their placement and other settings.
+    if (!currentEntry) {
+        Object.assign(entry, { comment: STATE_TITLE, addMemo: true, constant: true, position: 1, preventRecursion: true });
+    }
+    entry.content = content;
+    syncOriginal(book, entry.uid, 'content', content);
+    return entry;
+}
+
+export async function worldRequest(context, action, body) {
+    const response = await fetch(`/api/worldinfo/${action}`, {
+        method: 'POST',
+        headers: context.getRequestHeaders(),
+        cache: 'no-store',
+        body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`世界书${action === 'edit' ? '保存' : '读取'}失败（HTTP ${response.status}）。`);
+    return response.json();
+}
+
+export async function readBook(context, name) {
+    const data = await worldRequest(context, 'get', { name });
+    if (!data?.entries || typeof data.entries !== 'object' || Array.isArray(data.entries)) {
+        throw new Error('无法读取此世界书的条目。');
+    }
+    // SillyTavern returns an empty book for a missing name as well.
+    if (Object.keys(data.entries).length === 0) {
+        const names = await worldRequest(context, 'list', {});
+        if (!names.some(item => item.file_id === name)) throw new Error('选中的世界书文件不存在，请重新选择。');
+    }
+    return data;
+}

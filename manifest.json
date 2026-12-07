@@ -1,0 +1,11 @@
+{
+  "display_name": "小说写作助手",
+  "version": "0.13.1",
+  "author": "sgyx",
+  "js": "index.js",
+  "css": "style.css",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "auto_update": false
+}

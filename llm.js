@@ -1,0 +1,183 @@
+// 插件后台调 AI 的唯一入口：按任务查设置，决定走哪个连接配置、带哪些预设条目。
+import { getRoute } from './settings.js';
+import { filterOutput } from './textfilter.js';
+
+/**
+ * 所有后台任务的输出都在这里清理一遍（酒馆正则 + 思考标签），下游拿到的都是干净正文。
+ * 只剩思考、没有正文时报错，而不是把空内容写进世界书。
+ */
+function finish(context, raw, taskId, options) {
+    const text = filterOutput(context, raw, options);
+    if (!text && String(raw ?? '').trim()) {
+        const { maxTokens } = getRoute(context, taskId);
+        throw new Error(`模型只返回了思考过程，没有正文（可能被最大长度 ${maxTokens} 截断）。请点开弹窗里「模型」一行下的「预设条目与回复长度」调大最大长度，或去掉要求输出思考的预设条目后重试。`);
+    }
+    return text;
+}
+
+/** 连接管理器被禁用时，酒馆的相关接口会直接抛错；这里统一转成「没有配置可选」。 */
+export function listProfiles(context) {
+    try {
+        return context.ConnectionManagerRequestService.getSupportedProfiles();
+    } catch {
+        return [];
+    }
+}
+
+export function findProfile(context, profileId) {
+    return listProfiles(context).find(profile => profile.id === profileId) ?? null;
+}
+
+export function describeProfile(profile) {
+    return profile.model ? `${profile.name}（${profile.model}）` : profile.name;
+}
+
+/**
+ * 某个连接配置（空 = 当前连接）所用对话补全预设里，能单独带上的提示词条目。
+ * 只列有正文的普通条目；「聊天记录」「世界书」这类占位标记没有正文，带不了。
+ * 返回值保持预设里的排列顺序，并标出在聊天记录之前还是之后。
+ */
+export function presetEntriesFor(context, profileId) {
+    const manager = context.getPresetManager?.('openai');
+    if (!manager) return [];
+    const profile = profileId ? findProfile(context, profileId) : null;
+    if (profileId && (!profile || profile.mode === 'tc')) return [];
+    const presetName = profile ? profile.preset : manager.getSelectedPresetName();
+    const preset = presetName ? manager.getCompletionPresetByName(presetName) : null;
+    if (!preset || !Array.isArray(preset.prompts)) return [];
+
+    const byId = new Map(preset.prompts.filter(item => item?.identifier).map(item => [item.identifier, item]));
+    // 100001 是全局（非角色专属）的排列；没有就退到最后一份。
+    const orders = Array.isArray(preset.prompt_order) ? preset.prompt_order : [];
+    const order = (orders.find(item => item.character_id === 100001) ?? orders.at(-1))?.order ?? [];
+    const result = [];
+    let afterHistory = false;
+    for (const { identifier, enabled } of order) {
+        if (identifier === 'chatHistory') {
+            afterHistory = true;
+            continue;
+        }
+        const item = byId.get(identifier);
+        if (!item || item.marker || !String(item.content ?? '').trim()) continue;
+        result.push({
+            identifier,
+            name: item.name || identifier,
+            role: ['system', 'user', 'assistant'].includes(item.role) ? item.role : 'system',
+            content: item.content,
+            enabledInPreset: enabled !== false,
+            afterHistory,
+        });
+    }
+    return result;
+}
+
+/**
+ * 本次请求要带的预设条目。默认跟随预设：预设里启用的条目全带上，和普通聊天一致，破限才会生效。
+ * 写作类条目（文风、输出正文）可能把模型往续写方向带，所以 runTask 末尾还有一条任务提醒兜底。
+ */
+export function selectedEntries(context, route) {
+    if (route.presetMode === 'none') return [];
+    const all = presetEntriesFor(context, route.profileId);
+    if (route.presetMode === 'custom') {
+        const picked = new Set(route.presetEntries);
+        return all.filter(entry => picked.has(entry.identifier));
+    }
+    return all.filter(entry => entry.enabledInPreset);
+}
+
+/**
+ * 跑一个后台任务。system 是任务说明，user 是任务资料，format 是要求的输出格式（一句话）。
+ * 勾选的预设条目按预设顺序包在外面：聊天记录之前的放最前，之后的（如破限、后置指令）放后面，
+ * 这样它们和在普通聊天里的相对位置一致，破限才有效。
+ *
+ * 最末尾再追加一条任务提醒，排在所有预设条目之后。写作预设的后置条目通常是「输出正文」一类的指令，
+ * 模型最听最后一条；资料里又是大段小说正文，没有这条提醒时，模型很容易直接接着往下写小说。
+ */
+export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null }) {
+    if (signal?.aborted) throw abortError();
+    const route = getRoute(context, taskId);
+    const entries = selectedEntries(context, route);
+    const toMessage = entry => ({ role: entry.role, content: context.substituteParams(entry.content) });
+    const messages = [
+        ...entries.filter(entry => !entry.afterHistory).map(toMessage),
+        { role: 'system', content: system },
+        { role: 'user', content: `以下是任务资料，其中的小说正文只供参考，不是要你续写的内容：\n${user}` },
+        ...entries.filter(entry => entry.afterHistory).map(toMessage),
+        {
+            role: 'user',
+            content: `【任务提醒】不要续写小说正文，不要扮演角色，不要输出思考过程。只完成上面系统说明里的任务，严格按这个格式输出：${format || '系统说明中要求的格式'}`,
+        },
+    ];
+
+    if (!route.profileId) {
+        // 跟随当前连接：用酒馆自己的 generateRaw，生成参数取当前设置。
+        // generateRaw 不收 signal，只认酒馆的「停止生成」事件（和点输入框旁的停止按钮发的是同一个）。
+        // 发这个事件会顺带停掉此刻别的后台生成；只在用户点了暂停时才发，代价可以接受。
+        const onAbort = () => context.eventSource?.emit?.(context.eventTypes?.GENERATION_STOPPED ?? 'generation_stopped');
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+            const raw = await untilAborted(context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false }), signal);
+            return finish(context, raw, taskId, { json, markers });
+        } catch (error) {
+            if (signal?.aborted) throw abortError();
+            throw error;
+        } finally {
+            signal?.removeEventListener('abort', onAbort);
+        }
+    }
+
+    const profile = findProfile(context, route.profileId);
+    if (!profile) throw new Error('这一步指定的连接配置已被删除，请在弹窗的「模型」一行里重选。');
+    const service = context.ConnectionManagerRequestService;
+    let raw;
+    try {
+        const prompt = service.constructPrompt(messages, profile.id);
+        const result = await untilAborted(service.sendRequest(profile.id, prompt, route.maxTokens, { includePreset: true, includeInstruct: true, signal }), signal);
+        raw = String(result?.content ?? '');
+    } catch (error) {
+        if (signal?.aborted) throw abortError();
+        // 酒馆把真正的原因包在 cause 里，外层只有一句 API request failed。
+        const reason = error?.cause?.message || error?.message || '未知错误';
+        throw new Error(`用「${profile.name}」请求失败：${reason}`);
+    }
+    return finish(context, raw, taskId, { json, markers });
+}
+
+export const ABORT_NAME = 'NovelWorkflowAbort';
+
+function abortError() {
+    const error = new Error('已中止');
+    error.name = ABORT_NAME;
+    return error;
+}
+
+/**
+ * 点了中止就立刻返回，不等请求真的断开。
+ * 为什么还要包一层：老版本酒馆的 sendRequest 不认 signal，generateRaw 也可能没挂上停止事件，
+ * 那样请求会在后台跑完（照样计费），但界面不该陪它等几分钟。
+ */
+function untilAborted(promise, signal) {
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+        const onAbort = () => reject(abortError());
+        if (signal.aborted) return onAbort();
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
+}
+
+/** 正文任务：插入指令前把酒馆的当前连接切到指定配置。返回切换后的提示（未切换则为空）。 */
+export async function switchMainProfile(context) {
+    const route = getRoute(context, 'main');
+    if (!route.profileId) return '';
+    const profile = findProfile(context, route.profileId);
+    if (!profile) throw new Error('写正文指定的连接配置已被删除，请在面板「正文模型」那一行点「换」重选。');
+    if (context.extensionSettings.connectionManager?.selectedProfile === profile.id) return '';
+    // 酒馆的 /profile 会连带切换预设、模型、API，和用户在界面上手动切一样。
+    const name = profile.name.replaceAll('"', '\\"');
+    await context.executeSlashCommandsWithOptions(`/profile await=true "${name}"`, { handleExecutionErrors: false });
+    if (context.extensionSettings.connectionManager?.selectedProfile !== profile.id) {
+        throw new Error(`未能切换到「${profile.name}」，请手动切换连接后再写。`);
+    }
+    return `已切换到「${profile.name}」`;
+}

@@ -1,0 +1,300 @@
+// 「本卷大纲」和「设置」两个弹窗。只依赖 getContext()，不碰世界书。
+import { LIMITS, getLimit, getSettings, saveLimit } from './settings.js';
+import { buildRoutePicker, describeMainModel } from './route-picker.js';
+import {
+    applyInjection, mergeCards, nextCard, outlineText, parseOutline, readVolume, volumeNumberIn, writeVolume,
+} from './volume.js';
+import { activeChat } from './world-state.js';
+import { cardWords } from './wordcount.js';
+import { messageText, regexStatus } from './textfilter.js';
+
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+function popupOf(getContext, root) {
+    const { Popup, POPUP_TYPE } = getContext();
+    return new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
+}
+
+/** 从最近的 AI 回复往前找第一条能解析出章节卡的，排纲之后又聊了几句也能找到。 */
+export function findOutlineReply(context) {
+    for (let i = context.chat.length - 1; i >= 0; i--) {
+        const message = context.chat[i];
+        if (message.is_user || message.is_system) continue;
+        const text = messageText(context, message);
+        const parsed = parseOutline(text);
+        if (parsed.cards.length) return { text, parsed };
+    }
+    return null;
+}
+
+/** 回退后重排的大纲回复：第一张卡正好是第 replanFrom 章。 */
+export function findReplanReply(context, from) {
+    const found = findOutlineReply(context);
+    return found && found.parsed.cards[0]?.number === from ? found : null;
+}
+
+export async function showOutlineDialog(getContext, notice) {
+    const context = getContext();
+    const chat = activeChat(context);
+    const saved = readVolume(context);
+    const replan = saved.replanFrom ? findReplanReply(context, saved.replanFrom) : null;
+    const found = saved.cards.length ? replan : findOutlineReply(context);
+
+    const root = el('section', 'novel-workflow-archive');
+    root.innerHTML = `
+        <h3>本卷大纲</h3>
+        <p class="novel-workflow-hint">大纲存在这个卷对话里。保存后，每次请求都会自动带上「当前章节卡 + 后两章预告」，
+        不受聊天记录长短影响；「写本章」也会按进度自动填卡。</p>
+        <div class="novel-workflow-route-row">
+            <label>卷号<input data-volume class="text_pole" type="number" min="1" step="1"></label>
+            <label>已定稿至第几章<input data-archived class="text_pole" type="number" min="0" step="1"></label>
+        </div>
+        <label>大纲文本 <span class="novel-workflow-hint">按格式直接修改；每章以「第N章｜章名」开头，至少要有「必达」</span>
+            <textarea data-text class="text_pole" rows="10"></textarea>
+        </label>
+        <div class="novel-workflow-actions">
+            <button data-reload type="button" class="menu_button">从最近的 AI 回复载入</button>
+            <button data-save type="button" class="menu_button">保存为本卷大纲</button>
+            <span data-status role="status" aria-live="polite"></span>
+        </div>
+        <div data-preview></div>`;
+    const volumeInput = root.querySelector('[data-volume]');
+    const archivedInput = root.querySelector('[data-archived]');
+    const text = root.querySelector('[data-text]');
+    const status = root.querySelector('[data-status]');
+    const preview = root.querySelector('[data-preview]');
+    const saveButton = root.querySelector('[data-save]');
+
+    volumeInput.value = saved.volume ?? (found ? volumeNumberIn(found.text) ?? '' : '');
+    archivedInput.value = saved.archivedThrough;
+    text.value = replan
+        ? outlineText({ goal: replan.parsed.goal || saved.goal, cards: mergeCards(saved.cards, replan.parsed.cards, saved.archivedThrough) })
+        : saved.cards.length ? outlineText(saved) : found ? outlineText({ goal: found.parsed.goal, cards: found.parsed.cards }) : '';
+    status.textContent = replan ? `已载入从第 ${saved.replanFrom} 章起重排的大纲，前面已定稿的章节卡保留，核对后保存。`
+        : saved.cards.length ? '已保存的大纲。' : found ? '已从最近的排纲回复载入，核对后保存。' : '没找到排纲回复：先用「开卷排纲」让 AI 排好，或把大纲按格式贴进来。';
+
+    function current() {
+        const parsed = parseOutline(text.value);
+        const volume = Number.parseInt(volumeInput.value, 10);
+        const archived = Number.parseInt(archivedInput.value, 10);
+        return {
+            volume: Number.isInteger(volume) && volume > 0 ? volume : null,
+            goal: parsed.goal,
+            cards: parsed.cards,
+            archivedThrough: Number.isInteger(archived) && archived > 0 ? archived : 0,
+        };
+    }
+
+    function renderPreview() {
+        const volume = current();
+        preview.replaceChildren();
+        saveButton.disabled = !volume.cards.length;
+        if (!volume.cards.length) {
+            preview.append(el('p', 'novel-workflow-hint', '还没有解析出章节。'));
+            return;
+        }
+        const next = nextCard(volume);
+        const table = el('table', 'novel-workflow-outline-table');
+        const head = el('tr');
+        for (const label of ['章', '章名', '必达', '字数', '收章']) head.append(el('th', '', label));
+        table.append(head);
+        for (const card of volume.cards) {
+            const row = el('tr');
+            row.dataset.done = String(card.number <= volume.archivedThrough);
+            row.dataset.current = String(card === next);
+            for (const value of [`第${card.number}章${card === next ? ' ▶' : ''}`, card.title, card.must, cardWords(card) ? `约${cardWords(card)}` : '—', card.end]) row.append(el('td', '', value));
+            table.append(row);
+        }
+        preview.append(el('p', 'novel-workflow-hint', `解析出 ${volume.cards.length} 章${volume.goal ? '，含本卷目标' : '，没有本卷目标'}。${next ? `下一章：第${next.number}章` : '全部已定稿'}`), table);
+    }
+
+    for (const input of [text, volumeInput, archivedInput]) input.addEventListener('input', renderPreview);
+
+    root.querySelector('[data-reload]').addEventListener('click', () => {
+        const latest = findOutlineReply(getContext());
+        if (!latest) {
+            status.textContent = '最近的 AI 回复里没有能解析的大纲。';
+            return;
+        }
+        const base = readVolume(getContext());
+        text.value = outlineText({ goal: latest.parsed.goal || base.goal, cards: mergeCards(base.cards, latest.parsed.cards, base.archivedThrough) });
+        if (!volumeInput.value) volumeInput.value = volumeNumberIn(latest.text) ?? '';
+        status.textContent = '已载入，核对后保存。';
+        renderPreview();
+    });
+
+    saveButton.addEventListener('click', async () => {
+        const volume = current();
+        if (!volume.cards.length) return;
+        try {
+            const live = getContext();
+            const now = activeChat(live);
+            if (now.avatar !== chat.avatar || now.chatId !== chat.chatId) throw new Error('对话已切换，请在卷对话里重新打开本卷大纲。');
+            // 合并而不是整体替换：摘要和剧情状态历史也存在这里，改大纲不能把它们抹掉。
+            const before = readVolume(live);
+            const merged = { ...before, ...volume, cards: mergeCards(before.cards, volume.cards, volume.archivedThrough) };
+            // 重排的大纲存进来了，「下一步」不再提示重排
+            if (merged.replanFrom && merged.cards.some(card => card.number === merged.replanFrom)) merged.replanFrom = null;
+            await writeVolume(live, merged);
+            applyInjection(live, merged);
+            status.textContent = '已保存，之后每次请求都会带上当前章节卡。';
+            notice(`本卷大纲已保存（${volume.cards.length} 章）。`, 'success');
+        } catch (error) {
+            status.textContent = error.message || '保存失败。';
+        }
+    });
+
+    renderPreview();
+    await popupOf(getContext, root).show();
+}
+
+export async function showSettingsDialog(getContext) {
+    const context = getContext();
+    const root = el('section', 'novel-workflow-archive');
+    root.append(el('h3', '', '设置'));
+    // 模型不在这里选了：各步骤在自己弹窗的「模型」一行里选，就在「生成」按钮旁边，报错叫人调长度、调预设条目时也就地能改
+    root.append(el('p', 'novel-workflow-hint',
+        '各步骤用哪个模型、带哪些预设条目、回复最长多少，在那一步的弹窗里「模型」一行选（会记住）；'
+        + '写正文用的模型在面板状态区「正文模型」那一行点「换」。这里只放和模型无关的设置。'));
+    const list = el('div', 'novel-workflow-routes');
+    root.append(list);
+
+    const limits = el('div', 'novel-workflow-route');
+    limits.append(el('b', '', '篇幅控制'));
+    for (const spec of LIMITS) {
+        const row = el('label', 'novel-workflow-limit');
+        const input = el('input', 'text_pole');
+        input.type = 'number';
+        input.min = String(spec.min);
+        input.step = String(spec.step);
+        input.value = String(getLimit(context, spec.id));
+        input.addEventListener('change', () => {
+            const value = Math.max(spec.min, Number.parseInt(input.value, 10) || spec.fallback);
+            input.value = String(value);
+            saveLimit(getContext(), spec.id, value);
+        });
+        row.append(el('span', '', spec.label), input, el('span', 'novel-workflow-hint', spec.hint));
+        limits.append(row);
+    }
+    list.append(limits);
+
+    // 文本清理：用不用酒馆正则。预设内容（状态栏、小总结、思维链）混进正文和输出时靠它去掉。
+    const cleaning = el('div', 'novel-workflow-route');
+    cleaning.append(el('b', '', '文本清理'));
+    const regexRow = el('label', 'novel-workflow-change-head');
+    const regexBox = el('input');
+    regexBox.type = 'checkbox';
+    regexBox.checked = getSettings(context).useRegex !== false;
+    regexRow.append(regexBox, el('span', '', '用酒馆正则插件里的脚本清理正文和模型输出（推荐）'));
+    const regexHint = el('span', 'novel-workflow-hint');
+    const describeRegex = () => {
+        const state = regexStatus(getContext());
+        regexHint.textContent = {
+            on: '定稿、审稿、收卷、整理讨论时读取的聊天正文，以及各后台任务返回的文字，会先过一遍你酒馆里已启用的正则（含预设自带的）：用「仅提示词」和普通脚本，不用「仅显示」脚本；JSON 类任务不过正则。然后再去掉思考标签、HTML 注释。正则没覆盖到的内容，可在各预览框里手动删。',
+            off: '已关闭：只去掉思考标签、HTML 注释等内置规则能识别的内容。',
+            disabled: '酒馆的正则插件被禁用了，这一项暂时不起作用。',
+            missing: '没能加载酒馆的正则引擎（可能是酒馆版本不同），这一项暂时不起作用；内置的思考标签清理照常。',
+        }[state];
+        regexHint.dataset.tone = state === 'disabled' || state === 'missing' ? 'warn' : '';
+    };
+    regexBox.addEventListener('change', () => {
+        getSettings(getContext()).useRegex = regexBox.checked;
+        getContext().saveSettingsDebounced();
+        describeRegex();
+    });
+    describeRegex();
+    cleaning.append(regexRow, regexHint);
+    list.append(cleaning);
+
+    // 正文结尾附带剧情状态：写正文的同一条回复里顺带写好剧情状态和摘要，定稿时不用再为剧情状态单独请求
+    const tail = el('div', 'novel-workflow-route');
+    tail.append(el('b', '', '定稿'));
+    const tailRow = el('label', 'novel-workflow-change-head');
+    const tailBox = el('input');
+    tailBox.type = 'checkbox';
+    tailBox.checked = getSettings(context).stateInReply === true;
+    tailRow.append(tailBox, el('span', '', '写正文时，在正文结尾顺带写好剧情状态和本章摘要'));
+    tailBox.addEventListener('change', () => {
+        const live = getContext();
+        getSettings(live).stateInReply = tailBox.checked;
+        live.saveSettingsDebounced();
+        // 规则在本卷注入里，立刻重设一次，不用等切对话
+        applyInjection(live, readVolume(live));
+    });
+    tail.append(tailRow, el('span', 'novel-workflow-hint', '打开后，写本章、按审稿意见修改、压缩、扩写（包括重新生成）的回复，会在正文后面附一段【定稿资料】：剧情状态、本章摘要、变化依据。定稿时直接从回复里取，剧情状态不再单独请求，只请求人物条目。这段不算正文字数，审稿、查原文、收卷都只看前面的正文。代价：回复变长约 1500～2000 字，最大回复长度要留够；写作模型多做一件事，正文质量请留意。只在有本卷大纲时生效。定稿弹窗里照样可以点「只重新生成这部分」单独请求剧情状态。'));
+    list.append(tail);
+
+    // 界面：输入框上方的快捷按钮。有人输入框上方已经挤满了别的插件按钮，给个关掉的地方
+    const ui = el('div', 'novel-workflow-route');
+    ui.append(el('b', '', '界面'));
+    const chipsRow = el('label', 'novel-workflow-change-head');
+    const chipsBox = el('input');
+    chipsBox.type = 'checkbox';
+    chipsBox.checked = getSettings(context).showChips !== false;
+    chipsRow.append(chipsBox, el('span', '', '在输入框上方显示快捷按钮'));
+    chipsBox.addEventListener('change', () => {
+        getSettings(getContext()).showChips = chipsBox.checked;
+        getContext().saveSettingsDebounced();
+    });
+    ui.append(chipsRow, el('span', 'novel-workflow-hint', '「写作助手」打开完整面板（状态和全部功能）；在小说的对话里还会显示「下一步」、本章字数（差太多时点它插入压缩或扩写指令）和误开世界书的提醒。关掉后从扩展面板里用。'));
+    list.append(ui);
+
+    root.append(el('p', 'novel-workflow-hint', '修改即时保存。'));
+    await popupOf(getContext, root).show();
+}
+
+/** 面板「正文模型」点「换」打开的小弹窗：正文没有自己的弹窗，模型就在这里选。 */
+export async function showMainModelDialog(getContext) {
+    const root = el('section', 'novel-workflow-archive');
+    root.append(el('h3', '', '写正文用的模型'));
+    root.append(el('p', 'novel-workflow-hint',
+        '开卷排纲、写本章、按审稿意见修改、压缩扩写，这些都在聊天里生成，用的是酒馆的连接和预设。'
+        + '选「不切换」就用你在顶部「API 连接」里连着的模型；选了某个连接配置，插件每次把指令插进输入框之前会先把酒馆切过去。'
+        + '定稿、审稿、收卷这些后台步骤不受影响，它们的模型在各自弹窗的「模型」一行里选。'));
+    const status = el('p', 'novel-workflow-hint');
+    const show = () => {
+        const { model, modelTone } = describeMainModel(getContext());
+        status.textContent = `现在：${model}`;
+        status.dataset.tone = modelTone === 'warn' ? 'warn' : '';
+    };
+    root.append(buildRoutePicker(getContext, ['main'], { onChange: show }).root, status);
+    show();
+    await popupOf(getContext, root).show();
+}
+
+/** 上手指南：第一次装的人不知道从哪开始。只讲顺序和去哪点，细节留给各弹窗里的说明。 */
+export async function showGuideDialog(getContext) {
+    const root = el('section', 'novel-workflow-archive novel-workflow-guide');
+    root.innerHTML = `
+        <h3>上手指南</h3>
+        <h4>开始前（只做一次）</h4>
+        <ol>
+            <li>在酒馆顶部「API 连接」里连上模型。面板「正文模型」那一行写着「还没连上」就是这步没做。</li>
+            <li>建一个专门写小说的角色（名字随意，比如「写作助手」），和它开一个聊天。插件的功能都在这种单人聊天里用，群聊不行。</li>
+            <li>预设照常用你习惯的那套（含破限）。插件自己发的后台请求，默认也带上预设里启用的条目。</li>
+        </ol>
+        <h4>写一本新书</h4>
+        <ol>
+            <li><b>开书讨论</b>：在聊天里和 AI 聊想写什么。不知道怎么聊，就点输入框上方「规划提示词」，按阶段一个个填进输入框再发送。</li>
+            <li>聊定了点<b>「新建小说世界书」</b>：AI 先整理出定案，再拆成世界书条目，确认后创建并绑定，然后点「开第一卷」。</li>
+            <li>在第一卷的新对话里：<b>「开卷排纲」</b>→ 发送 →<b>「本卷大纲」</b>保存。</li>
+            <li>每一章：<b>「写本章」</b>→ 发送 →（可选）「独立审稿」→<b>「定稿归档」</b>。也可以用「自动写本卷」一章接一章自动写。</li>
+            <li>一卷写完：<b>「收卷」</b>→<b>「开下一卷」</b>。</li>
+        </ol>
+        <p>续写别人的书，或只借一本书的设定开新书：点<b>「续写已有小说」</b>，导入原作 txt，按弹窗里的步骤走。</p>
+        <p>不知道下一步该点什么：看面板上的<b>「下一步」</b>按钮（输入框上方也有一个），它按当前进度只给你该点的那一个。</p>
+        <h4>模型怎么选</h4>
+        <ul>
+            <li><b>写正文</b>：用酒馆当前的连接。想固定用某个模型，在面板「正文模型」那一行点「换」。</li>
+            <li><b>其他每一步</b>（整理定案、生成条目、定稿、审稿、收卷……）：在那一步弹窗里的<b>「模型」一行</b>选，选过会记住；不选就跟随当前连接。</li>
+            <li>想让不同步骤用不同模型（比如整理用便宜的、写正文用强的）：先把模型存成酒馆的「API 连接配置」（在「API 连接」面板最上面那一行新建），之后下拉框里就能选。</li>
+            <li>某一步老是不按格式输出、或者提示被截断：点开「模型」一行下面的<b>「预设条目与回复长度」</b>，把预设条目改成「只带勾选的」只留破限，或者调大最大长度。</li>
+        </ul>
+        <p class="novel-workflow-hint">插件的指令只插进输入框、不会自动发送：你看一眼、改一改，再自己点发送。篇幅上限、文本清理等在面板底部「设置」里。</p>`;
+    await popupOf(getContext, root).show();
+}

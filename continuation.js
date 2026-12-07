@@ -1,0 +1,908 @@
+// 续写已有小说：导入原作 → 补档（方式 A 全书逐段 / 方式 B 现成大纲 + 最后几章）→ 生成作品世界书。
+// 补完之后这个对话就是「续写讨论对话」：和 AI 定续写方向 → 整理成总纲 → 开续写卷，接回正常的写作循环。
+import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache } from '../../../world-info.js';
+import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE, RECAP_TITLE, STATE_TITLE, STYLE_TITLE } from './constants.js';
+import { assertWritingChat, bindBook, createNovelBook, nameCurrentChat } from './book-workflow.js';
+import { activeChat, assertSameChat, readBook, worldRequest } from './world-state.js';
+import { METADATA_KEY } from '../../../world-info.js';
+import { ABORT_NAME, findProfile, runTask } from './llm.js';
+import { buildRoutePicker } from './route-picker.js';
+import { END_RULE, takeEnd } from './endmark.js';
+import { getLimit, getRoute, getSettings } from './settings.js';
+import { readVolume, writeVolume } from './volume.js';
+import { firstBlank } from './plan-prompts.js';
+import { messageText } from './textfilter.js';
+import { discussionTranscript } from './discussion.js';
+import { findOutlineEntry } from './volume-close.js';
+import {
+    CHUNK_INSTRUCTIONS, DEFAULT_CHUNK, MARK_ARCHIVE, MARK_OUTLINE, MIN_CHUNK, PLAN_INSTRUCTIONS, bookInfo, chunkCharsForCap, composeChunkBody,
+    composeMaterial, continueBuildInstructions, decode, doubtsOf, hashText, isTooLongError, learnCap, makeChunks,
+    isBlockedError, isGenericError, parseContinuation, seedArchive, splitReply, tailStart,
+    borrowInstructions, borrowMessage, composeBorrowMaterial, leakedNames, parseBorrow,
+} from './chunking.js';
+
+const JOB_VERSION = 1;
+const MAX_SHRINKS = 4;
+const RETRIES = 2;
+
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+const wan = n => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : String(n));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * 正文、分段情况、每段结果放 IndexedDB（酒馆自带的 localforage），不放扩展设置：
+ * 扩展设置整份写进 settings.json，一本书几百万字放进去会拖慢每一次保存。
+ * 正文在选文件的那一刻就存好：浏览器的文件对象之后可能读不出来（AI 大纲踩过的坑），也让补档能熬过刷新页面。
+ */
+let storeInstance = null;
+function store() {
+    const lf = globalThis.SillyTavern?.libs?.localforage ?? globalThis.localforage;
+    storeInstance ??= lf.createInstance({ name: 'novel_writing_workflow' });
+    return storeInstance;
+}
+const jobKey = hash => `cj:${hash}`;
+const textKey = hash => `ct:${hash}`;
+const chunkKey = (hash, idx) => `cc:${hash}:${idx}`;
+
+async function clearChunks(hash, from = 1) {
+    const prefix = `cc:${hash}:`;
+    for (const key of await store().keys()) {
+        if (key.startsWith(prefix) && Number(key.slice(prefix.length)) >= from) await store().removeItem(key);
+    }
+}
+
+async function clearJob(hash) {
+    await clearChunks(hash);
+    await store().removeItem(jobKey(hash));
+    await store().removeItem(textKey(hash));
+}
+
+async function unfinishedJobs() {
+    const jobs = [];
+    for (const key of await store().keys()) {
+        if (!key.startsWith('cj:')) continue;
+        const job = await store().getItem(key);
+        if (job?.v === JOB_VERSION) jobs.push(job);
+    }
+    return jobs.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+function modelKey(context) {
+    const { profileId } = getRoute(context, 'continueChunk');
+    if (profileId) return findProfile(context, profileId)?.model || `配置 ${profileId}`;
+    try {
+        return context.getChatCompletionModel?.() || '当前连接';
+    } catch {
+        return '当前连接';
+    }
+}
+
+function capEntry(context, model) {
+    const caps = getSettings(context).caps;
+    caps[model] ??= { cap: 0, ok: 0, learned: false };
+    return caps[model];
+}
+
+function download(name, content) {
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
+    const link = el('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** 生成「全书总纲」条目的固定设置和新建世界书时一致：只在排纲指令里出现【全书总纲】时调出。 */
+export function fillOutlineEntry(entry, content) {
+    Object.assign(entry, {
+        comment: OUTLINE_TITLE, content, key: [OUTLINE_KEY], constant: false, position: 1, addMemo: true,
+        matchWholeWords: false, displayIndex: entry.uid, scanDepth: 1, preventRecursion: true, excludeRecursion: true,
+    });
+}
+
+const INTRO = {
+    continue: '把原作补档成「写到这里」的状态：作品世界书的设定和人物条目、前情提要、截至原作结尾的剧情状态、原作文风样本和结尾原文。补完后这个对话就是续写讨论对话：和 AI 定好续写方向，点「整理续写方向」写进总纲，再「开续写卷」，之后和正常写作完全一样。',
+    borrow: '只借原作的世界设定写一本新书：补档后提取设定，填进输入框。提取出来的只是素材，在这个对话里按你的新题材改造、重新设计人物和主线（输入框上方「规划提示词」第一项就是「设定改造」），定下来后走「新建小说世界书」，和开新书一样从第一卷第一章写起，不带原作的人物、前情和结尾。',
+};
+
+/** onInsert(text, { cursorAt })：借设定时把素材填进输入框（index.js 的 insertMain）。 */
+export async function showContinuationDialog({ getContext, notice, onInsert }) {
+    const chat = activeChat(getContext());
+    const root = el('section', 'novel-workflow-archive');
+    root.innerHTML = `
+        <h3 data-heading>续写已有小说</h3>
+        <p data-intro class="novel-workflow-hint"></p>
+        <div data-resume></div>
+        <div class="novel-workflow-section">
+            <h4>第一步：导入原作</h4>
+            <div class="novel-workflow-route-row">这次要：
+                <label><input type="radio" name="nww-purpose" value="continue" checked> 续写原作</label>
+                <label><input type="radio" name="nww-purpose" value="borrow"> 只借设定开新书</label>
+            </div>
+            <label>书名<input data-title class="text_pole"></label>
+            <label>原作 txt<input data-file type="file" accept=".txt,text/plain"></label>
+            <span data-info class="novel-workflow-hint"></span>
+        </div>
+        <div class="novel-workflow-section">
+            <h4>第二步：补档</h4>
+            <label class="novel-workflow-change-head"><input type="radio" name="nww-mode" value="A" checked>
+                <b>方式 A：全书逐段整理</b><span class="novel-workflow-hint">准确，较贵。按 AI 大纲的分段做法，从头到尾每段带着滚动档案整理一遍。</span></label>
+            <label class="novel-workflow-change-head"><input type="radio" name="nww-mode" value="B">
+                <b>方式 B：现成大纲 + 补最后几章</b><span class="novel-workflow-hint">便宜。贴一份全书大纲（比如 AI 大纲的结果），只把最后几章逐段补准。</span></label>
+            <div data-b-box hidden>
+                <label>全书大纲<textarea data-outline class="text_pole" rows="6" placeholder="把这本书的全书大纲贴进来"></textarea></label>
+                <label class="novel-workflow-route-row">补最后几章<input data-tail class="text_pole" type="number" min="1" step="1" value="10"></label>
+            </div>
+            <span data-borrow-mode-hint class="novel-workflow-hint" hidden>只借设定时方式 B 一般够用：现成大纲里通常已经有设定，最后几章补准就行。方式 A 要把全书读一遍。</span>
+            <label class="novel-workflow-route-row">每段正文最多<input data-size class="text_pole" type="number" min="${MIN_CHUNK}" step="5000">字
+                <span data-size-hint class="novel-workflow-hint"></span></label>
+            <div class="novel-workflow-actions">
+                <button data-start type="button" class="menu_button">开始补档</button>
+                <button data-pause type="button" class="menu_button" hidden>暂停</button>
+                <button data-accept type="button" class="menu_button" hidden>接受这一段，继续</button>
+                <button data-rerun type="button" class="menu_button" hidden>重跑这一段</button>
+                <button data-restart type="button" class="menu_button" hidden>从头重来</button>
+            </div>
+            <span data-run-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
+            <details data-parts hidden><summary>查看各段结果</summary><div data-parts-list></div></details>
+        </div>
+        <div class="novel-workflow-section">
+            <h4 data-step3>第三步：生成作品世界书</h4>
+            <div data-continue-box>
+                <label class="novel-workflow-change-head"><input data-style type="checkbox" checked>
+                    <span>加入「原作文风样本」（常驻，约 1500 字原文 + 文风要点，每次写章都带上，用来模仿原作语感）</span></label>
+                <div class="novel-workflow-actions">
+                    <button data-build type="button" class="menu_button" disabled>生成条目</button>
+                </div>
+                <div data-preview class="novel-workflow-book-preview"></div>
+                <div class="novel-workflow-actions">
+                    <button data-create type="button" class="menu_button" disabled>创建并绑定</button>
+                    <span data-book-status role="status" aria-live="polite"></span>
+                </div>
+            </div>
+            <div data-borrow-box hidden>
+                <label class="novel-workflow-change-head"><input data-keep-cast type="checkbox">
+                    <span>保留原作人物作背景（传说、前辈、势力首领，不当主角）。不勾时设定里不出现原作人物的名字</span></label>
+                <label class="novel-workflow-change-head"><input data-borrow-style type="checkbox">
+                    <span>带上原作文风（新建世界书时加一条「原作文风样本」常驻条目；换题材时一般不要）</span></label>
+                <div class="novel-workflow-actions">
+                    <button data-extract type="button" class="menu_button" disabled>提取设定</button>
+                </div>
+                <label>提取出的设定 <span class="novel-workflow-hint">只是素材，可以先在这里删改；填进输入框后还能再改</span>
+                    <textarea data-setting class="text_pole" rows="12"></textarea></label>
+                <span data-leak class="novel-workflow-hint"></span>
+                <div class="novel-workflow-actions">
+                    <button data-insert type="button" class="menu_button" disabled>填进输入框</button>
+                    <span data-borrow-status role="status" aria-live="polite"></span>
+                </div>
+            </div>
+            <div class="novel-workflow-actions">
+                <button data-download type="button" class="menu_button" disabled>下载整理资料</button>
+            </div>
+        </div>`;
+    const $ = selector => root.querySelector(selector);
+    const titleInput = $('[data-title]');
+    const fileInput = $('[data-file]');
+    const info = $('[data-info]');
+    const outlineInput = $('[data-outline]');
+    const tailInput = $('[data-tail]');
+    const sizeInput = $('[data-size]');
+    const runStatus = $('[data-run-status]');
+    const buttons = Object.fromEntries(['start', 'pause', 'accept', 'rerun', 'restart', 'build', 'download', 'create', 'extract', 'insert'].map(name => [name, $(`[data-${name}]`)]));
+    const preview = $('[data-preview]');
+    const bookStatus = $('[data-book-status]');
+    const settingField = $('[data-setting]');
+    const leakLine = $('[data-leak]');
+    const borrowStatus = $('[data-borrow-status]');
+    // 逐段整理的模型跑的时候也能换：每段发请求时才读设置，换了从下一段起生效。
+    // 常见用法是某一段被一个模型拦了，换个模型重跑这一段，跑完再换回来。
+    const chunkPicker = buildRoutePicker(getContext, ['continueChunk'], { onChange: () => sizeDefault() });
+    chunkPicker.root.title = '跑的时候也能换，从下一段起生效；想让正在跑的这一段也换，先点「暂停」再继续。';
+    sizeInput.closest('label').before(chunkPicker.root);
+    // 生成条目和提取设定都用「生成作品世界书」那一项，模型选择放在第三步标题下，两种用途共用
+    const buildPicker = buildRoutePicker(getContext, ['buildBook'], { busy: () => running || extracting });
+    $('[data-step3]').after(buildPicker.root);
+
+    let text = '';
+    let meta = null;
+    let job = null;
+    let running = false;
+    let stopRequested = false;
+    // 正在等的那一段请求。点暂停时中止它：大段请求一次要几分钟，等它跑完再停太久，
+    // 而且常常就是想趁这段还没回来换个模型重发。
+    let controller = null;
+    let rows = [];
+    let saving = false;
+    let savedName = '';
+    let extracting = false;
+    // 提取时的选项和原作人物名单：勾选框之后再改不影响已经提取出的结果，按提取那一刻的为准
+    let extracted = null;
+
+    const mode = () => root.querySelector('input[name="nww-mode"]:checked').value;
+    const purpose = () => root.querySelector('input[name="nww-purpose"]:checked').value;
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = getContext();
+    const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
+        wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
+        // 补档跑到一半关掉弹窗，正在等的那一段回来后没人接，所以先要求暂停。进度已存，之后能接着跑。
+        onClosing: () => {
+            if (running) notice('补档正在进行，请先点「暂停」（进度会保存，下次打开接着跑）。', 'warning');
+            return !running && !saving;
+        },
+    });
+
+    /** 这个模型每段正文最多能放多少字（按记下的单次上限、给档案留出余量）；没记过上限就不限。 */
+    function modelLimit(model) {
+        const cap = capEntry(getContext(), model).cap;
+        return cap ? chunkCharsForCap(cap) : Infinity;
+    }
+
+    /** 输入框里是「你设的每段字数」，实际切段 = 它和当前模型上限里小的那个。 */
+    const targetSize = () => Math.max(MIN_CHUNK, Number.parseInt(sizeInput.value, 10) || job?.target || job?.size || DEFAULT_CHUNK);
+
+    function sizeDefault() {
+        const model = modelKey(getContext());
+        const cap = capEntry(getContext(), model).cap;
+        const limit = modelLimit(model);
+        const typed = Number.parseInt(sizeInput.value, 10);
+        const capped = cap && typed > limit ? `；你设的 ${wan(typed)} 字超过它能放的，用这个模型时按每段 ${wan(limit)} 字切，换回别的模型还按你设的` : '';
+        $('[data-size-hint]').textContent = cap
+            ? `「${model}」记过单次最多 ${wan(cap)} 字（被接口拒过后自动记的）${capped}`
+            : `「${model}」还没有记录上限，默认每段 6 万字，可以自己改；被接口拒了会自动切小并记住`;
+        return chunkCharsForCap(cap);
+    }
+
+    function doneParts() {
+        return job ? job.chunks.filter(c => c.status === 'done') : [];
+    }
+
+    function refresh() {
+        const hasJob = Boolean(job);
+        const finished = hasJob && job.chunks.every(c => c.status === 'done');
+        const suspect = hasJob && job.chunks.some(c => c.status === 'suspect' || c.status === 'failed');
+        // 书名在补档完成后仍可改：创建世界书时用它，撞了同名世界书可以换个名字再建
+        titleInput.disabled = running || Boolean(savedName);
+        fileInput.disabled = running || hasJob;
+        for (const radio of root.querySelectorAll('input[name="nww-mode"]')) radio.disabled = running || hasJob;
+        outlineInput.disabled = tailInput.disabled = running || hasJob;
+        sizeInput.disabled = running;
+        buttons.start.hidden = running || finished || suspect;
+        buttons.start.textContent = hasJob && doneParts().length ? '继续补档' : '开始补档';
+        buttons.start.disabled = !text;
+        buttons.pause.hidden = !running;
+        buttons.accept.hidden = running || !suspect;
+        buttons.rerun.hidden = running || !suspect;
+        buttons.restart.hidden = running || !hasJob;
+        buttons.build.disabled = running || !finished || Boolean(savedName);
+        buttons.download.disabled = !finished;
+        buttons.create.disabled = running || saving || (!savedName && !rows.some(row => row.field.value.trim()));
+        buttons.create.textContent = savedName ? '重试绑定' : '创建并绑定';
+        // 借设定和续写共用补档；第三步按用途换内容。已经建了续写世界书就不许再切到借设定（这个对话已经是续写讨论了）
+        const borrow = purpose() === 'borrow';
+        for (const radio of root.querySelectorAll('input[name="nww-purpose"]')) radio.disabled = running || saving || extracting || Boolean(savedName);
+        $('[data-heading]').textContent = borrow ? '只借设定开新书' : '续写已有小说';
+        $('[data-intro]').textContent = INTRO[borrow ? 'borrow' : 'continue'];
+        $('[data-step3]').textContent = borrow ? '第三步：提取设定' : '第三步：生成作品世界书';
+        $('[data-continue-box]').hidden = borrow;
+        $('[data-borrow-box]').hidden = !borrow;
+        $('[data-borrow-mode-hint]').hidden = !borrow || hasJob;
+        buttons.extract.disabled = running || extracting || !finished;
+        buttons.extract.textContent = settingField.value.trim() ? '重新提取' : '提取设定';
+        buttons.insert.disabled = extracting || !finished || !settingField.value.trim();
+        settingField.readOnly = extracting;
+        buildPicker.refresh();
+        $('[data-b-box]').hidden = mode() !== 'B';
+    }
+
+    function showLeak() {
+        const names = extracted?.names ?? [];
+        const leaked = leakedNames(settingField.value, names);
+        leakLine.dataset.tone = leaked.length ? 'warn' : '';
+        leakLine.textContent = leaked.length
+            ? `设定里还提到原作人物：${leaked.join('、')}。不想带进新书的话，在上面换成身份或删掉。`
+            : names.length ? `已对照原作人物名单（${names.length} 人），设定里没有出现。` : '';
+    }
+
+    function showInfo() {
+        if (!meta) {
+            info.textContent = '';
+            return;
+        }
+        info.textContent = `${meta.charset ? `${meta.charset} · ` : ''}${wan(meta.chars)} 字 · 认出 ${meta.chapterCount} 章`
+            + `${meta.lastChapterTitle ? ` · 最后一章：${meta.lastChapterTitle}` : ''}${meta.lastVolume ? ` · 最后一卷：第 ${meta.lastVolume} 卷` : ''}`
+            + (meta.chapterCount ? '' : '（没认出章节标题：会按字数切段，续写的章号需要你在排纲时自己定）');
+    }
+
+    async function renderParts() {
+        const list = $('[data-parts-list]');
+        list.replaceChildren();
+        $('[data-parts]').hidden = !job;
+        if (!job) return;
+        for (const chunk of job.chunks) {
+            const rec = await store().getItem(chunkKey(job.hash, chunk.idx));
+            const item = el('details');
+            const mark = { done: '✓', suspect: '？', failed: '✗', pending: '…' }[chunk.status] ?? '…';
+            item.append(el('summary', '', `${mark} 第 ${chunk.idx}/${job.chunks.length} 段 · ${chunk.range} · ${wan(chunk.chars)} 字${chunk.note ? ` · ${chunk.note}` : ''}`));
+            if (rec) item.append(el('pre', 'novel-workflow-diff', rec.split ? `${MARK_OUTLINE}\n${rec.split.outline}\n\n${MARK_ARCHIVE}\n${rec.split.archive}` : rec.text));
+            list.append(item);
+        }
+    }
+
+    async function saveJob() {
+        job.updatedAt = Date.now();
+        await store().setItem(jobKey(job.hash), job);
+    }
+
+    async function loadFile(file) {
+        const { text: decoded, charset } = decode(await file.arrayBuffer());
+        text = decoded.replace(/\r\n?/g, '\n');
+        meta = { ...bookInfo(text), charset };
+        if (!titleInput.value.trim()) titleInput.value = file.name.replace(/\.txt$/i, '');
+        showInfo();
+        const existing = await store().getItem(jobKey(hashText(text)));
+        if (existing?.v === JOB_VERSION) {
+            job = existing;
+            // 选回同一本书时把上次设的字数也带回来：不带的话输入框是默认值，继续补档会把剩下的段按默认值重切
+            sizeInput.value = String(job.target ?? job.size);
+            sizeDefault();
+            if (existing.purpose === 'borrow') root.querySelector('input[name="nww-purpose"][value="borrow"]').checked = true;
+            runStatus.textContent = doneParts().length === job.chunks.length
+                ? `这本书之前已经补完档（方式 ${job.mode}），可以直接到第三步。`
+                : `这本书有上次没跑完的补档（方式 ${job.mode}，已完成 ${doneParts().length}/${job.chunks.length} 段），点「继续补档」接着跑。`;
+            await renderParts();
+        }
+        refresh();
+    }
+
+    async function resumeJob(saved) {
+        text = (await store().getItem(textKey(saved.hash))) ?? '';
+        if (!text) {
+            notice('这次补档的原文不在浏览器里了，请重新选择 txt。', 'warning');
+            return;
+        }
+        job = saved;
+        meta = { ...bookInfo(text), charset: saved.charset };
+        titleInput.value = saved.title;
+        root.querySelector(`input[name="nww-mode"][value="${saved.mode}"]`).checked = true;
+        if (saved.purpose === 'borrow') root.querySelector('input[name="nww-purpose"][value="borrow"]').checked = true;
+        outlineInput.value = saved.outline ?? '';
+        tailInput.value = String(saved.tail ?? 10);
+        // 0.12.6 之前的进度没有 target：那时切小会把输入框一起改掉，size 就是最后的值
+        sizeInput.value = String(saved.target ?? saved.size);
+        sizeDefault();
+        showInfo();
+        runStatus.textContent = `已接回：方式 ${saved.mode}，已完成 ${doneParts().length}/${saved.chunks.length} 段。`;
+        $('[data-resume]').replaceChildren();
+        await renderParts();
+        refresh();
+    }
+
+    async function newJob() {
+        const size = Math.max(MIN_CHUNK, Number.parseInt(sizeInput.value, 10) || sizeDefault());
+        const tail = Math.max(1, Number.parseInt(tailInput.value, 10) || 10);
+        const from = mode() === 'B' ? tailStart(text, tail) : 0;
+        const hash = hashText(text);
+        // purpose 只用来在「接着跑」时把用途选回来；补档本身和用途无关，同一本书续写、借设定共用一份进度
+        // target：你设的每段字数；size：剩下的段实际按多少切（受模型上限、接口报太长影响，可能比 target 小）；
+        // model：size 是按哪个模型算的。三者分开存，换模型时才能按新模型重算，而不是一直停在被某个模型压小的值上
+        const model = modelKey(getContext());
+        const actual = Math.min(size, modelLimit(model));
+        job = {
+            v: JOB_VERSION, hash, purpose: purpose(), title: titleInput.value.trim(), mode: mode(), charset: meta.charset,
+            size: actual, target: size, model, tail,
+            outline: mode() === 'B' ? outlineInput.value.trim() : '', chunks: makeChunks(text, actual, from),
+        };
+        await store().setItem(textKey(hash), text);
+        await saveJob();
+    }
+
+    /**
+     * 把还没跑的部分（从这一段起）按新字数重新切。跑完的段不动。
+     * 不改输入框：输入框是你设的字数，这里只是这个模型这一次放不下。以前切小时连输入框一起改，
+     * 换了个上限小的模型跑一段，你设的字数就永久变小了，换回原来的模型也回不去。
+     */
+    async function resplitFrom(chunk, size) {
+        const rest = makeChunks(text, size, chunk.start, chunk.idx);
+        job.chunks = [...job.chunks.filter(c => c.idx < chunk.idx), ...rest];
+        job.size = size;
+        await clearChunks(job.hash, chunk.idx);
+        await saveJob();
+    }
+
+    /**
+     * 每段开跑前对一下：你改了字数、或者换了模型，剩下的段按「你设的 和 新模型上限」里小的那个重切（可能变大，也可能变小）。
+     * 两样都没变就不动：接口报太长后切小的、只回「Bad Request」切到六成的，在同一个模型上继续用小的，不会每段都撑回去再失败一次。
+     */
+    async function syncSize(next) {
+        const target = targetSize();
+        const model = modelKey(getContext());
+        if (target === job.target && model === job.model) return;
+        const actual = Math.min(target, modelLimit(model));
+        job.target = target;
+        job.model = model;
+        if (actual !== job.size) await resplitFrom(next, actual);
+        else await saveJob();
+    }
+
+    async function previousArchive(chunk) {
+        const prev = job.chunks.filter(c => c.idx < chunk.idx).at(-1);
+        if (!prev) return seedArchive(job.outline);
+        return (await store().getItem(chunkKey(job.hash, prev.idx)))?.split?.archive ?? '';
+    }
+
+    /** 跑一段：成功返回 'done'，需要停下来时返回提示文字。 */
+    async function runChunk(chunk) {
+        let tries = 0;
+        let shrinks = 0;
+        for (;;) {
+            if (stopRequested) return 'paused';
+            const context = getContext();
+            const total = job.chunks.length;
+            const archive = await previousArchive(chunk);
+            const body = composeChunkBody(job.title, chunk, total, text.slice(chunk.start, chunk.end), archive);
+            const model = modelKey(context);
+            const entry = capEntry(context, model);
+            // 有上限时先在本地比一次：超了直接切小，不花一次注定被拒的请求
+            if (entry.cap && body.length > entry.cap) {
+                const size = Math.max(MIN_CHUNK, chunk.chars - (body.length - entry.cap) - 200);
+                if (size >= chunk.chars || shrinks >= MAX_SHRINKS) return `第 ${chunk.idx} 段：档案加正文 ${wan(body.length)} 字，超过「${model}」单次最多 ${wan(entry.cap)} 字，切小也放不下。把「每段正文最多」改小后继续`;
+                shrinks++;
+                await resplitFrom(chunk, size);
+                chunk = job.chunks.find(c => c.idx === chunk.idx);
+                continue;
+            }
+            const limited = job.target && job.size < job.target ? `，比你设的 ${wan(job.target)} 字小：「${model}」放不下那么多，换模型后会按你设的重算` : '';
+            runStatus.textContent = `第 ${chunk.idx}/${total} 段（${chunk.range}，${wan(chunk.chars)} 字${limited}）整理中…`;
+            let result;
+            controller = new AbortController();
+            try {
+                result = await runTask(context, 'continueChunk', {
+                    signal: controller.signal,
+                    system: CHUNK_INSTRUCTIONS,
+                    user: body,
+                    format: `先写一行「${MARK_OUTLINE}」，下面是这一部分的详细大纲；再写一行「${MARK_ARCHIVE}」，下面是整份重写的五栏档案。${END_RULE}`,
+                    markers: [MARK_ARCHIVE, MARK_OUTLINE],
+                });
+            } catch (error) {
+                // 暂停中止的：这一段不算失败，状态留在「待跑」，继续时整段重发
+                if (error?.name === ABORT_NAME || stopRequested) return 'paused';
+                const message = error?.message ?? String(error);
+                if (isBlockedError(message)) {
+                    chunk.status = 'failed';
+                    chunk.note = '被模型拦截';
+                    return `第 ${chunk.idx} 段被「${model}」按内容拦下了（${message}）。同一段发给同一个模型，重试一般还是拦：在上面「模型」里换一个，点「重跑这一段」；跑完这一段后可以再换回来，从下一段起生效`;
+                }
+                if (isTooLongError(message)) {
+                    const cap = learnCap(entry, body.length, message);
+                    getContext().saveSettingsDebounced();
+                    const size = Math.floor(cap ? chunk.chars - (body.length - cap) - 200 : chunk.chars * 0.6);
+                    if (shrinks >= MAX_SHRINKS || size < MIN_CHUNK) return `第 ${chunk.idx} 段：接口说内容太长，切小 ${shrinks} 次还是放不下（${message}）`;
+                    shrinks++;
+                    await resplitFrom(chunk, Math.max(MIN_CHUNK, Math.min(size, Math.floor(chunk.chars * 0.9))));
+                    chunk = job.chunks.find(c => c.idx === chunk.idx);
+                    runStatus.textContent = `接口说太长，从第 ${chunk.idx} 段起改成每段最多 ${wan(job.size)} 字`;
+                    continue;
+                }
+                // 只拿到「Bad Request」这类状态文字：分段请求很大，多半是太长。切到六成再试，但不记上限（证据不够）
+                if (isGenericError(message) && chunk.chars >= MIN_CHUNK * 2 && shrinks < MAX_SHRINKS) {
+                    shrinks++;
+                    await resplitFrom(chunk, Math.max(MIN_CHUNK, Math.floor(chunk.chars * 0.6)));
+                    chunk = job.chunks.find(c => c.idx === chunk.idx);
+                    runStatus.textContent = `接口只回了「${message.split('：').pop()}」，没说原因；按内容可能太长处理，从第 ${chunk.idx} 段起改成每段最多 ${wan(job.size)} 字重试`;
+                    continue;
+                }
+                tries++;
+                if (tries <= RETRIES && !stopRequested) {
+                    runStatus.textContent = `第 ${chunk.idx} 段失败（${message}），${tries}/${RETRIES} 次重试…`;
+                    await sleep(2000);
+                    continue;
+                }
+                chunk.status = 'failed';
+                chunk.note = message;
+                return `第 ${chunk.idx} 段失败：${message}`;
+            }
+            controller = null;
+            const end = takeEnd(result);
+            const split = splitReply(end.text);
+            await store().setItem(chunkKey(job.hash, chunk.idx), { text: result, split });
+            if (!split) {
+                chunk.status = 'failed';
+                chunk.note = '找不到标记';
+                return `第 ${chunk.idx} 段的回复里找不到「${MARK_ARCHIVE}」标记，拆不出档案。展开「查看各段结果」看模型回了什么：多半是没按要求分两段，或被预设带去写正文了（可点开「模型」一行下的「预设条目与回复长度」，改成只带勾选的、只留破限）`;
+            }
+            const entryOk = capEntry(getContext(), model);
+            entryOk.ok = Math.max(entryOk.ok || 0, body.length);
+            // 方式 B 的第一段，起点是用户贴的大纲而不是档案，不比长短
+            const previousLength = job.mode === 'B' && chunk.idx === job.chunks[0].idx ? 0 : archive.length;
+            const doubts = doubtsOf(split, previousLength);
+            // 档案坏了后面每段都跟着坏，没看到结束标记就和其他可疑情况一样停下来让人看
+            if (!end.complete) doubts.push('回复末尾没有结束标记【完】，可能被最大长度截断（可点开「模型」一行下的「预设条目与回复长度」调大最大长度）');
+            chunk.note = `大纲 ${split.outline.length} 字 · 档案 ${split.archive.length} 字`;
+            if (doubts.length) {
+                chunk.status = 'suspect';
+                return `第 ${chunk.idx} 段看起来有问题：${doubts.join('；')}。展开「查看各段结果」核对：没问题点「接受这一段，继续」，有问题点「重跑这一段」`;
+            }
+            chunk.status = 'done';
+            return 'done';
+        }
+    }
+
+    async function run() {
+        if (running) return;
+        running = true;
+        stopRequested = false;
+        refresh();
+        try {
+            if (!job) await newJob();
+            const next = job.chunks.find(c => c.status !== 'done');
+            if (next) await syncSize(next);
+            await renderParts();
+            for (;;) {
+                const chunk = job.chunks.find(c => c.status !== 'done');
+                if (!chunk) {
+                    runStatus.textContent = `补档完成：共 ${job.chunks.length} 段。下一步点「${purpose() === 'borrow' ? '提取设定' : '生成条目'}」。`;
+                    break;
+                }
+                if (stopRequested) {
+                    runStatus.textContent = `已暂停（已完成 ${doneParts().length}/${job.chunks.length} 段，进度已保存）。`;
+                    break;
+                }
+                // 跑的时候也能换模型：每段开跑前按当前模型对一下字数
+                const before = job.size;
+                await syncSize(chunk);
+                if (job.size !== before) await renderParts();
+                const outcome = await runChunk(job.chunks.find(c => c.status !== 'done'));
+                controller = null;
+                await saveJob();
+                await renderParts();
+                if (outcome === 'paused') {
+                    runStatus.textContent = `已暂停：第 ${chunk.idx} 段没跑完，继续时这一段整段重发（已完成 ${doneParts().length}/${job.chunks.length} 段，进度已保存）。`;
+                    break;
+                }
+                if (outcome !== 'done') {
+                    runStatus.textContent = outcome;
+                    break;
+                }
+            }
+        } catch (error) {
+            runStatus.textContent = error.message || '补档出错。';
+        } finally {
+            running = false;
+            refresh();
+        }
+    }
+
+    async function material() {
+        const parts = [];
+        for (const chunk of job.chunks) {
+            const rec = await store().getItem(chunkKey(job.hash, chunk.idx));
+            if (!rec?.split) throw new Error(`第 ${chunk.idx} 段的结果不在浏览器里了，请点「从头重来」。`);
+            parts.push({ idx: chunk.idx, range: chunk.range, outline: rec.split.outline, archive: rec.split.archive });
+        }
+        return { parts, archive: parts.at(-1)?.archive ?? '' };
+    }
+
+    // 默认填 6 万而不是「当前模型能放的」：输入框是你想要的字数，模型放不下时插件自己按模型切小，换模型时不会被上一个模型拖住
+    sizeInput.value = String(DEFAULT_CHUNK);
+    sizeDefault();
+    sizeInput.addEventListener('input', () => sizeDefault());
+    fileInput.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+        if (file) void loadFile(file).catch(error => { info.textContent = `读取失败：${error.message}`; });
+    });
+    for (const radio of root.querySelectorAll('input[name="nww-mode"]')) radio.addEventListener('change', refresh);
+    for (const radio of root.querySelectorAll('input[name="nww-purpose"]')) radio.addEventListener('change', refresh);
+    settingField.addEventListener('input', () => {
+        showLeak();
+        refresh();
+    });
+    buttons.start.addEventListener('click', () => {
+        if (!titleInput.value.trim()) {
+            runStatus.textContent = '请填写书名。';
+            return;
+        }
+        if (mode() === 'B' && !job && !outlineInput.value.trim()) {
+            runStatus.textContent = '方式 B 需要先贴全书大纲。';
+            return;
+        }
+        void run();
+    });
+    buttons.pause.addEventListener('click', () => {
+        stopRequested = true;
+        controller?.abort();
+        runStatus.textContent = '正在暂停…';
+    });
+    buttons.accept.addEventListener('click', async () => {
+        const chunk = job.chunks.find(c => c.status === 'suspect');
+        if (!chunk) return;
+        chunk.status = 'done';
+        await saveJob();
+        void run();
+    });
+    buttons.rerun.addEventListener('click', async () => {
+        const chunk = job.chunks.find(c => c.status === 'suspect' || c.status === 'failed');
+        if (!chunk) return;
+        chunk.status = 'pending';
+        chunk.note = '';
+        await store().removeItem(chunkKey(job.hash, chunk.idx));
+        await saveJob();
+        void run();
+    });
+    buttons.restart.addEventListener('click', async () => {
+        await clearJob(job.hash);
+        job = null;
+        rows = [];
+        preview.replaceChildren();
+        extracted = null;
+        settingField.value = '';
+        showLeak();
+        runStatus.textContent = '已清掉这本书的补档进度。';
+        await renderParts();
+        refresh();
+    });
+    buttons.download.addEventListener('click', async () => {
+        try {
+            const { parts, archive } = await material();
+            const body = [`《${job.title}》续写整理资料（方式 ${job.mode}）`, job.outline ? `━━━━ 全书大纲 ━━━━\n${job.outline}` : '',
+                `━━━━ 最终档案 ━━━━\n${archive}`, '━━━━ 各部分详细大纲 ━━━━', ...parts.map(p => `＝ 第 ${p.idx} 部分（${p.range}）＝\n${p.outline}`)]
+                .filter(Boolean).join('\n\n');
+            download(`${job.title}_续写整理资料.txt`, body);
+        } catch (error) {
+            notice(error.message, 'error');
+        }
+    });
+
+    buttons.build.addEventListener('click', async () => {
+        buttons.build.disabled = true;
+        bookStatus.textContent = '正在把整理资料转成世界书条目…';
+        try {
+            const context = getContext();
+            assertWritingChat(chat, context);
+            const { parts, archive } = await material();
+            const result = parseContinuation(await runTask(context, 'buildBook', {
+                system: continueBuildInstructions(getLimit(context, 'recapLimit'), getLimit(context, 'stateLimit')),
+                user: composeMaterial({ title: job.title, archive, parts, outline: job.outline, lastChapterTitle: meta.lastChapterTitle }),
+                json: true,
+                format: '只输出一个 JSON 对象：{"foundation":"","lore":[…],"recap":"","state":"","style":""}，不要任何其他文字。',
+            }));
+            assertWritingChat(chat, getContext());
+            const specs = [
+                { title: '核心设定', content: result.foundation, keys: [], constant: true },
+                ...result.lore.map(item => ({ ...item, constant: false })),
+                { title: RECAP_TITLE, content: result.recap, keys: [], constant: true },
+                { title: STATE_TITLE, content: result.state ? `${STATE_TITLE}｜截至原作${meta.lastChapterTitle || '结尾'}\n${result.state}` : '', keys: [], constant: true },
+            ];
+            if ($('[data-style]').checked) {
+                specs.push({ title: STYLE_TITLE, content: `文风要点：${result.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${meta.styleSample}`, keys: [], constant: true });
+            }
+            preview.replaceChildren();
+            rows = specs.map(spec => {
+                const label = el('label', '', `${spec.title}｜${spec.constant ? '常驻' : spec.keys.join('、')}`);
+                const field = el('textarea', 'text_pole');
+                field.rows = spec.title === STYLE_TITLE ? 6 : 3;
+                field.value = spec.content;
+                field.addEventListener('input', refresh);
+                label.append(field);
+                preview.append(label);
+                return { spec, field };
+            });
+            bookStatus.textContent = `已生成 ${rows.length} 条，可修改；清空某条就跳过它。`;
+        } catch (error) {
+            bookStatus.textContent = error.message || '生成失败，请重试。';
+        } finally {
+            refresh();
+        }
+    });
+
+    buttons.extract.addEventListener('click', async () => {
+        extracting = true;
+        refresh();
+        borrowStatus.textContent = '正在从整理资料里提取设定…';
+        try {
+            const context = getContext();
+            assertWritingChat(chat, context);
+            const { parts, archive } = await material();
+            const options = { keepCast: $('[data-keep-cast]').checked, withStyle: $('[data-borrow-style]').checked };
+            const raw = await runTask(context, 'buildBook', {
+                system: borrowInstructions(options),
+                user: composeBorrowMaterial({ title: job.title, archive, parts, outline: job.outline }),
+                format: '按系统说明里的分节输出，每节标题单独一行、用【】括起来，不要任何其他文字。',
+                markers: ['【核心机制】', '【世界规则】'],
+            });
+            assertWritingChat(chat, getContext());
+            const result = parseBorrow(raw, options);
+            settingField.value = result.setting;
+            extracted = { ...options, names: result.names, style: options.withStyle ? result.style : '' };
+            job.purpose = 'borrow';
+            await saveJob();
+            showLeak();
+            borrowStatus.textContent = '已提取。可以先在框里删改，然后点「填进输入框」。';
+        } catch (error) {
+            borrowStatus.textContent = error.message || '提取失败，请重试。';
+        } finally {
+            extracting = false;
+            refresh();
+        }
+    });
+
+    buttons.insert.addEventListener('click', async () => {
+        const setting = settingField.value.trim();
+        if (!setting) return;
+        try {
+            const context = getContext();
+            assertWritingChat(chat, context);
+            const volume = readVolume(context);
+            // 素材要进的是一个还没开始的开书讨论：已经绑了作品、或者是续写 / 卷对话，填进去会把两本书混在一个对话里
+            if (context.chatMetadata?.[METADATA_KEY] || volume.role || volume.continuation || volume.volume !== null || volume.cards.length) {
+                throw new Error('这个对话已经属于某部作品了。请新开一个对话，再打开这里点「填进输入框」（补档进度还在，不用重跑）。');
+            }
+            const options = extracted ?? { keepCast: false, withStyle: false, names: [], style: '' };
+            await writeVolume(context, {
+                ...volume,
+                borrowed: {
+                    title: job.title,
+                    names: options.keepCast ? [] : options.names,
+                    style: options.withStyle ? options.style : '',
+                    styleSample: options.withStyle ? meta?.styleSample ?? '' : '',
+                },
+            });
+            const message = borrowMessage(job.title, setting);
+            await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+            await onInsert?.(message, { cursorAt: firstBlank(message) });
+            notice('设定素材已填进输入框：在【新的题材与风格】下写上你的方向再发送。之后可用输入框上方「规划提示词」里的「设定改造」。', 'success');
+        } catch (error) {
+            borrowStatus.textContent = error.message || '填进输入框失败。';
+        }
+    });
+
+    buttons.create.addEventListener('click', async () => {
+        saving = true;
+        refresh();
+        bookStatus.textContent = '正在保存世界书和对话绑定…';
+        try {
+            if (!savedName) {
+                const entries = rows.map(({ spec, field }) => ({ ...spec, content: field.value.trim() })).filter(entry => entry.content);
+                savedName = await createNovelBook(getContext, chat, titleInput.value.trim() || job.title, entries);
+            }
+            await bindBook(getContext, chat, savedName);
+            // 这个对话从此是续写讨论对话：记下原作接到哪，「开续写卷」时用。
+            await writeVolume(getContext(), {
+                ...readVolume(getContext()),
+                role: 'discussion',
+                continuation: {
+                    title: job.title,
+                    lastVolume: meta.lastVolume,
+                    lastChapter: meta.lastChapterNumber,
+                    lastChapterTitle: meta.lastChapterTitle,
+                    ending: meta.ending,
+                    planned: false,
+                },
+            });
+            await clearJob(job.hash);
+            const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'continuation' });
+            notice(`已创建「${savedName}」并绑定当前对话。在这里和 AI 讨论续写方向，然后点面板上的「整理续写方向」。${renameNote}`, renameNote ? 'warning' : 'success');
+            saving = false;
+            await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        } catch (error) {
+            bookStatus.textContent = savedName ? `世界书「${savedName}」已保存。${error.message}` : error.message || '保存失败。';
+        } finally {
+            saving = false;
+            refresh();
+            if (savedName) void getContext().updateWorldInfoList().catch(() => {});
+        }
+    });
+
+    // 有上次没跑完的补档就列出来，点一下接回（原文存在浏览器里，不用重新选文件）
+    const pending = await unfinishedJobs();
+    if (pending.length) {
+        const box = $('[data-resume]');
+        box.className = 'novel-workflow-section';
+        box.append(el('h4', '', '保存的补档'));
+        for (const saved of pending) {
+            const row = el('div', 'novel-workflow-history-row');
+            const done = saved.chunks.filter(c => c.status === 'done').length;
+            // 借设定提取完不清进度（想重新提取不用再补一遍档），所以这里也会有补完的
+            const finished = done === saved.chunks.length;
+            const resume = el('button', 'menu_button', finished ? '打开' : '接着跑');
+            resume.type = 'button';
+            resume.addEventListener('click', () => void resumeJob(saved));
+            const drop = el('button', 'menu_button', '丢弃');
+            drop.type = 'button';
+            drop.addEventListener('click', async () => {
+                await clearJob(saved.hash);
+                row.remove();
+            });
+            row.append(el('span', '', `《${saved.title}》方式 ${saved.mode} · ${finished ? '已补完' : `${done}/${saved.chunks.length} 段`}${saved.purpose === 'borrow' ? ' · 借设定' : ''}`), resume, drop);
+            box.append(row);
+        }
+    }
+
+    refresh();
+    await popup.show();
+}
+
+/** 续写讨论之后：把讨论里定下的续写方向整理成全书总纲，写进世界书。 */
+export async function showPlanDialog({ getContext, notice, target }) {
+    const context = getContext();
+    const transcript = discussionTranscript(context.chat, message => messageText(context, message));
+    const root = el('section', 'novel-workflow-archive');
+    root.innerHTML = `
+        <h3>整理续写方向</h3>
+        <p class="novel-workflow-hint">AI 通读本对话里关于续写的讨论，把定下的方向整理成续写部分的全书总纲（按卷），写进世界书的「全书总纲」条目。之后排纲时会自动调出它。</p>
+        <div class="novel-workflow-actions">
+            <button data-run type="button" class="menu_button">整理</button>
+            <span data-status role="status" aria-live="polite"></span>
+        </div>
+        <label>续写总纲 <span class="novel-workflow-hint">可直接修改</span><textarea data-plan class="text_pole" rows="10"></textarea></label>
+        <div class="novel-workflow-actions"><button data-save type="button" class="menu_button" disabled>写入全书总纲</button></div>`;
+    const status = root.querySelector('[data-status]');
+    const plan = root.querySelector('[data-plan]');
+    const runButton = root.querySelector('[data-run]');
+    const saveButton = root.querySelector('[data-save]');
+    status.textContent = transcript.count ? `本对话 ${transcript.count} 条讨论。` : '本对话还没有讨论内容：先和 AI 聊聊想怎么续写。';
+    runButton.disabled = !transcript.count;
+    let before = null;
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
+    const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
+    plan.addEventListener('input', () => { saveButton.disabled = !plan.value.trim(); });
+
+    runButton.addEventListener('click', async () => {
+        runButton.disabled = true;
+        status.textContent = '正在整理续写方向…';
+        try {
+            const live = getContext();
+            assertSameChat(target, live);
+            const book = await readBook(live, target.name);
+            before = findOutlineEntry(book)?.content ?? '';
+            plan.value = await runTask(live, 'buildBook', {
+                system: PLAN_INSTRUCTIONS,
+                user: JSON.stringify({ 讨论记录: transcript.text, 现有总纲: before.startsWith(OUTLINE_PREFIX) ? before.slice(OUTLINE_PREFIX.length) : before }),
+                format: '只输出按卷整理的续写总纲正文。',
+            });
+            saveButton.disabled = !plan.value.trim();
+            status.textContent = '核对后写入。';
+        } catch (error) {
+            status.textContent = error.message || '整理失败。';
+        } finally {
+            runButton.disabled = false;
+        }
+    });
+
+    saveButton.addEventListener('click', async () => {
+        saveButton.disabled = true;
+        try {
+            const live = getContext();
+            assertSameChat(target, live);
+            const book = await readBook(live, target.name);
+            const content = `${OUTLINE_PREFIX}${plan.value.trim()}`;
+            let entry = findOutlineEntry(book);
+            if (entry && before !== null && entry.content !== before) throw new Error('全书总纲在整理之后被改过，请重新整理。');
+            if (!entry) {
+                entry = createWorldInfoEntry('', book);
+                if (!entry) throw new Error('无法创建全书总纲条目。');
+            }
+            fillOutlineEntry(entry, content);
+            setWIOriginalDataValue(book, entry.uid, 'content', content);
+            await worldRequest(live, 'edit', { name: target.name, data: book });
+            worldInfoCache.set(target.name, book);
+            try {
+                live.reloadWorldInfoEditor(target.name);
+                await live.eventSource.emit(live.eventTypes.WORLDINFO_UPDATED, target.name, book);
+            } catch { /* 界面刷新失败不影响已保存的内容 */ }
+            const volume = readVolume(getContext());
+            if (volume.continuation) await writeVolume(getContext(), { ...volume, continuation: { ...volume.continuation, planned: true } });
+            notice('续写方向已写进全书总纲。下一步点「开续写卷」。', 'success');
+            await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        } catch (error) {
+            status.textContent = error.message || '写入失败。';
+            saveButton.disabled = false;
+        }
+    });
+
+    await popup.show();
+}

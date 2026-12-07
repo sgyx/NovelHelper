@@ -1,0 +1,216 @@
+// 独立审稿：单独发一次请求，不带聊天记录，结果显示在弹窗里，不进对话。
+// 审稿意见可以一键插进输入框，让写作模型在原对话里按意见改。
+import { assertSameChat, readBook } from './world-state.js';
+import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, revisionPrompt } from './discussion.js';
+import { futureEchoes, normalizeForMatch, quoteFound, reviewQuotes } from './evidence.js';
+import { findProfile, runTask } from './llm.js';
+import { getRoute } from './settings.js';
+import { buildRoutePicker } from './route-picker.js';
+import { formatCard, leadingChapter, nextCard, readVolume } from './volume.js';
+import { parseWords } from './wordcount.js';
+
+const GUIDE_LIMIT = 8000;
+
+/**
+ * 作者的写作规范：写作角色绑的主世界书（跨书共用的那本）。写正文时它会一直跟着发，
+ * 审稿不带它的话，「查文风」只能凭模型自己的审美，和作者定的规范对不上。
+ * 取常驻条目；一条常驻都没有时退回全部启用的条目，总长截到 GUIDE_LIMIT 字。
+ */
+async function writingGuide(context, novelBook) {
+    const name = context.characters?.[context.characterId]?.data?.extensions?.world;
+    if (!name || name === novelBook) return [];
+    try {
+        const book = await readBook(context, name);
+        const enabled = Object.values(book.entries).filter(entry => entry && !entry.disable && String(entry.content ?? '').trim());
+        const constant = enabled.filter(entry => entry.constant);
+        const picked = [];
+        let total = 0;
+        for (const entry of constant.length ? constant : enabled) {
+            const content = String(entry.content);
+            if (total + content.length > GUIDE_LIMIT) break;
+            picked.push({ title: entry.comment, content });
+            total += content.length;
+        }
+        return picked;
+    } catch (error) {
+        console.warn('[novel-writing-workflow] 读取写作规范失败，审稿不带它。', error);
+        return [];
+    }
+}
+
+function routeLabel(context, taskId) {
+    const { profileId } = getRoute(context, taskId);
+    return profileId ? `「${findProfile(context, profileId)?.name ?? '已删除的配置'}」` : '当前连接';
+}
+
+/**
+ * 发一次独立审稿请求。审稿弹窗和自动写作共用：请求内容（写作规范、后续安排、相关条目）只在这里拼一份。
+ * 返回审稿意见，以及查「照抄后续章节卡」用的原句来源和给状态栏的附带说明。
+ */
+export async function runReview(context, target, chapterText, cardText, signal = null) {
+    assertSameChat(target, context);
+    const book = await readBook(context, target.name);
+    const guide = await writingGuide(context, target.name);
+    const volume = readVolume(context);
+    // 认不出正文章号时按进度当作下一章：审稿多半就是审刚写完、还没定稿的那章
+    const number = leadingChapter(chapterText) ?? nextCard(volume)?.number ?? null;
+    const future = futurePlan(book, volume, number);
+    const request = buildReviewRequest(book, chapterText, cardText, guide, future.text);
+    const text = String(await runTask(context, 'review', { system: REVIEW_INSTRUCTIONS, user: request.user, signal, format: '按严重程度逐条列出问题（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。' })).trim();
+    const extras = [`${request.related} 个相关条目`];
+    extras.push(guide.length ? `${guide.length} 条写作规范` : '没有找到写作规范');
+    if (future.hasOutline || future.cards) extras.push(`后续安排（${[future.hasOutline ? '总纲' : '', future.cards ? `${future.cards} 张后续章节卡` : ''].filter(Boolean).join('、')}）`);
+    return { text, futureSources: future.sources, extras };
+}
+
+export async function showReviewDialog({ getContext, notice, target, chapterText, insertRevision }) {
+    const root = document.createElement('section');
+    root.className = 'novel-workflow-archive';
+    root.innerHTML = `
+        <h3>独立审稿</h3>
+        <p class="novel-workflow-hint">单独发一次请求：只给本章正文、章节卡、作品设定、本章涉及的条目和你的写作规范（写作角色绑的主世界书），不带聊天记录。
+        审稿模型看不到写作过程，才不会顺着写作时的思路替正文找理由。建议在下面「模型」一行给它选一个和写正文不同的模型。</p>
+        <p class="novel-workflow-hint">另外附上「后续安排」（全书总纲和本卷本章之后的章节卡），只给审稿模型看，用来查人物有没有提前知道暗线、正文有没有提前写出后面的事；写作模型看不到这部分。</p>
+        <label>待审正文<textarea data-text class="text_pole" rows="6"></textarea></label>
+        <label>章节卡 <span class="novel-workflow-hint">按正文标题的章号从本卷大纲里取，可修改</span>
+            <textarea data-card class="text_pole" rows="4"></textarea>
+        </label>
+        <div class="novel-workflow-actions">
+            <button data-run type="button" class="menu_button">开始审稿</button>
+            <span data-run-status role="status" aria-live="polite"></span>
+        </div>
+        <label>审稿意见 <span class="novel-workflow-hint">可删掉不同意的条目再插入</span>
+            <textarea data-review class="text_pole" rows="10" placeholder="审稿后显示在这里"></textarea>
+        </label>
+        <div data-checks class="novel-workflow-evidence"></div>
+        <div class="novel-workflow-actions">
+            <button data-insert type="button" class="menu_button" disabled>插入输入框，让写作模型按意见修改</button>
+            <button data-copy type="button" class="menu_button" disabled>复制意见</button>
+        </div>`;
+    const $ = selector => root.querySelector(selector);
+    const text = $('[data-text]');
+    const card = $('[data-card]');
+    const review = $('[data-review]');
+    const run = $('[data-run]');
+    const runStatus = $('[data-run-status]');
+    const insert = $('[data-insert]');
+    const copy = $('[data-copy]');
+    const checks = $('[data-checks]');
+    // 本次审稿用到的后续章节卡原句：意见被编辑后插入前要再查一遍有没有照抄
+    let futureSources = [];
+
+    function fillCard() {
+        const volume = readVolume(getContext());
+        const number = leadingChapter(text.value);
+        const match = volume.cards.find(item => item.number === number);
+        card.value = match ? formatCard(volume, match) : '';
+    }
+    text.value = chapterText;
+    fillCard();
+    runStatus.textContent = chapterText ? '已填入最近一章 AI 回复。' : '把要审的正文贴进来。';
+
+    let busy = false;
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = getContext();
+    const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
+
+    const picker = buildRoutePicker(getContext, ['review'], { busy: () => busy });
+    run.parentElement.before(picker.root);
+
+    function refresh() {
+        picker.refresh();
+        run.disabled = text.disabled = card.disabled = busy;
+        insert.disabled = copy.disabled = busy || !review.value.trim();
+    }
+    review.addEventListener('input', refresh);
+
+    function note(text, tone = '') {
+        const line = document.createElement('div');
+        line.className = 'novel-workflow-hint';
+        if (tone) line.dataset.tone = tone;
+        line.textContent = text;
+        checks.append(line);
+    }
+
+    /**
+     * 审完稿本地查两件事：「位置」引用的原句是不是真在正文里（找不到多半是审稿模型记错了位置，
+     * 照着改会改错地方）；意见里有没有照抄后续章节卡（插进输入框就等于把后面的剧情告诉了写作模型）。
+     */
+    function runChecks() {
+        checks.replaceChildren();
+        const opinion = review.value;
+        if (!opinion.trim()) return;
+        const haystack = normalizeForMatch(text.value);
+        const quotes = reviewQuotes(opinion);
+        const missing = quotes.filter(quote => !quoteFound(quote, haystack, { normalized: true }));
+        if (quotes.length && !missing.length) note(`意见里引用的 ${quotes.length} 处原句都在正文里找到了。`);
+        if (missing.length) {
+            note(`意见里有 ${missing.length} 处「位置」在正文里找不到，可能是审稿模型记错了，修改前先核对：`, 'warn');
+            for (const quote of missing) note(`✗「${quote}」`, 'warn');
+        }
+        const echoes = futureEchoes(opinion, futureSources);
+        if (echoes.length) {
+            note('意见里照抄了后续章节卡的内容，插进输入框会把后面的剧情提前告诉写作模型，建议先删掉：', 'warn');
+            for (const echo of echoes) note(`「${echo}」`, 'warn');
+        }
+    }
+    review.addEventListener('change', runChecks);
+    text.addEventListener('change', fillCard);
+
+    run.addEventListener('click', async () => {
+        const chapter = text.value.trim();
+        if (!chapter) {
+            runStatus.textContent = '请先填入待审正文。';
+            return;
+        }
+        busy = true;
+        refresh();
+        const context = getContext();
+        runStatus.textContent = `正在用${routeLabel(context, 'review')}审稿…`;
+        try {
+            const result = await runReview(context, target, chapter, card.value.trim());
+            futureSources = result.futureSources;
+            review.value = result.text;
+            runStatus.textContent = `审稿完成（附带了 ${result.extras.join('，')}）。`;
+            runChecks();
+        } catch (error) {
+            runStatus.textContent = error.message || '审稿失败，请重试。';
+        } finally {
+            busy = false;
+            refresh();
+        }
+    });
+
+    let inserting = false;
+    insert.addEventListener('click', async () => {
+        // 确认框开着时再点一次会排出第二个确认框，两个都点「确定」就插入两遍
+        if (inserting) return;
+        inserting = true;
+        try {
+            runChecks();
+            const echoes = futureEchoes(review.value, futureSources);
+            if (echoes.length) {
+                const ok = await getContext().Popup.show.confirm('审稿意见里有后续剧情', `意见里照抄了后续章节卡的内容（如「${echoes[0]}」），插进输入框会把后面的剧情提前告诉写作模型。仍要插入吗？`);
+                if (!ok) return;
+            }
+        } finally {
+            inserting = false;
+        }
+        await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        // 字数取自弹窗里的章节卡（用户可能改过），不另去大纲里找
+        const words = parseWords(card.value.match(/字数[｜|:：]\s*(.+)/)?.[1]);
+        await insertRevision(revisionPrompt(review.value.trim(), words));
+    });
+
+    copy.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(review.value);
+            notice('审稿意见已复制。', 'success');
+        } catch {
+            review.select();
+            notice('浏览器不允许直接复制，已选中文字，请手动复制。', 'warning');
+        }
+    });
+
+    refresh();
+    await popup.show();
+}

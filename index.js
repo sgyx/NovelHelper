@@ -1,0 +1,985 @@
+import { doNewChat } from '../../../../script.js';
+import { METADATA_KEY, assignLorebookToChat, loadWorldInfo, selected_world_info } from '../../../world-info.js';
+import {
+    STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
+} from './world-state.js';
+import { OUTLINE_KEY, assertWritingChat, bindBook, nameCurrentChat } from './book-workflow.js';
+import { CHIPS_ID, PANEL_ID, buildChipBar, buildPanel } from './panel.js';
+import { switchMainProfile } from './llm.js';
+import { findOutlineReply, findReplanReply, showGuideDialog, showMainModelDialog, showOutlineDialog, showSettingsDialog } from './dialogs.js';
+import { describeMainModel } from './route-picker.js';
+import { showFinalizeDialog } from './finalize.js';
+import { showClosingDialog } from './closing.js';
+import { endingOf, toChineseNumber } from './volume-close.js';
+import { latestChapterReply, loadRegexEngine, messageText } from './textfilter.js';
+import { isChapterInstruction, withTailHook } from './archive-tail.js';
+import { showNewBookDialog } from './newbook.js';
+import { showReviewDialog } from './review.js';
+import { showLookupDialog } from './lookup.js';
+import { showOverviewDialog } from './overview.js';
+import { createAutopilot, showAutopilotDialog } from './autopilot.js';
+import { showExportDialog } from './export-dialog.js';
+import { showContinuationDialog, showPlanDialog } from './continuation.js';
+import { constantChars } from './lore.js';
+import { bookRegistry, getLimit, getSettings } from './settings.js';
+import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
+import {
+    INJECT_KEY, applyInjection, chapterLabel, emptyVolume, nextCard, readVolume, replanPrompt, writeVolume,
+} from './volume.js';
+import { strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
+import { bookNames, findVolumeEnd, saveSnapshot } from './snapshot.js';
+import { volumeReviews } from './rewind.js';
+import { showRollbackDialog } from './rollback.js';
+import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
+import { showPlanExtendDialog } from './plan-dialog.js';
+import { outlineHasVolume, planInjection } from './planning.js';
+import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
+
+// 规划讨论对话专用的注入：总纲和退役名单。和本卷大纲分开一个键，互不覆盖。
+const PLAN_INJECT_KEY = 'novel-writing-workflow-plan';
+
+// 章与章的交接：模型写新章开头习惯先「铺一下」，上一章停在动作中间（手已经搭上去）时，
+// 新章就会回退重写或先插几句寒暄、拿杯子这类小动作再接上，读着像镜头被打断。
+// 只约束「没写完的动作先接住」和事实连续，不禁止换场景、换视角、跳时间：那是正常写法。
+// 不点名具体动作：点了名模型反而容易想到它，或者理解成全章都不许写这类动作。
+// 章节卡的「承接」是排纲时预先写的，和上一章实际写出的结尾可能对不上，这时以实际结尾为准。
+// 只加在写本章（和滑动重新生成，用的是同一条指令）；修改、压缩、扩写时聊天里最近一条是本章旧稿，
+// 加了会被当成「上一章」接着往下写。
+const CARRY_RULE = '开头先接住上一章的结尾：上一章停在动作或场景中间的，从下一步直接写下去，不回退重写已写过的部分，不用和情节无关的小动作或寒暄起头；这个场景写完后可以换场景、视角或跳时间（章节卡或本章补充另有安排的照办）。时间、人物位置和事件进展以上一章实际写出的为准，章节卡的「承接」和它对不上时以实际结尾为准。';
+// 必须写在 templates 前面：templates 初始化时就调用 chapterTemplate，晚声明会在加载时报错（暂时性死区）。
+
+const templates = {
+    // 调整必须写明优先于总纲：开卷时想改本卷剧情，总纲里本卷的旧计划还在，
+    // 只说「总纲没有本卷时听调整」的话，两边冲突时模型会各取一半。
+    '开卷排纲': `${OUTLINE_KEY}
+参考世界书里的总纲、已定稿事实和下方补充资料，为指定卷制定分章大纲。前卷留下的必要事项安排到具体章节；本卷不处理的写进【暂留】。
+【本卷主线或调整】是作者最新的决定，优先于总纲：和总纲里本卷的计划冲突时按调整来，被调整掉的安排不要再排进章节卡；调整没提到的部分照总纲。总纲里没有本卷计划时，以【本卷主线或调整】为准。除非总纲或【本卷主线或调整】明确写着本卷是全书结局，不要收束全部主线。
+篇幅随戏剧分量安排：「字数」写全章目标字数；「重场」逐个写出重场并标注约多少字，重场加上过场大致等于全章字数。
+严格按下面的格式输出全卷，不要改字段名，不要用表格，每章之间空一行：
+【本卷目标】一两句话
+【暂留】本卷不处理的前卷事项，没有就写「无」
+第1章｜章名
+承接｜
+必达｜
+重场｜
+字数｜
+收章｜
+
+【卷号】
+
+【本卷主线或调整】
+
+【上卷结尾或补充资料】`,
+    '写本章': chapterTemplate('章号｜\n承接｜\n必达｜\n重场｜\n字数｜\n收章｜'),
+};
+
+/**
+ * 有本卷大纲时的写本章指令。章节卡不再抄进输入框：插件已经把它注入到提示词里（【本卷大纲·写作进度】），
+ * 输入框里再放一份的话，用户改了输入框里那份，模型就会同时看到两张不一样的卡。
+ * 临时调整写在「本章补充」里，并说明它优先于章节卡。
+ */
+function chapterInstruction(volume, card) {
+    // 有目标字数时在指令里再说一遍上下限：注入的【篇幅】可能被预设里靠后的条目压住，
+    // 输入框这条是离生成点最近的位置。没有目标字数时保留原来的「篇幅优先给重场」。
+    const words = cardWords(card);
+    const { low, high } = words ? wordRange(words) : {};
+    const length = words
+        ? `全章约${words}字（${low}～${high}字），重场写足，篇幅按【篇幅】要求，收章点之后不再往下写。`
+        : '过场略写，篇幅优先给重场，遵守收章点。';
+    return `按【本卷大纲·写作进度】里的当前章节卡写${chapterLabel(volume, card)}。按因果顺序完成必达事件，核对角色知情、道具去向和前文状态。${CARRY_RULE}${length}第一行写章号与章名作为标题，之后只输出正文。
+
+【本章补充或调整】（可选；和章节卡冲突时以这里为准）
+`;
+}
+
+// 正文第一行要求写章号标题：「定稿归档」和面板的下一步都靠它认出这条回复是第几章。
+// 没有本卷大纲时用这个：章节卡只能由用户自己填在输入框里。
+function chapterTemplate(card) {
+    return `按下面的章节卡写正文。按因果顺序完成必达事件，核对角色知情、道具去向和前文状态。${CARRY_RULE}过场略写，篇幅优先给重场；填了字数的，全章控制在字数上下一成以内，收章点之后不再往下写。第一行写章号与章名作为标题，之后只输出正文。
+
+【章节卡】
+${card}`;
+}
+
+const notice = (message, level = 'info') => globalThis.toastr?.[level]?.(message, '小说写作助手', { escapeHtml: true });
+const getContext = () => globalThis.SillyTavern.getContext();
+let archiveOpen = false;
+let nextVolumePending = false;
+let newBookOpen = false;
+let panel = null;
+// 输入框上方的快捷按钮（panel.js 的 buildChipBar），和面板共用同一套 handlers
+let chips = null;
+let panelHandlers = null;
+let statusToken = 0;
+// 自动写本卷（autopilot.js）。跑着的时候，手动插指令、定稿、审稿都先拦住：两边同时往这个对话里发消息、写世界书会互相打乱
+let autopilot = null;
+const autopilotBusy = () => {
+    if (!autopilot?.isRunning()) return false;
+    notice('自动写作正在运行，先在「自动写本卷」里停止再手动操作。', 'warning');
+    return true;
+};
+
+// 面板顶部的「绑的是哪本书、归档到第几章、本卷写到哪」加一个按进度变化的「下一步」。
+// 按钮做什么都依赖这几件事，不显示出来的话，用户只能点了才发现绑错了书或进度不对。
+let stateCache = { chatId: null, book: '', bookTone: 'muted', state: '—', stateTone: 'muted' };
+
+/**
+ * 这个对话还能不能接着写。回退过的旧对话、被重写合并作废的旧卷、放弃了的重写，都只能看：
+ * 在里面定稿或收卷，会把旧剧情写回已经换了版本的世界书。
+ */
+function blockedReason(context, book, volume) {
+    if (volume.rolledBack) return `本对话已回退到第 ${volume.rolledBack.toChapter} 章，在分支对话里接着写（聊天列表里名字带「Branch」的那个），这里只留作参考`;
+    if (volume.rewrite?.abandoned) return '这次重写已经放弃，这个对话只留作参考';
+    const merge = book ? supersededBy(bookRegistry(context, book.name), volume) : null;
+    if (merge) return `第 ${merge.from} 卷${merge.to === null ? '起' : ''}已经重写并合并，这个对话是旧版，只留作参考`;
+    return '';
+}
+
+function assertWritable(context, volume = readVolume(context)) {
+    const reason = blockedReason(context, activeBook(context), volume);
+    if (reason) throw new Error(`${reason}。`);
+}
+
+function describeVolume(context, book, volume) {
+    const blocked = blockedReason(context, book, volume);
+    if (blocked) return { volume: blocked, volumeTone: 'warn' };
+    if (volume.role === 'discussion' && volume.continuation?.kind === 'plan') {
+        const reused = Number.isInteger(volume.continuation.planFrom);
+        return { volume: `规划讨论对话（${reused ? '接着前面的讨论，' : ''}已写到第 ${volume.continuation.lastVolume} 卷，新卷在新对话里写）`, volumeTone: 'muted' };
+    }
+    if (volume.role === 'discussion' && volume.continuation) {
+        return { volume: `续写讨论对话（原作写到${volume.continuation.lastChapterTitle || '结尾'}，续写各卷在新对话里写）`, volumeTone: 'muted' };
+    }
+    if (volume.borrowed) {
+        const from = `借《${volume.borrowed.title || '原作'}》的设定`;
+        return { volume: volume.role === 'discussion' ? `开书讨论对话（${from}，各卷在新对话里写）` : `借设定开新书的讨论（${from}，定下来后点「新建小说世界书」）`, volumeTone: 'muted' };
+    }
+    if (volume.role === 'discussion') return { volume: '开书讨论对话（各卷在新对话里写）', volumeTone: 'muted' };
+    if (!volume.cards.length) return { volume: '未保存本卷大纲', volumeTone: 'muted' };
+    const card = nextCard(volume);
+    const total = volume.cards.length;
+    // 按本卷大纲里的章数算进度：续写卷的章号接着原作（比如 321～340），不能拿章号当分母
+    const done = volume.cards.filter(item => item.number <= volume.archivedThrough).length;
+    const prefix = `${volume.rewrite ? '重写 · ' : ''}${volume.volume ? `第${volume.volume}卷 · ` : ''}`;
+    if (!card) return { volume: `${prefix}${total} 章已全部定稿${volume.closed ? ' · 已收卷' : ' · 待收卷'}`, volumeTone: 'ok' };
+    return { volume: `${prefix}已定稿 ${done}/${total} 章 · 下一章：第${card.number}章${card.title ? ` ${card.title}` : ''}`, volumeTone: 'ok' };
+}
+
+/**
+ * 最近一章正文的字数，和章节卡的目标比。差太多时给「压缩」或「扩写」按钮；
+ * 已定稿的章节只显示字数，不再给按钮（压缩后得重新定稿，容易把进度弄乱）。
+ */
+function describeLength(context, volume) {
+    if (volume.role === 'discussion' || volume.borrowed) return { length: '—', lengthTone: 'muted' };
+    const reply = latestChapterReply(context);
+    if (!reply) return { length: '还没有本卷正文', lengthTone: 'muted' };
+    const card = volume.cards.find(item => item.number === reply.number);
+    const words = cardWords(card);
+    const count = countChars(reply.text);
+    const check = lengthCheck(count, words);
+    const label = `第${reply.number}章`;
+    const length = words ? `${label} ${count} 字 / 目标 ${words}（${check.note}）` : `${label} ${count} 字（${check.note}）`;
+    const finalized = reply.number <= volume.archivedThrough;
+    // 多了给压缩、少了给扩写；已定稿的不给（改了正文得重新定稿，容易把进度弄乱）
+    const name = card ? chapterLabel(volume, card) : label;
+    const fix = finalized ? null
+        : check.over ? { label: '压缩到目标字数', run: () => insertMain(compressPrompt(name, count, words)) }
+            : check.under ? { label: '扩写到目标字数', run: () => insertMain(expandPrompt(name, count, words)) }
+                : null;
+    // 输入框上方的字数按钮地方小，只放数字
+    const lengthShort = words ? `${count}/${words}字` : `${count}字`;
+    return { length: finalized ? `${length} · 已定稿` : length, lengthShort, lengthTone: check.tone, lengthAction: fix?.run ?? null, lengthActionLabel: fix?.label ?? '' };
+}
+
+function computeNext(context, book, volume, { noNextPlan = false, written = 0 } = {}) {
+    // 只有角色主世界书、本对话又没有任何进度时，多半是新开的讨论对话：
+    // 写作角色的主世界书通常是跨书共用的写作规范，不该把人引去直接排纲。
+    const onlyCharacterBook = book && !context.chatMetadata?.[METADATA_KEY] && !volume.cards.length && !volume.role;
+    if (!book || onlyCharacterBook) {
+        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；续写别人的书用「续写已有小说」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
+    }
+    const blocked = blockedReason(context, book, volume);
+    if (blocked) return { label: '这个对话只留作参考', desc: blocked, icon: 'fa-lock' };
+    // 讨论对话之后又写完了新的卷（世界书里有更靠后的卷回顾）：原来的「开第一卷 / 开续写卷 / 开第N卷」已经过时，
+    // 点了会重复开卷，改成提示在这里接着规划后续卷
+    // 还没整理完的讨论（续写方向、规划）不打断：先让作者把这一轮整理完
+    const pending = volume.continuation && !volume.continuation.planned;
+    if (volume.role === 'discussion' && !pending && written > (volume.continuation?.lastVolume ?? 0)) {
+        return { label: '规划后续卷', desc: `这本书已经写到第 ${written} 卷：在这个对话里接着讨论后面几卷怎么写（前面的讨论只作参考），再整理进总纲`, icon: 'fa-map', action: openPlanNext };
+    }
+    if (volume.role === 'discussion' && volume.continuation?.kind === 'plan') {
+        const next = volume.continuation.lastVolume + 1;
+        if (!volume.continuation.planned) {
+            return { label: '整理进总纲', desc: `先在这里和 AI 讨论第 ${next} 卷往后怎么写，再点这里写进全书总纲（也会补新人物条目、恢复回归的退役条目）`, icon: 'fa-compass', action: openPlanExtend };
+        }
+        return { label: `开第${next}卷`, desc: '新开一个对话写新卷，沿用同一本世界书，带上上一卷结尾原文', icon: 'fa-book-open', action: openContinuationVolume };
+    }
+    if (volume.role === 'discussion' && volume.continuation) {
+        if (!volume.continuation.planned) {
+            return { label: '整理续写方向', desc: '先在这里和 AI 讨论想怎么续写，再点这里把定下的方向写进全书总纲', icon: 'fa-compass', action: openPlan };
+        }
+        return { label: '开续写卷', desc: `新开一个对话接着原作写（章号从第 ${(volume.continuation.lastChapter ?? 0) + 1} 章起），带上原作结尾`, icon: 'fa-book-open', action: openContinuationVolume };
+    }
+    if (volume.role === 'discussion') {
+        return { label: '开第一卷', desc: '这是开书讨论的对话；新开一个对话作为第一卷，自动绑定作品世界书', icon: 'fa-book-open', action: openFirstVolume };
+    }
+    if (!volume.cards.length) {
+        const found = findOutlineReply(context);
+        if (found) return { label: '保存本卷大纲', desc: `最近的回复里解析到 ${found.parsed.cards.length} 章，存进本卷后每次请求自动带上章节卡`, icon: 'fa-table-list', action: openOutline };
+        return { label: '开卷排纲', desc: '插入排纲指令，填好卷号和本卷主线后发送', icon: 'fa-list-ol', action: () => insertMain(outlineTemplate(volume)) };
+    }
+    if (volume.replanFrom) {
+        if (findReplanReply(context, volume.replanFrom)) {
+            return { label: '保存重排的大纲', desc: `最近的回复是从第 ${volume.replanFrom} 章起重排的章节卡，存进本卷（前面已定稿的卡保留）`, icon: 'fa-table-list', action: openOutline };
+        }
+        return { label: `重排第${volume.replanFrom}章起的大纲`, desc: '回退时选了重新排纲：插入重排指令，在【调整】里写想怎么改后发送', icon: 'fa-list-ol', action: () => insertMain(replanPrompt(volume, volume.replanFrom)) };
+    }
+    const card = nextCard(volume);
+    if (!card && !volume.closed) {
+        return { label: '收卷', desc: '生成卷回顾、重写前情提要、修订总纲、整理退役条目，确认后写回', icon: 'fa-box-archive', action: openCloseVolume };
+    }
+    if (!card && volume.rewrite && !volume.rewrite.merged) {
+        return { label: '合并重写', desc: `重写的第 ${volume.rewrite.volume} 卷已收卷：核对后合并回主世界书「${volume.rewrite.source}」`, icon: 'fa-code-merge', action: openRewrite };
+    }
+    if (!card && volume.rewrite?.merged && volume.rewrite.mode === 'keep') {
+        return { label: '重写已合并', desc: '保留结局的重写：后面各卷照旧在原来的对话里写', icon: 'fa-check' };
+    }
+    if (!card && noNextPlan) {
+        return { label: '规划后续卷', desc: `全书总纲里没有第 ${volume.volume + 1} 卷的计划：先开个规划讨论定下后面怎么写；已经想好的话，也可以直接点下面的「开下一卷」`, icon: 'fa-map', action: openPlanNext };
+    }
+    if (!card) return { label: '开下一卷', desc: '新开对话并沿用同一本世界书，带上本卷结尾原文用于衔接', icon: 'fa-forward-step', action: openNextVolume };
+    const done = latestChapterReply(context);
+    if (done?.number === card.number) {
+        return { label: `定稿第${card.number}章`, desc: '确认最近这章是定稿后归档，剧情状态更新、进度前进一章', icon: 'fa-book-bookmark', action: openArchive };
+    }
+    const must = card.must.replace(/\s+/g, ' ');
+    return { label: `写第${card.number}章${card.title ? ` ${card.title}` : ''}`, desc: `必达：${must.length > 40 ? `${must.slice(0, 40)}…` : must}`, icon: 'fa-feather-pointed', action: writeChapter };
+}
+
+/**
+ * 顶部「已启用的世界书（全局有效）」里开着的、会和本书事实混在一起的书。
+ * 本书是靠对话世界书带上的，不用全局开；全局开着别的小说、快照、重写副本，酒馆会一起发给模型。
+ * loadWorldInfo 走酒馆自己的缓存，不会每次刷新都去服务器读。
+ */
+async function strayWarning(book) {
+    try {
+        const found = [];
+        for (const name of [...(selected_world_info ?? [])]) {
+            if (name === book?.name) continue;
+            const label = strayBookLabel(name, await loadWorldInfo(name), book?.name ?? '');
+            if (label) found.push(`「${name}」（${label}）`);
+        }
+        if (!found.length) return '';
+        return `顶部「已启用的世界书（全局有效）」里还开着 ${found.join('、')}。它们会和${book ? '本对话的作品世界书' : '这个对话'}一起发给模型，剧情事实会混在一起，建议在那里去掉。`;
+    } catch (error) {
+        console.warn('[novel-writing-workflow] 检查全局世界书失败。', error);
+        return '';
+    }
+}
+
+/**
+ * 这本书写到第几卷了，给在讨论对话里规划后续卷用（讨论对话本身不知道后来写了几卷）。
+ * 卷回顾和卷末快照取大的；结尾原文只有快照里有。
+ */
+async function writtenSoFar(context, name) {
+    const data = await readBook(context, name);
+    const fromReviews = Math.max(0, ...volumeReviews(data).map(item => item.volume));
+    const names = await bookNames(context);
+    let snapshot = null;
+    for (const number of volumeEndNumbers(names, name)) {
+        snapshot = await findVolumeEnd(context, name, number, names);
+        if (snapshot) break;
+    }
+    const fromSnapshot = Number(snapshot?.meta?.volume) || 0;
+    const volume = Math.max(fromReviews, fromSnapshot);
+    return { volume, names, ending: volume === fromSnapshot ? String(snapshot?.meta?.ending ?? '') : '' };
+}
+
+// 扩展面板和输入框上方的快捷按钮显示同一份状态
+function showStatus(status) {
+    // 正文模型每次都现取：换连接、换配置不会触发对话刷新，缓存起来会显示旧模型
+    const full = { ...status, ...describeMainModel(getContext()) };
+    panel?.setStatus(full);
+    chips?.setStatus(full);
+}
+
+function showNext(item) {
+    panel?.setNext(item);
+    chips?.setNext(item);
+}
+
+async function refreshStatus({ readState = true } = {}) {
+    if (!panel) return;
+    // 切对话时会连发几次刷新，只让最后一次的结果落到界面上。
+    const token = ++statusToken;
+    let context;
+    let book;
+    try {
+        context = getContext();
+        book = activeBook(context);
+    } catch {
+        getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
+        getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
+        chips?.setMode({ relevant: false });
+        chips?.setPromptSet(null);
+        showStatus({ book: '未打开单人写作对话', bookTone: 'muted', state: '—', stateTone: 'muted' });
+        showNext({ label: '先打开一个单人写作对话', desc: '在左边角色列表里选一个角色开聊天（建议专门建一个写小说用的角色）；第一次用可以先看底部「上手指南」' });
+        return;
+    }
+    const volume = readVolume(context);
+    // 「下一步」等快捷按钮只在小说相关的对话里出现：和别的角色普通聊天时不该冒出「新建小说世界书」
+    chips?.setMode({
+        enabled: getSettings(context).showChips !== false,
+        relevant: Boolean(context.chatMetadata?.[METADATA_KEY]) || Boolean(volume.role) || Boolean(volume.borrowed) || volume.cards.length > 0,
+    });
+    // 规划提示词不跟 relevant 走：开书讨论在建世界书之前，那时对话还不算「小说相关」，却正是要用的时候
+    chips?.setPromptSet(PLAN_PROMPT_SETS[promptSetFor(volume)] ?? null);
+    // 每次刷新都按当前对话重设注入：换到别的对话时，上一卷的章节卡不能跟过去。
+    applyInjection(context, volume);
+    const isPlanChat = volume.role === 'discussion' && volume.continuation?.kind === 'plan';
+    if (!isPlanChat) context.setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
+    const sameChat = stateCache.chatId === context.chatId;
+    showNext(computeNext(context, book, volume, { noNextPlan: sameChat && stateCache.noNextPlan, written: sameChat ? stateCache.written ?? 0 : 0 }));
+
+    const view = { ...describeVolume(context, book, volume), ...describeLength(context, volume) };
+    if (!book) {
+        const warning = await strayWarning(book);
+        if (token !== statusToken) return;
+        stateCache = { chatId: context.chatId, book: '未选择，先「新建小说世界书」或「本卷世界书」', bookTone: 'warn', state: '—', stateTone: 'muted', warning };
+        showStatus({ ...stateCache, ...view });
+        return;
+    }
+    const bookLabel = context.chatMetadata?.[METADATA_KEY] ? book.name : `${book.name}（角色主世界书）`;
+    // 消息增删只影响进度和下一步，不必每次都去服务器重读世界书。
+    if (!readState && stateCache.chatId === context.chatId && stateCache.book === bookLabel) {
+        showStatus({ ...stateCache, ...view });
+        return;
+    }
+    showStatus({ book: bookLabel, state: '读取中…', stateTone: 'muted', warning: sameChat ? stateCache.warning ?? '' : '', ...view });
+    let next;
+    const warning = await strayWarning(book);
+    try {
+        const data = await readBook(context, book.name);
+        const entry = findState(data);
+        const chapter = entry?.content?.match(new RegExp(`^${STATE_TITLE}｜截至(.+)$`, 'm'))?.[1];
+        // 常驻字数一起显示：超预算是幻觉的主要来源之一，越早看到越好处理。
+        const used = constantChars(data);
+        const budget = getLimit(context, 'constantLimit');
+        const usage = `常驻 ${used}/${budget} 字`;
+        next = !entry
+            ? { state: `尚未归档，首次「定稿归档」时创建 · ${usage}`, stateTone: used > budget ? 'warn' : 'muted' }
+            : { state: `截至${chapter ?? '（未标章号）'} · ${usage}`, stateTone: used > budget ? 'warn' : 'ok' };
+        // 收卷后总纲里找不到下一卷：「下一步」提示先规划，而不是直接开下一卷
+        const noNextPlan = volume.closed && Number.isInteger(volume.volume) && (!volume.rewrite || (volume.rewrite.merged && volume.rewrite.mode === 'change')) && !outlineHasVolume(data, volume.volume + 1, toChineseNumber);
+        if (isPlanChat) {
+            const reused = Number.isInteger(volume.continuation.planFrom);
+            context.setExtensionPrompt(PLAN_INJECT_KEY, planInjection(data, volume.continuation.lastVolume, { reused }), 1, 1, false, 0);
+        }
+        // 讨论对话要知道书已经写到第几卷（按卷回顾算，便宜，不用去翻快照列表）
+        const written = volume.role === 'discussion' ? Math.max(0, ...volumeReviews(data).map(item => item.volume)) : 0;
+        next = { chatId: context.chatId, book: bookLabel, bookTone: 'ok', noNextPlan, written, ...next };
+    } catch (error) {
+        next = { chatId: context.chatId, book: bookLabel, bookTone: 'warn', state: error.message || '读取世界书失败', stateTone: 'warn' };
+    }
+    if (token !== statusToken) return;
+    stateCache = { ...next, warning };
+    showStatus({ ...stateCache, ...view });
+    if (next.noNextPlan || next.written) showNext(computeNext(context, book, volume, { noNextPlan: next.noNextPlan, written: next.written }));
+}
+
+/** 正文类指令：按设置先切到写作用的连接，再插入输入框。 */
+/**
+ * 自动写作发正文类指令前的准备：和 insertMain 一样加「附带定稿资料」的钩子、切到写正文用的连接，
+ * 区别是切换失败要抛错停下（insertMain 只提醒，因为插进输入框后用户还会看一眼再发）。
+ */
+async function prepareMain(text) {
+    if (getSettings(getContext()).stateInReply && isChapterInstruction(text)) text = withTailHook(text);
+    const switched = await switchMainProfile(getContext());
+    if (switched) notice(switched);
+    return text;
+}
+
+async function openAutopilot() {
+    try {
+        activeChat(getContext());
+        await showAutopilotDialog({ getContext, notice, autopilot });
+    } catch (error) {
+        notice(error.message || '无法打开自动写作。', 'error');
+    }
+}
+
+async function openExport() {
+    try {
+        const target = await selectedNovel();
+        if (!target) return;
+        await showExportDialog({ getContext, notice, target });
+    } catch (error) {
+        notice(error.message || '无法导出本卷。', 'error');
+    }
+}
+
+async function insertMain(text, { cursorAt = null } = {}) {
+    if (autopilotBusy()) return;
+    // 开了「正文结尾附带剧情状态」：要输出整章正文的指令，把「只输出正文」改成「写完正文再附定稿资料」，
+    // 不改的话输入框里的「只输出正文」和注入里的规则互相矛盾，模型多半听离得近的那句，资料就不写了
+    if (getSettings(getContext()).stateInReply && isChapterInstruction(text)) text = withTailHook(text);
+    try {
+        const switched = await switchMainProfile(getContext());
+        if (switched) notice(switched);
+    } catch (error) {
+        notice(error.message, 'warning');
+    }
+    insertTemplate(text, cursorAt);
+}
+
+async function writeChapter() {
+    try {
+        const context = getContext();
+        activeChat(context);
+        const volume = readVolume(context);
+        const card = nextCard(volume);
+        if (!card) {
+            notice(volume.cards.length ? '本卷大纲里的章节都已定稿。' : '还没有保存本卷大纲，已插入空白章节卡。', 'warning');
+            return insertMain(templates['写本章']);
+        }
+        await insertMain(chapterInstruction(volume, card));
+    } catch (error) {
+        notice(error.message || '无法插入章节卡。', 'error');
+    }
+}
+
+async function openOutline() {
+    try {
+        await showOutlineDialog(getContext, notice);
+    } catch (error) {
+        notice(error.message || '无法打开本卷大纲。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
+    }
+}
+
+/**
+ * 排纲指令。续写卷（或接着写的卷）进度不是从 0 开始时，告诉模型章号从哪一章起编，
+ * 否则模型会从第 1 章排起，和原作的章号对不上，「写本章」也就取不到卡。
+ */
+function outlineTemplate(volume) {
+    let base = templates['开卷排纲'];
+    const rewrite = volume.rewrite;
+    if (rewrite && !rewrite.merged) {
+        const note = rewrite.mode === 'keep'
+            ? `这是第${rewrite.volume}卷的重写：过程可以和原版完全不同，但本卷最后要收在【重写目标·本卷结局】的局面。`
+            : `这是第${rewrite.volume}卷的重写：结局可以和原版不同，后面各卷会跟着重写。`;
+        // 指令正文里也提到【本卷主线或调整】，只能按「独占一行」定位到填写栏，替换第一处会插进说明句里
+        base = base.replace('\n【本卷主线或调整】\n', `\n【重写说明】${note}原版本卷目标：${rewrite.originalGoal || '（没有记录）'}\n\n【本卷主线或调整】\n`)
+            .replace('【卷号】', `【卷号】第${rewrite.volume}卷`);
+    }
+    if (!volume.archivedThrough || volume.cards.length) return base;
+    return base.replace('【卷号】', `【章号】已写到第${volume.archivedThrough}章，本卷从第${volume.archivedThrough + 1}章开始编号。\n\n【卷号】${volume.volume ? `第${volume.volume}卷` : ''}`);
+}
+
+let continuationOpen = false;
+
+async function openContinuation() {
+    if (continuationOpen) return;
+    continuationOpen = true;
+    try {
+        activeChat(getContext());
+        await showContinuationDialog({ getContext, notice, onInsert: (text, options) => insertMain(text, options) });
+    } catch (error) {
+        notice(error.message || '无法打开续写。', 'error');
+    } finally {
+        continuationOpen = false;
+        void refreshStatus();
+    }
+}
+
+async function openPlan() {
+    try {
+        const target = await selectedNovel();
+        if (!target) return;
+        assertSameChat(target, getContext());
+        await showPlanDialog({ getContext, notice, target });
+    } catch (error) {
+        notice(error.message || '无法整理续写方向。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
+    }
+}
+
+let reviewOpen = false;
+
+async function openReview() {
+    if (reviewOpen || autopilotBusy()) return;
+    reviewOpen = true;
+    try {
+        const target = await selectedNovel();
+        if (!target) return;
+        const context = getContext();
+        assertSameChat(target, context);
+        await showReviewDialog({
+            getContext,
+            notice,
+            target,
+            chapterText: latestChapterReply(context)?.text ?? latestReply(context),
+            insertRevision: insertMain,
+        });
+    } catch (error) {
+        notice(error.message || '无法打开独立审稿。', 'error');
+    } finally {
+        reviewOpen = false;
+    }
+}
+
+let overviewOpen = false;
+
+async function openOverview() {
+    if (overviewOpen) return;
+    overviewOpen = true;
+    try {
+        await showOverviewDialog({ getContext });
+    } catch (error) {
+        notice(error.message || '无法打开总览。', 'error');
+    } finally {
+        overviewOpen = false;
+    }
+}
+
+let lookupOpen = false;
+
+async function openLookup() {
+    if (lookupOpen) return;
+    lookupOpen = true;
+    try {
+        await showLookupDialog({ getContext, notice, insertNote: insertTemplate });
+    } catch (error) {
+        notice(error.message || '无法打开查原文。', 'error');
+    } finally {
+        lookupOpen = false;
+    }
+}
+
+let closingOpen = false;
+
+async function openCloseVolume() {
+    if (closingOpen) return;
+    closingOpen = true;
+    try {
+        const target = await selectedNovel();
+        if (!target) return;
+        assertSameChat(target, getContext());
+        assertWritable(getContext());
+        await showClosingDialog({ getContext, notice, target });
+    } catch (error) {
+        notice(error.message || '无法打开收卷。', 'error');
+    } finally {
+        closingOpen = false;
+        void refreshStatus();
+    }
+}
+
+async function openMainModel() {
+    try {
+        await showMainModelDialog(getContext);
+    } catch (error) {
+        notice(error.message || '无法打开正文模型。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
+    }
+}
+
+async function openSettings() {
+    try {
+        await showSettingsDialog(getContext);
+    } catch (error) {
+        notice(error.message || '无法打开设置。', 'error');
+    } finally {
+        // 设置里能关掉输入框上方的快捷按钮，关掉弹窗后立刻生效
+        void refreshStatus({ readState: false });
+    }
+}
+
+/** cursorAt：光标放在插入文字里的第几个字符（规划提示词用来停在第一个空位上），不给就放末尾。 */
+function insertTemplate(text, cursorAt = null) {
+    const composer = document.getElementById('send_textarea');
+    if (!composer || composer.disabled) return notice('请先打开写作对话。', 'warning');
+    // 输入框里已有文字时接在后面，不覆盖：作者可能已经先写了一半想法
+    if (composer.value.trim()) composer.value += '\n\n';
+    const start = composer.value.length;
+    composer.value += text;
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    composer.focus();
+    const cursor = cursorAt === null ? composer.value.length : start + cursorAt;
+    composer.setSelectionRange(cursor, cursor);
+    notice('模板已插入输入框。');
+}
+
+async function chooseVolumeBook() {
+    try {
+        activeChat(getContext());
+        await assignLorebookToChat({ shiftKey: true, altKey: false });
+    } catch (error) {
+        notice(error.message || '无法打开本卷世界书选择。', 'error');
+    }
+    void refreshStatus();
+}
+
+async function selectedNovel() {
+    const context = getContext();
+    const target = activeBook(context);
+    if (target) return target;
+    const chat = activeChat(context);
+    await chooseVolumeBook();
+    assertWritingChat(chat, getContext());
+    return activeBook(getContext());
+}
+
+function latestReply(context) {
+    for (let i = context.chat.length - 1; i >= 0; i--) {
+        const message = context.chat[i];
+        if (message.is_user || message.is_system) continue;
+        const text = messageText(context, message);
+        if (text) return text;
+    }
+    return '';
+}
+
+function openNextVolume() {
+    return openVolumeChat({ first: false });
+}
+
+/** 从讨论对话开第一卷：卷号 1，没有上一卷结尾，也不提醒收卷。 */
+function openFirstVolume() {
+    return openVolumeChat({ first: true });
+}
+
+/** 从续写讨论对话开续写卷：卷号和章号接着原作往下数，带上原作结尾。 */
+function openContinuationVolume() {
+    return openVolumeChat({ first: true, continuation: true });
+}
+
+async function openVolumeChat({ first, continuation = false }) {
+    if (nextVolumePending) return;
+    nextVolumePending = true;
+    let opened = false;
+    try {
+        const target = await selectedNovel();
+        if (!target) return;
+        const context = getContext();
+        assertSameChat(target, context);
+        assertNovelBook(await readBook(context, target.name));
+        if (document.body.dataset?.generating) throw new Error('本轮回复生成完毕后再开新卷。');
+        const previous = readVolume(context);
+        assertWritable(context, previous);
+        if (!first && previous.cards.length && !previous.closed) notice('本卷还没收卷，建议先点「收卷」整理进世界书；新卷照常打开。', 'warning');
+        // 结尾原文要在离开这个对话之前取，新对话里就拿不到了。
+        const previousEnding = first ? '' : endingOf(latestChapterReply(context)?.text ?? '');
+        const origin = continuation ? previous.continuation : null;
+        const volumeNumber = origin ? (origin.lastVolume ?? 0) + 1 : first ? 1 : previous.volume ? previous.volume + 1 : null;
+        // 新卷的起点快照（上一卷末 / 开书时）：以后要重写这一卷，就从这里复制工作副本。
+        // 收卷时一般已经存过；没收卷就开新卷、或者是第一卷，在这里补一份。
+        if (volumeNumber) {
+            try {
+                if (!await findVolumeEnd(context, target.name, volumeNumber - 1)) {
+                    await saveSnapshot(context, target.name, volumeEndLabel(volumeNumber - 1), {
+                        kind: 'volumeEnd', volume: volumeNumber - 1, ending: origin ? origin.ending ?? '' : previousEnding,
+                        startedThrough: first ? null : previous.startedThrough, lastChapter: first ? origin?.lastChapter ?? 0 : previous.archivedThrough, unclosed: !first && !previous.closed,
+                    });
+                }
+            } catch (error) {
+                notice(`新卷的起点快照没存上（${error.message}），以后重写这一卷需要用 AI 倒推。`, 'warning');
+            }
+        }
+        assertSameChat(target, getContext());
+        await context.saveChat();
+        assertSameChat(target, getContext());
+        await doNewChat({ deleteCurrentChat: false });
+        const next = activeChat(getContext());
+        if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的卷对话。');
+        opened = true;
+        await bindBook(getContext, next, target.name);
+        // 新卷对话只继承卷号（+1），大纲和进度从零开始；读不到上一卷卷号就留空让用户填。
+        // 续写卷：进度从原作最后一章算起，下一章就是原作之后的那一章；结尾原文用原作的。
+        await writeVolume(getContext(), {
+            ...emptyVolume(),
+            epoch: bookRegistry(getContext(), target.name).epoch,
+            volume: volumeNumber,
+            previousEnding: origin ? origin.ending ?? '' : previousEnding,
+            archivedThrough: origin?.lastChapter ?? 0,
+            startedThrough: origin?.lastChapter ?? 0,
+        });
+        // 改名放最后：对话 id 会变
+        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'volume', volume: volumeNumber });
+        if (renameNote) notice(renameNote, 'warning');
+        notice(`已开${origin?.kind === 'plan' ? `第${volumeNumber}卷` : origin ? '续写卷' : first ? '第一卷' : '新卷'}并沿用「${target.name}」。可点「开卷排纲」开始。`, 'success');
+    } catch (error) {
+        notice(opened ? `新对话已创建。${error.message}` : error.message || '无法打开新卷对话。', 'error');
+    } finally {
+        nextVolumePending = false;
+        void refreshStatus();
+    }
+}
+
+let sideOpen = false;
+
+/** 回退、重写、规划这几个弹窗共用的外壳：同一时间只开一个，结束后刷新面板。 */
+async function runSide(fallback, task) {
+    if (sideOpen) return;
+    sideOpen = true;
+    try {
+        const target = await selectedNovel();
+        if (!target) return;
+        assertSameChat(target, getContext());
+        await task(target);
+    } catch (error) {
+        notice(error.message || fallback, 'error');
+    } finally {
+        sideOpen = false;
+        void refreshStatus();
+    }
+}
+
+function openRollback() {
+    return runSide('无法打开回退。', async target => {
+        assertWritable(getContext());
+        await showRollbackDialog({ getContext, notice, target, onReplan: from => insertMain(replanPrompt(readVolume(getContext()), from)) });
+    });
+}
+
+/** 在重写对话里是「合并 / 放弃」，在普通卷对话里是「开始重写这一卷」。 */
+function openRewrite() {
+    return runSide('无法打开重写。', async target => {
+        const volume = readVolume(getContext());
+        if (volume.rewrite && !volume.rewrite.merged && !volume.rewrite.abandoned) return showRewriteMergeDialog({ getContext, notice, target });
+        assertWritable(getContext(), volume);
+        await showRewriteDialog({ getContext, notice, target });
+    });
+}
+
+function openPlanExtend() {
+    return runSide('无法整理进总纲。', target => showPlanExtendDialog({ getContext, notice, target }));
+}
+
+/**
+ * 在卷对话里：新开一个规划讨论对话。
+ * 在讨论对话里（开书讨论、续写讨论、以前的规划讨论）：就在这里接着规划；还没整理完的规划讨论直接打开「整理进总纲」。
+ */
+function openPlanNext() {
+    const volume = readVolume(getContext());
+    if (volume.role === 'discussion') {
+        const plan = volume.continuation?.kind === 'plan' ? volume.continuation : null;
+        if (plan && (!plan.planned || (stateCache.chatId === getContext().chatId && (stateCache.written ?? 0) <= plan.lastVolume))) return openPlanExtend();
+        return openPlanHere();
+    }
+    return runSide('无法开规划讨论。', async target => {
+        const context = getContext();
+        const previous = readVolume(context);
+        assertWritable(context, previous);
+        if (previous.role === 'discussion' || !Number.isInteger(previous.volume)) throw new Error('请在最近写完的那一卷的对话里点（需要知道写到第几卷，可在「本卷大纲」里填卷号）。');
+        if (previous.rewrite && !previous.rewrite.merged) throw new Error('重写还没合并，先合并再规划后续卷。');
+        if (document.body.dataset?.generating) throw new Error('本轮回复生成完毕后再开规划讨论。');
+        if (!previous.closed) notice('本卷还没收卷，建议先收卷（前情提要和卷回顾是规划的依据）；规划讨论照常打开。', 'warning');
+        const ending = endingOf(latestChapterReply(context)?.text ?? '');
+        await context.saveChat();
+        assertSameChat(target, getContext());
+        await doNewChat({ deleteCurrentChat: false });
+        const next = activeChat(getContext());
+        if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的规划对话。');
+        await bindBook(getContext, next, target.name);
+        // 和续写讨论对话同一个结构：讨论 → 整理进总纲（planned）→ 开新卷（卷号 lastVolume + 1，带上结尾原文）
+        await writeVolume(getContext(), {
+            ...emptyVolume(),
+            role: 'discussion',
+            epoch: bookRegistry(getContext(), target.name).epoch,
+            continuation: { kind: 'plan', title: target.name, lastVolume: previous.volume, lastChapter: 0, lastChapterTitle: '', ending, planned: false },
+        });
+        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'plan', volume: previous.volume + 1 });
+        if (renameNote) notice(renameNote, 'warning');
+        notice(`已开规划讨论对话。和 AI 聊聊第 ${previous.volume + 1} 卷往后想怎么写，定下来后点「整理进总纲」。`, 'success');
+    });
+}
+
+/**
+ * 在讨论对话里接着规划后续卷：开书时的讨论里常有当时没用上的伏笔和结局设想，作者想接着那些聊。
+ * 记下此刻的消息位置（planFrom）：之后的才是本次讨论，之前的整理时只作参考，
+ * 否则开书时被推翻、或写作中改掉的想法会被当成新定案写回总纲。
+ */
+function openPlanHere() {
+    return runSide('无法开始规划。', async target => {
+        const context = getContext();
+        assertWritable(context);
+        if (document.body.dataset?.generating) throw new Error('本轮回复生成完毕后再开始规划。');
+        const found = await writtenSoFar(context, target.name);
+        if (!found.volume) throw new Error('这本书还没有收卷过的卷（世界书里没有卷回顾，也没有卷末快照）：先把第一卷写完并收卷；还没开写的话点「开第一卷」。');
+        assertSameChat(target, getContext());
+        const answer = await context.Popup.show.input(
+            '在这个对话里规划后续卷',
+            `<p>按世界书判断，这本书已经写到第 ${found.volume} 卷（按卷回顾和卷末快照算，没收卷的卷不算）。不对的话改成实际写完的卷号。</p>
+            <p>从现在起和 AI 讨论的内容算作这次规划；前面的讨论「整理进总纲」时只作参考，写作中改掉的设想不会被改回去。已经先聊过后续卷了也不要紧：「整理进总纲」里可以把起点往前选。</p>`,
+            String(found.volume),
+        );
+        if (answer === null || answer === undefined || answer === false) return;
+        const written = Number.parseInt(String(answer).trim(), 10);
+        if (!Number.isInteger(written) || written < 1) throw new Error('卷号要填正整数。');
+        const ending = written === found.volume ? found.ending : String((await findVolumeEnd(getContext(), target.name, written, found.names))?.meta?.ending ?? '');
+        const live = getContext();
+        assertSameChat(target, live);
+        await writeVolume(live, {
+            ...readVolume(live),
+            role: 'discussion',
+            epoch: bookRegistry(live, target.name).epoch,
+            continuation: { kind: 'plan', title: target.name, lastVolume: written, lastChapter: 0, lastChapterTitle: '', ending, planned: false, planFrom: live.chat.length },
+        });
+        notice(`可以在这里接着聊第 ${written + 1} 卷往后怎么写了，定下来后点「整理进总纲」。${ending ? '' : `没找到第 ${written} 卷末的快照，开第 ${written + 1} 卷时不会带上一卷的结尾原文。`}`, ending ? 'success' : 'warning');
+    });
+}
+
+async function openNewBook() {
+    if (newBookOpen) return;
+    newBookOpen = true;
+    try {
+        const context = getContext();
+        await showNewBookDialog({ getContext, notice, chat: activeChat(context), latestReply: latestReply(context), onOpenFirstVolume: openFirstVolume });
+    } catch (error) {
+        notice(error.message || '无法打开新建小说世界书。', 'error');
+    } finally {
+        newBookOpen = false;
+        void refreshStatus();
+    }
+}
+
+async function openArchive() {
+    if (archiveOpen || autopilotBusy()) return;
+    archiveOpen = true;
+    try {
+        const target = await selectedNovel();
+        if (!target) return;
+        const context = getContext();
+        assertWritable(context);
+        const original = findState(await readBook(context, target.name));
+        assertSameChat(target, getContext());
+        // 审完稿再来归档时，最近一条回复是审稿意见；优先取最近一条以章号开头的回复。
+        const reply = latestChapterReply(context);
+        const initialText = reply?.text ?? latestReply(context);
+        // 正文结尾附带的【定稿资料】：有就交给定稿弹窗直接用，剧情状态不再单独请求
+        const initialTail = reply?.tail ?? null;
+        const volume = readVolume(context);
+        const expected = nextCard(volume);
+        const defaultChapter = chapterFromHeading(initialText) || (expected ? chapterLabel(volume, { ...expected, title: '' }) : '');
+        const stateInReply = getSettings(context).stateInReply === true;
+        await showFinalizeDialog({ getContext, notice, target, original, initialText, initialTail, stateInReply, defaultChapter });
+    } catch (error) {
+        notice(error.message || '无法打开定稿归档。', 'error');
+    } finally {
+        archiveOpen = false;
+        void refreshStatus();
+    }
+}
+
+/**
+ * 版本号直接读本扩展自己的 manifest.json，不在代码里另写一份：两处各写一份迟早会对不上，
+ * 那样界面上的版本号就失去了「确认加载的是新包」的意义。
+ * no-store 避免浏览器拿缓存里的旧 manifest。
+ */
+async function showVersion(target) {
+    try {
+        const response = await fetch(new URL('./manifest.json', import.meta.url), { cache: 'no-store' });
+        const manifest = await response.json();
+        target.setVersion(String(manifest.version ?? ''));
+    } catch (error) {
+        console.warn('[novel-writing-workflow] 读取版本号失败。', error);
+    }
+}
+
+function makeButton(text, callback) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'menu_button';
+    button.textContent = text;
+    button.addEventListener('click', callback);
+    return button;
+}
+
+function mount() {
+    const settings = document.getElementById('extensions_settings2');
+    if (settings && !document.getElementById(PANEL_ID)) {
+        const handlers = panelHandlers = {
+            newBook: openNewBook,
+            chooseBook: chooseVolumeBook,
+            archive: openArchive,
+            nextVolume: openNextVolume,
+            outline: openOutline,
+            closeVolume: openCloseVolume,
+            settings: openSettings,
+            guide: () => void showGuideDialog(getContext).catch(error => notice(error.message || '无法打开上手指南。', 'error')),
+            mainModel: openMainModel,
+            '开卷排纲': () => insertMain(outlineTemplate(readVolume(getContext()))),
+            continueBook: openContinuation,
+            '写本章': writeChapter,
+            '独立审稿': openReview,
+            autopilot: openAutopilot,
+            exportVolume: openExport,
+            lookup: openLookup,
+            overview: openOverview,
+            planNext: openPlanNext,
+            rollback: openRollback,
+            rewrite: openRewrite,
+            planPrompt: item => insertMain(item.text, { cursorAt: firstBlank(item.text) }),
+        };
+        panel = buildPanel(handlers);
+        autopilot = createAutopilot({
+            getContext,
+            notice,
+            buildInstruction: chapterInstruction,
+            prepareMain,
+            assertWritable,
+            onChange: () => void refreshStatus({ readState: false }),
+            setProgress: text => chips?.setAuto(text),
+        });
+        settings.append(panel.root);
+        void showVersion(panel);
+
+        const { eventSource, eventTypes } = getContext();
+        for (const type of [eventTypes.CHAT_CHANGED, eventTypes.WORLDINFO_UPDATED, eventTypes.WORLDINFO_SETTINGS_UPDATED]) {
+            if (type) eventSource.on(type, () => void refreshStatus());
+        }
+        // 换了连接、模型：面板「正文模型」那一行跟着变（这些事件不会触发对话刷新）
+        const connectionEvents = [eventTypes.CHATCOMPLETION_MODEL_CHANGED, eventTypes.ONLINE_STATUS_CHANGED, eventTypes.CONNECTION_PROFILE_LOADED, eventTypes.MAIN_API_CHANGED];
+        for (const type of connectionEvents) {
+            if (type) eventSource.on(type, () => void refreshStatus({ readState: false }));
+        }
+        const messageEvents = [eventTypes.MESSAGE_RECEIVED, eventTypes.MESSAGE_EDITED, eventTypes.MESSAGE_DELETED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED];
+        for (const type of messageEvents) {
+            if (type) eventSource.on(type, () => void refreshStatus({ readState: false }));
+        }
+        // 正则引擎加载完再刷一次：章号识别要用到它（回复开头可能是预设的状态栏）。
+        void refreshStatus();
+        void loadRegexEngine().then(() => refreshStatus({ readState: false }));
+    }
+
+    // 输入框上方的快捷按钮：插在输入行前面，和其他预设、插件的按钮挨着
+    const sendForm = document.getElementById('send_form');
+    if (panel && sendForm && !document.getElementById(CHIPS_ID)) {
+        chips = buildChipBar(panelHandlers);
+        const inputRow = document.getElementById('nonQRFormItems');
+        if (inputRow?.parentElement === sendForm) inputRow.before(chips.root);
+        else sendForm.prepend(chips.root);
+        document.body.append(chips.popover, chips.promptMenu);
+        void refreshStatus({ readState: false });
+    }
+
+    const composerActions = document.getElementById('leftSendForm');
+    if (composerActions && !document.getElementById('novel-workflow-archive-button')) {
+        const button = makeButton('', openArchive);
+        button.id = 'novel-workflow-archive-button';
+        button.title = '定稿归档：用本章定稿更新「当前剧情状态」';
+        button.setAttribute('aria-label', button.title);
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid fa-book-bookmark';
+        icon.setAttribute('aria-hidden', 'true');
+        button.append(icon);
+        composerActions.append(button);
+    }
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true });
+else mount();
