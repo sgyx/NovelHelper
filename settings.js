@@ -119,6 +119,8 @@ const DEFAULTS = {
     caps: {},
     // 重写合并记录，按书名：{ epoch, merges: [{ epoch, from, to, at }] }。见 history.js 的 supersededBy。
     books: {},
+    // 提示词附加要求，按提示词 id：{ review: '……' }。只能追加、不能改默认内容，原因见 prompt-extras.js。
+    promptExtras: {},
 };
 
 export function getSettings(context) {
@@ -129,6 +131,7 @@ export function getSettings(context) {
     if (!settings.limits || typeof settings.limits !== 'object') settings.limits = {};
     if (!settings.caps || typeof settings.caps !== 'object') settings.caps = {};
     if (!settings.books || typeof settings.books !== 'object') settings.books = {};
+    if (!settings.promptExtras || typeof settings.promptExtras !== 'object') settings.promptExtras = {};
     // 0.10.1 的按模型字数校准已撤掉（字数主要看预设），清掉它留下的记录，免得设置里一直挂着没人用的数据
     delete settings.calibration;
     delete settings.autoCalibrate;

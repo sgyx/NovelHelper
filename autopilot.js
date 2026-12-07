@@ -9,7 +9,7 @@
 //
 // 每一轮都按「对话里现在是什么样」决定下一步（下一张没定稿的卡、它有没有正文、审过没有），不记「做到第几步」：
 // 中途停下、刷新页面、甚至手动补写了一章，再点开始都能接着跑。
-import { is_send_press } from '../../../../script.js';
+import { isSendPress } from './st-api.js';
 import { assertSameChat, chapterFromHeading, findState, readBook, activeBook } from './world-state.js';
 import { chapterLabel, formatCard, nextCard, readVolume } from './volume.js';
 import { latestChapterReply } from './textfilter.js';
@@ -20,6 +20,7 @@ import { revisionPrompt } from './discussion.js';
 import { checkEvidence, futureEchoes } from './evidence.js';
 import { cardWords, countChars } from './wordcount.js';
 import { getLimit, getSettings } from './settings.js';
+import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { ABORT_NAME } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
 import {
@@ -100,7 +101,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     /** 停止生成后酒馆要过一会儿才解锁；没解锁就删消息、发下一条，会被它当成「正在生成」拒掉。 */
     async function waitIdle() {
-        for (let i = 0; i < 75 && is_send_press; i++) await new Promise(resolve => setTimeout(resolve, 200));
+        for (let i = 0; i < 75 && isSendPress(); i++) await new Promise(resolve => setTimeout(resolve, 200));
     }
 
     /** 删到只剩 length 条：失败或停下时，把这一步发出去的指令和半截回复一起撤掉，下次从干净的状态重发。 */
@@ -217,7 +218,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             return;
         }
         setPhase(card, '按审稿意见修改');
-        const text = await prepareMain(revisionPrompt(saved.text, cardWords(card)));
+        const text = await prepareMain(withChatExtra(revisionPrompt(saved.text, cardWords(card)), getPromptExtra(getContext(), 'revise')));
         const { count } = await sendAndCheck('revise', card, text);
         await saveRun({ revised: { ...run.revised, [key]: true } });
         await log(`已按审稿意见改完（约 ${count} 字）`, '', card.number);
@@ -357,7 +358,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         if (volume.replanFrom) throw new Error(`回退时选了从第 ${volume.replanFrom} 章起重排大纲，先保存重排的大纲。`);
         if (!card) throw new Error('本卷章节卡都已定稿，没有可以自动写的章了。');
         if (!Number.isInteger(until) || until < card.number) throw new Error(`「写到第几章」不能小于下一章（第 ${card.number} 章）。`);
-        if (is_send_press) throw new Error('酒馆正在生成，等它结束再开始。');
+        if (isSendPress()) throw new Error('酒馆正在生成，等它结束再开始。');
         return book;
     }
 

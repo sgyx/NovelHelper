@@ -94,10 +94,13 @@ export function mergeOutline(oldText, revisionText, closing) {
         const { core, trailing } = splitTrailing(section.lines);
         if (section.number === closing) {
             foundClosing = true;
-            const [title, ...rest] = core;
+            // 「实际写成」要放在本卷正文末尾、【暗线】【结局】这类全书尾段之前：
+            // 贴在尾段后面的话，以后规划新卷挪尾段时，这一行会跟着【结局】一起挪到新末卷后面
+            const cut = trailingBlockStart(core);
+            const [title, ...rest] = core.slice(0, cut);
             const marked = /已完成/.test(title) ? title : `${title.replace(/\s+$/, '')}（已完成）`;
             const extra = note && !/^与(原)?计划一致/.test(note) ? [`实际写成：${note}`] : [];
-            return [marked, ...rest, ...extra, ...trailing];
+            return [marked, ...rest, ...extra, ...core.slice(cut), ...trailing];
         }
         if (section.number > closing && revised.has(section.number)) {
             let body = revised.get(section.number).split('\n');
@@ -151,7 +154,10 @@ function newHeading(lastHeading, number) {
     const match = String(lastHeading ?? '').match(new RegExp(`^([ \\t#*>【\\[（(「]*)第\\s*(${NUMBER})\\s*卷`));
     const prefix = match ? match[1].replace(/[【\[（(「]/g, '') : '';
     const chinese = match && !/^\d+$/.test(match[2]);
-    return `${prefix}第${chinese ? toChineseNumber(number) : number}卷`;
+    // 加粗标题「**第2卷 再起**」：前缀照抄了 **，结尾也要补上，否则新标题的加粗不闭合
+    const bold = prefix.match(/(\*\*|__)\s*$/)?.[1] ?? '';
+    const suffix = bold && String(lastHeading).trim().endsWith(bold) ? bold : '';
+    return `${prefix}第${chinese ? toChineseNumber(number) : number}卷${suffix}`;
 }
 
 // 尾段：空行隔开、以【】开头的段落（【暗线】【结局】这类全书性的说明）
@@ -238,9 +244,10 @@ export function mergePlanOutline(oldText, patch, written) {
         if (number !== null && content) items.set(number, content);
     }
     const remove = new Set((Array.isArray(patch?.remove) ? patch.remove : []).map(volumeNumberOf).filter(number => number !== null));
-    const result = { changed: [], added: [], removed: [], ignored: [], shrunk: [], keptBlocks: [], headChanged: false };
+    const result = { changed: [], added: [], removed: [], ignored: [], shrunk: [], keptBlocks: [], rescuedBlocks: [], headChanged: false };
     const known = new Set(split.sections.map(section => section.number));
     const lastKnown = split.sections.at(-1).number;
+    let rescued = [];
 
     let sections = [];
     for (const section of split.sections) {
@@ -252,6 +259,15 @@ export function mergePlanOutline(oldText, patch, written) {
         }
         if (remove.has(number) && !items.has(number)) {
             result.removed.push(number);
+            // 删的是末卷时，挂在它后面的【暗线】【结局】是全书性的段落，不能跟着这一卷一起删掉：留下来挪到新的末卷后面
+            if (number === lastKnown) {
+                const lines = splitTrailing(section.lines).core;
+                const cut = trailingBlockStart(lines);
+                if (cut < lines.length) {
+                    rescued = blockParagraphs(lines.slice(cut)).flatMap(paragraph => ['', ...paragraph]);
+                    result.rescuedBlocks.push(...blockParagraphs(lines.slice(cut)).map(paragraph => paragraph[0].match(BLOCK_RE)[1]));
+                }
+            }
             continue;
         }
         if (items.has(number)) {
@@ -290,6 +306,10 @@ export function mergePlanOutline(oldText, patch, written) {
     }
     sections.sort((a, b) => a.number - b.number);
     moveTrailingBlocks(sections, lastKnown);
+    if (rescued.length && sections.length) {
+        const last = sections.at(-1);
+        sections[sections.length - 1] = { ...last, lines: [...splitTrailing(last.lines).core, ...rescued] };
+    }
     // 段与段之间至少空一行：追加的新卷、被替换的段可能没带结尾空行
     const blocks = sections.map(section => splitTrailing(section.lines).core.join('\n'));
     let head = split.head.join('\n').trim();

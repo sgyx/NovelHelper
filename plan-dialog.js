@@ -1,5 +1,5 @@
 // 「整理进总纲」弹窗：规划讨论对话里用，通读讨论 → 修订总纲、新建条目、恢复退役条目，逐项确认后写回。
-import { createWorldInfoEntry, setWIOriginalDataValue } from '../../../world-info.js';
+import { createWorldInfoEntry, setWIOriginalDataValue } from './st-api.js';
 import { OUTLINE_PREFIX } from './constants.js';
 import { assertSameChat, readBook } from './world-state.js';
 import { applyLoreChanges, diffSentences } from './lore.js';
@@ -239,6 +239,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                 if (!notes.length) notes.push('总纲没有变化');
                 notes.push('其余各卷逐字保留');
                 if (merged.ignored.length) notes.push(`模型还写了已写完的第 ${merged.ignored.join('、')} 卷，没有采用`);
+                if (merged.rescuedBlocks.length) notes.push(`删掉的末卷后面的【${merged.rescuedBlocks.join('】【')}】是全书性的段落，已挪到新的最后一卷后面，不需要的话在下面删掉`);
                 if (merged.keptBlocks.length) notes.push(`模型改末卷时没带上末尾的【${merged.keptBlocks.join('】【')}】，已原样保留，不需要的话在下面删掉`);
                 if (merged.shrunk.length) notes.push(`第 ${merged.shrunk.join('、')} 卷的新写法比原来短了四成以上，可能丢了内容，请对照核对`);
                 warn = merged.removed.length > 0 || merged.shrunk.length > 0;

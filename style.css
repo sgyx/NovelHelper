@@ -780,3 +780,83 @@
     min-width: 0;
     margin: 0;
 }
+
+/* 酒馆版本不兼容的提醒：面板最上面，用酒馆的警告色描边，不铺满色块免得压过正常内容 */
+.novel-workflow-compat {
+    margin-bottom: 0.5rem;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--warning, #e0a030);
+    border-radius: 5px;
+}
+
+.novel-workflow-compat[hidden] {
+    display: none;
+}
+
+.novel-workflow-compat ul {
+    margin: 0.2rem 0 0.2rem 1.2rem;
+    padding: 0;
+}
+
+.novel-workflow-backup details > summary {
+    cursor: pointer;
+    font-size: 0.9em;
+    opacity: 0.8;
+}
+
+.novel-workflow-backup ul {
+    margin: 0.2rem 0 0.2rem 1.2rem;
+    padding: 0;
+}
+
+/* 设置弹窗两页的切换按钮：沿用总览的样式，只是按钮宽度跟着字走 */
+.novel-workflow-settings .novel-workflow-overview-tabs .menu_button {
+    width: max-content;
+    flex: none;
+}
+
+/* 提示词页：一个下拉框选提示词，下面一个编辑区，不堆卡片 */
+.novel-workflow-prompt-page {
+    display: grid;
+    gap: 0.4rem;
+}
+
+.novel-workflow-prompt-page[hidden] {
+    display: none;
+}
+
+.novel-workflow-prompt-page p {
+    margin: 0;
+}
+
+.novel-workflow-prompt-pick {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.novel-workflow-prompt-pick select {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.novel-workflow-prompt-page textarea {
+    width: 100%;
+    min-height: 6rem;
+    resize: vertical;
+}
+
+.novel-workflow-prompt-default > summary {
+    cursor: pointer;
+    font-size: 0.9em;
+    opacity: 0.8;
+}
+
+.novel-workflow-prompt-default pre {
+    max-height: 18rem;
+    overflow-y: auto;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+}

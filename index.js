@@ -1,11 +1,11 @@
-import { doNewChat } from '../../../../script.js';
-import { METADATA_KEY, assignLorebookToChat, loadWorldInfo, selected_world_info } from '../../../world-info.js';
+import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, loadWorldInfo, selectedWorldInfo } from './st-api.js';
 import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
 } from './world-state.js';
 import { OUTLINE_KEY, assertWritingChat, bindBook, nameCurrentChat } from './book-workflow.js';
 import { CHIPS_ID, PANEL_ID, buildChipBar, buildPanel } from './panel.js';
 import { switchMainProfile } from './llm.js';
+import { showBackupDialog } from './backup.js';
 import { findOutlineReply, findReplanReply, showGuideDialog, showMainModelDialog, showOutlineDialog, showSettingsDialog } from './dialogs.js';
 import { describeMainModel } from './route-picker.js';
 import { showFinalizeDialog } from './finalize.js';
@@ -22,6 +22,7 @@ import { showExportDialog } from './export-dialog.js';
 import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
 import { bookRegistry, getLimit, getSettings } from './settings.js';
+import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
     INJECT_KEY, applyInjection, chapterLabel, emptyVolume, nextCard, readVolume, replanPrompt, writeVolume,
@@ -86,10 +87,11 @@ function chapterInstruction(volume, card) {
     const length = words
         ? `全章约${words}字（${low}～${high}字），重场写足，篇幅按【篇幅】要求，收章点之后不再往下写。`
         : '过场略写，篇幅优先给重场，遵守收章点。';
-    return `按【本卷大纲·写作进度】里的当前章节卡写${chapterLabel(volume, card)}。按因果顺序完成必达事件，核对角色知情、道具去向和前文状态。${CARRY_RULE}${length}第一行写章号与章名作为标题，之后只输出正文。
+    // 作者在设置里加的「写本章」附加要求：自动写本卷也走这个函数，两边一致
+    return withChatExtra(`按【本卷大纲·写作进度】里的当前章节卡写${chapterLabel(volume, card)}。按因果顺序完成必达事件，核对角色知情、道具去向和前文状态。${CARRY_RULE}${length}第一行写章号与章名作为标题，之后只输出正文。
 
 【本章补充或调整】（可选；和章节卡冲突时以这里为准）
-`;
+`, getPromptExtra(getContext(), 'writeChapter'));
 }
 
 // 正文第一行要求写章号标题：「定稿归档」和面板的下一步都靠它认出这条回复是第几章。
@@ -264,7 +266,7 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
 async function strayWarning(book) {
     try {
         const found = [];
-        for (const name of [...(selected_world_info ?? [])]) {
+        for (const name of selectedWorldInfo()) {
             if (name === book?.name) continue;
             const label = strayBookLabel(name, await loadWorldInfo(name), book?.name ?? '');
             if (label) found.push(`「${name}」（${label}）`);
@@ -440,7 +442,7 @@ async function writeChapter() {
         const card = nextCard(volume);
         if (!card) {
             notice(volume.cards.length ? '本卷大纲里的章节都已定稿。' : '还没有保存本卷大纲，已插入空白章节卡。', 'warning');
-            return insertMain(templates['写本章']);
+            return insertMain(withChatExtra(templates['写本章'], getPromptExtra(context, 'writeChapter')));
         }
         await insertMain(chapterInstruction(volume, card));
     } catch (error) {
@@ -463,6 +465,10 @@ async function openOutline() {
  * 否则模型会从第 1 章排起，和原作的章号对不上，「写本章」也就取不到卡。
  */
 function outlineTemplate(volume) {
+    return withChatExtra(outlineBase(volume), getPromptExtra(getContext(), 'outline'));
+}
+
+function outlineBase(volume) {
     let base = templates['开卷排纲'];
     const rewrite = volume.rewrite;
     if (rewrite && !rewrite.merged) {
@@ -616,7 +622,7 @@ function insertTemplate(text, cursorAt = null) {
 async function chooseVolumeBook() {
     try {
         activeChat(getContext());
-        await assignLorebookToChat({ shiftKey: true, altKey: false });
+        await assignLorebookToChat();
     } catch (error) {
         notice(error.message || '无法打开本卷世界书选择。', 'error');
     }
@@ -692,7 +698,7 @@ async function openVolumeChat({ first, continuation = false }) {
         assertSameChat(target, getContext());
         await context.saveChat();
         assertSameChat(target, getContext());
-        await doNewChat({ deleteCurrentChat: false });
+        await doNewChat();
         const next = activeChat(getContext());
         if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的卷对话。');
         opened = true;
@@ -781,7 +787,7 @@ function openPlanNext() {
         const ending = endingOf(latestChapterReply(context)?.text ?? '');
         await context.saveChat();
         assertSameChat(target, getContext());
-        await doNewChat({ deleteCurrentChat: false });
+        await doNewChat();
         const next = activeChat(getContext());
         if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的规划对话。');
         await bindBook(getContext, next, target.name);
@@ -911,6 +917,11 @@ function mount() {
             closeVolume: openCloseVolume,
             settings: openSettings,
             guide: () => void showGuideDialog(getContext).catch(error => notice(error.message || '无法打开上手指南。', 'error')),
+            // 自动写作在跑时不让恢复：恢复会覆盖它正在写的对话和世界书
+            backup: () => {
+                if (autopilotBusy()) return;
+                void showBackupDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开备份与恢复。', 'error'));
+            },
             mainModel: openMainModel,
             '开卷排纲': () => insertMain(outlineTemplate(readVolume(getContext()))),
             continueBook: openContinuation,
@@ -937,6 +948,9 @@ function mount() {
         });
         settings.append(panel.root);
         void showVersion(panel);
+        const problems = compatibilityProblems();
+        panel.setCompat(problems);
+        if (problems.length) console.warn('[novel-writing-workflow] 酒馆版本缺少的能力：', problems);
 
         const { eventSource, eventTypes } = getContext();
         for (const type of [eventTypes.CHAT_CHANGED, eventTypes.WORLDINFO_UPDATED, eventTypes.WORLDINFO_SETTINGS_UPDATED]) {

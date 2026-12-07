@@ -102,7 +102,8 @@ export function parseClose(response) {
     const keyOf = { '【卷回顾】': 'review', '【前情提要】': 'recap', '【总纲修订】': 'outline' };
     found.forEach((item, index) => {
         const end = index + 1 < found.length ? found[index + 1].at : text.length;
-        result[keyOf[item.mark]] = text.slice(item.at + item.mark.length, end).replace(/^```[^\n]*\n|\n```\s*$/g, '').trim();
+        // 先 trim 再去代码块：每段切片都从标记后面的换行开始，不 trim 的话开头那行 ``` 永远匹配不上，会写进世界书
+        result[keyOf[item.mark]] = text.slice(item.at + item.mark.length, end).trim().replace(/^```[^\n]*\n|\n?```\s*$/g, '').trim();
     });
     return result;
 }

@@ -5,6 +5,7 @@ import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, revisionPrompt } f
 import { futureEchoes, normalizeForMatch, quoteFound, reviewQuotes } from './evidence.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
+import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { buildRoutePicker } from './route-picker.js';
 import { formatCard, leadingChapter, nextCard, readVolume } from './volume.js';
 import { parseWords } from './wordcount.js';
@@ -198,7 +199,7 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
         await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         // 字数取自弹窗里的章节卡（用户可能改过），不另去大纲里找
         const words = parseWords(card.value.match(/字数[｜|:：]\s*(.+)/)?.[1]);
-        await insertRevision(revisionPrompt(review.value.trim(), words));
+        await insertRevision(withChatExtra(revisionPrompt(review.value.trim(), words), getPromptExtra(getContext(), 'revise')));
     });
 
     copy.addEventListener('click', async () => {

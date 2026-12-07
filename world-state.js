@@ -1,4 +1,4 @@
-import { METADATA_KEY } from '../../../world-info.js';
+import { METADATA_KEY } from './st-api.js';
 
 import { STATE_TITLE } from './constants.js';
 import { END_MARK } from './endmark.js';

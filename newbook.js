@@ -129,7 +129,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         digestStatus.textContent = `正在用${routeLabel(context, 'buildBook')}通读讨论…`;
         try {
             assertWritingChat(chat, context);
-            const result = await runTask(context, 'buildBook', {
+            const result = await runTask(context, 'buildBook', { promptId: 'digest',
                 system: borrowed ? `${DIGEST_INSTRUCTIONS}\n${BORROW_DIGEST_NOTE}` : DIGEST_INSTRUCTIONS,
                 user: JSON.stringify({ 书名: name.value.trim() || '（未定）', 讨论记录: transcriptOf(context).text }),
                 format: '先写一行「【定案】」，下面是分节整理的定案内容；再写一行「【未定】」，下面每条一行。',

@@ -50,13 +50,15 @@ function applyRegex(text, options) {
 
 // 仅显示的正则常把状态栏换成一整块 HTML 卡片。块级元素整块去掉（连同里面的数值），
 // 剩下的标签只去标签留文字。只认 ASCII 标签名：小说里「<系统提示>」这类中文尖括号是正文，不能删。
-const HTML_BLOCK_RE = /<(div|details|table|style|script|section|aside|iframe|svg|button|form|select|textarea|ul|ol|figure|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+// 块内容里不许再出现同名开始标签：每轮只去最里层的块，外层下一轮再去。
+// 直接写非贪婪的 <div>…</div> 会从外层开头匹配到内层的结束标签，外层里内层之后的文字（卡片的数值）就漏下了
+const HTML_BLOCK_RE = /<(div|details|table|style|script|section|aside|iframe|svg|button|form|select|textarea|ul|ol|figure|nav|header|footer)\b[^>]*>(?:(?!<\1\b)[\s\S])*?<\/\1\s*>/gi;
 const HTML_TAG_RE = /<\/?[a-zA-Z][\w-]*(?:\s[^<>]*)?\/?>/g;
 
 export function stripHtml(text) {
     let out = String(text ?? '');
-    // 嵌套的同名块一次去不干净，重复到不再变化
-    for (let i = 0; i < 5; i++) {
+    // 由里往外一层一层去，重复到不再变化（上限防病态输入）
+    for (let i = 0; i < 30; i++) {
         const next = out.replace(HTML_BLOCK_RE, '');
         if (next === out) break;
         out = next;

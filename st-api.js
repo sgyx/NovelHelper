@@ -1,0 +1,170 @@
+// 扩展用到的酒馆「内部」函数，全部经过这一个文件。
+//
+// 为什么要收拢：这些函数不在酒馆承诺稳定的 getContext() 里，而是直接从 world-info.js、script.js 等内部文件导入的。
+// 以前十几处静态 import 散在各个文件里，酒馆哪天改了一个名字，浏览器加载模块时就整体失败——
+// 扩展面板直接消失，用户看不到任何提示，也不知道为什么。
+// 现在：用动态 import 逐个文件加载，加载不到或缺了某个函数都不会让扩展起不来；
+// 能用 getContext() 或斜杠命令顶替的自动顶替；顶替不了的，用到时报一句能看懂的错，
+// 启动时 compatibilityProblems() 还会把缺的能力列在面板上。
+//
+// 规则：别的文件不要再直接 import '../../../xxx.js'，需要新的内部函数就加在这里，并写好缺失时怎么办。
+// 这个文件在 Node 里也能加载（内部文件都加载失败、全部走顶替），所以纯逻辑文件依赖它也不妨碍跑单测。
+
+async function load(path) {
+    try {
+        return await import(path);
+    } catch (error) {
+        // Node 里跑单测时一定走到这里，不打日志免得刷屏
+        if (typeof window !== 'undefined') console.warn(`[novel-writing-workflow] 加载酒馆模块 ${path} 失败。`, error);
+        return {};
+    }
+}
+
+const [script, worldInfo, chats, bookmarks, utils] = await Promise.all([
+    load('../../../../script.js'),
+    load('../../../world-info.js'),
+    load('../../../chats.js'),
+    load('../../../bookmarks.js'),
+    load('../../../utils.js'),
+]);
+
+function context() {
+    return globalThis.SillyTavern?.getContext?.() ?? null;
+}
+
+/** 顶替不了的能力：缺了就报这句。写清楚是哪一步用不了、怎么办，而不是一句「xxx is not a function」。 */
+function missing(feature) {
+    return new Error(`当前酒馆版本缺少「${feature}」用到的功能，这一步用不了。请把酒馆更新到 1.19 或更新的版本；已经是新版的话，请到扩展的 GitHub 仓库报告这个问题。`);
+}
+
+/* ───────────── 世界书 ───────────── */
+
+// 酒馆里这是常量 'world_info'；万一改名，取不到时用老名字，对话绑定世界书的读写照常
+export const METADATA_KEY = worldInfo.METADATA_KEY ?? 'world_info';
+
+/**
+ * 在世界书数据里新建一个条目（带酒馆的默认字段）。字段模板不对外导出，没法自己拼，只能用酒馆的。
+ * 返回新条目；失败返回 undefined（和酒馆原函数一致）。
+ */
+export function createWorldInfoEntry(name, data) {
+    if (typeof worldInfo.createWorldInfoEntry !== 'function') throw missing('新建世界书条目');
+    return worldInfo.createWorldInfoEntry(name, data);
+}
+
+/** 同步条目的「原始数据」（角色卡内嵌世界书导出时用）。缺了只影响导出成角色卡，不影响写作，直接跳过。 */
+export function setWIOriginalDataValue(data, uid, key, value) {
+    if (typeof worldInfo.setWIOriginalDataValue === 'function') worldInfo.setWIOriginalDataValue(data, uid, key, value);
+}
+
+export async function deleteWorldInfoEntry(data, uid, options = {}) {
+    if (typeof worldInfo.deleteWorldInfoEntry === 'function') return worldInfo.deleteWorldInfoEntry(data, uid, options);
+    // 原函数做的事就是删掉这个键（外加刷新编辑器界面），界面稍后保存时会刷新
+    delete data?.entries?.[uid];
+}
+
+/** 删一整本世界书。原函数还会刷新列表；顶替时直接调后端接口再刷新列表。 */
+export async function deleteWorldInfo(name) {
+    if (typeof worldInfo.deleteWorldInfo === 'function') return worldInfo.deleteWorldInfo(name);
+    const live = context();
+    const response = await fetch('/api/worldinfo/delete', {
+        method: 'POST',
+        headers: live.getRequestHeaders(),
+        body: JSON.stringify({ name }),
+    });
+    if (response.ok) await live.updateWorldInfoList?.();
+    return response.ok;
+}
+
+/**
+ * 酒馆的世界书缓存：我们直接写后端之后要把新内容塞进缓存，否则酒馆接下来拿旧缓存发给模型。
+ * 缺了缓存对象就什么都不做——酒馆下次自己读文件时会拿到新内容，只是可能晚一轮。
+ */
+export const worldInfoCache = {
+    set(name, data) {
+        worldInfo.worldInfoCache?.set?.(name, data);
+    },
+};
+
+export async function updateWorldInfoList() {
+    const live = context();
+    if (typeof live?.updateWorldInfoList === 'function') return live.updateWorldInfoList();
+    if (typeof worldInfo.updateWorldInfoList === 'function') return worldInfo.updateWorldInfoList();
+}
+
+export async function loadWorldInfo(name) {
+    const live = context();
+    if (typeof live?.loadWorldInfo === 'function') return live.loadWorldInfo(name);
+    if (typeof worldInfo.loadWorldInfo === 'function') return worldInfo.loadWorldInfo(name);
+    throw missing('读取世界书');
+}
+
+/** 全局开着的世界书名单（检查「全局误开的书」用）。取不到就当没有：只是少一条提醒。 */
+export function selectedWorldInfo() {
+    return Array.isArray(worldInfo.selected_world_info) ? [...worldInfo.selected_world_info] : [];
+}
+
+/** 打开酒馆「给本对话选世界书」的界面。 */
+export async function assignLorebookToChat() {
+    if (typeof worldInfo.assignLorebookToChat !== 'function') throw missing('给对话选世界书（可以改用聊天输入框旁「世界书」按钮手动选）');
+    return worldInfo.assignLorebookToChat({ shiftKey: true, altKey: false });
+}
+
+/* ───────────── 对话 ───────────── */
+
+/** 酒馆是否正在发送 / 生成。取不到内部状态时看页面上的生成标记。 */
+export function isSendPress() {
+    if (typeof script.is_send_press === 'boolean') return script.is_send_press;
+    return Boolean(globalThis.document?.body?.dataset?.generating);
+}
+
+/** 新开一个空对话（不删当前对话）。 */
+export async function doNewChat() {
+    // 没有对应的斜杠命令可顶替
+    if (typeof script.doNewChat !== 'function') throw missing('新开对话（开卷、规划、重写都要新开对话）');
+    return script.doNewChat({ deleteCurrentChat: false });
+}
+
+/** 隐藏 / 取消隐藏一段消息（不再发给模型，聊天里仍可见）。原函数缺了就用酒馆自带的 /hide、/unhide 命令。 */
+export async function hideChatMessageRange(start, end, unhide) {
+    if (typeof chats.hideChatMessageRange === 'function') return chats.hideChatMessageRange(start, end, unhide);
+    const live = context();
+    if (typeof live?.executeSlashCommandsWithOptions !== 'function') throw missing('隐藏旧章节');
+    await live.executeSlashCommandsWithOptions(`/${unhide ? 'unhide' : 'hide'} ${start}-${end}`, { handleParserErrors: true, handleExecutionErrors: true });
+}
+
+/** 从第 mesId 条消息建一个分支对话，返回新对话名。 */
+export async function branchChat(mesId) {
+    if (typeof bookmarks.branchChat !== 'function') throw missing('回退时建分支对话');
+    return bookmarks.branchChat(mesId);
+}
+
+/* ───────────── 工具 ───────────── */
+
+/**
+ * 把书名变成能当文件名的样子。原函数走服务器（和酒馆存世界书时的规则完全一致）；
+ * 顶替时只去掉各系统都不允许的字符，大多数书名两种结果一样。
+ */
+export async function getSanitizedFilename(name) {
+    if (typeof utils.getSanitizedFilename === 'function') return utils.getSanitizedFilename(name);
+    return String(name ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 200);
+}
+
+/* ───────────── 启动自检 ───────────── */
+
+/**
+ * 缺了就有功能用不了的能力（有顶替的不算）。返回给面板显示，空数组表示一切正常。
+ * 只检查「有没有」，不调用，不会有副作用。
+ */
+export function compatibilityProblems() {
+    const live = context();
+    const checks = [
+        [typeof worldInfo.createWorldInfoEntry === 'function', '新建世界书条目（新建世界书、定稿、收卷、规划都会用到）'],
+        [typeof worldInfo.assignLorebookToChat === 'function', '「本卷世界书」按钮（可改用输入框旁的世界书按钮）'],
+        [typeof bookmarks.branchChat === 'function', '回退到第 N 章时建分支对话'],
+        [typeof script.doNewChat === 'function', '新开对话（开卷、规划、重写）'],
+        [typeof live?.ConnectionManagerRequestService?.sendRequest === 'function', '按连接配置给各步骤单独选模型（只能跟随当前连接）'],
+        [typeof live?.generateRaw === 'function', '后台单独发请求（审稿、定稿、收卷等）'],
+        [typeof live?.Popup === 'function', '弹窗'],
+    ];
+    return checks.filter(([ok]) => !ok).map(([, label]) => label);
+}

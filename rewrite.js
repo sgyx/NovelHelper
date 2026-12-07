@@ -7,8 +7,7 @@
 // 两种模式：
 // - 保留结局：只改过程，本卷最后收在原版卷末的局面，后面各卷原样不动。合并时只换卷回顾、加新条目、重写前情提要。
 // - 改结局：后面各卷接不上了。合并时主世界书整本换成副本，之后的旧卷对话标成旧版，从这里接着开下一卷。
-import { doNewChat } from '../../../../script.js';
-import { createWorldInfoEntry, setWIOriginalDataValue } from '../../../world-info.js';
+import { doNewChat, createWorldInfoEntry, setWIOriginalDataValue } from './st-api.js';
 import { RECAP_TITLE, STATE_TITLE } from './constants.js';
 import { activeChat, assertNovelBook, assertSameChat, findState, readBook } from './world-state.js';
 import { bindBook, nameCurrentChat } from './book-workflow.js';
@@ -259,7 +258,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
                 originalGoal: volume.goal, originalLast: volume.archivedThrough, originalChat: target.chatId, merged: false,
             };
             await live.saveChat();
-            await doNewChat({ deleteCurrentChat: false });
+            await doNewChat();
             const next = activeChat(getContext());
             if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的重写对话。');
             opened = true;
@@ -392,7 +391,7 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
             const reviews = volumeReviews(main).filter(item => item.volume !== k).map(item => ({ volume: item.volume, text: `【${titleOf(item.entry)}】\n${item.entry.content}` }));
             if (reviewRow) reviews.push({ volume: k, text: `【${reviewTitle(k)}（重写后的新版）】\n${reviewRow.field.value.trim()}` });
             reviews.sort((a, b) => a.volume - b.volume);
-            const recap = String(await runTask(live, 'closeVolume', {
+            const recap = String(await runTask(live, 'closeVolume', { promptId: 'recap',
                 system: recapInstructions(recapLimit),
                 user: JSON.stringify({ 各卷回顾: reviews.map(item => item.text).join('\n\n'), 当前剧情状态: findState(main)?.content ?? '', 旧的前情提要: findByTitle(main, RECAP_TITLE)?.content ?? '' }),
                 format: '只输出前情提要正文。',

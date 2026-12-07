@@ -1,9 +1,7 @@
 // 卷内回退：从本卷第 N 章起整段重写。
 // 退回四样东西：剧情状态、第 N 章往后定稿时改过或新建的条目、本卷摘要和进度、聊天记录。
 // 前情提要和卷回顾只在收卷时写，卷中间没动过，所以不用管；已收卷的卷不在这里回退（走「重写本卷」）。
-import { deleteWorldInfoEntry, setWIOriginalDataValue } from '../../../world-info.js';
-import { hideChatMessageRange } from '../../../chats.js';
-import { branchChat } from '../../../bookmarks.js';
+import { deleteWorldInfoEntry, setWIOriginalDataValue, hideChatMessageRange, branchChat } from './st-api.js';
 import { STATE_TITLE } from './constants.js';
 import { activeChat, assertSameChat, findState, readBook } from './world-state.js';
 import { diffSentences } from './lore.js';

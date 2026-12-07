@@ -1,5 +1,4 @@
-import { createWorldInfoEntry, METADATA_KEY, worldInfoCache } from '../../../world-info.js';
-import { getSanitizedFilename } from '../../../utils.js';
+import { createWorldInfoEntry, METADATA_KEY, worldInfoCache, getSanitizedFilename } from './st-api.js';
 import { activeChat, worldRequest } from './world-state.js';
 
 import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';

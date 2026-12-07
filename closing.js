@@ -1,6 +1,6 @@
 // 收卷弹窗：卷回顾、前情提要、总纲修订（closeVolume 任务）和退役名单（retire 任务）并行生成，
 // 逐项确认后一次写回世界书。
-import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache } from '../../../world-info.js';
+import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache } from './st-api.js';
 import { RECAP_TITLE } from './constants.js';
 import { assertSameChat, findState, readBook, worldRequest } from './world-state.js';
 import { diffSentences } from './lore.js';

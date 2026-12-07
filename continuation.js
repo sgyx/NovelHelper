@@ -1,10 +1,9 @@
 // 续写已有小说：导入原作 → 补档（方式 A 全书逐段 / 方式 B 现成大纲 + 最后几章）→ 生成作品世界书。
 // 补完之后这个对话就是「续写讨论对话」：和 AI 定续写方向 → 整理成总纲 → 开续写卷，接回正常的写作循环。
-import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache } from '../../../world-info.js';
+import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache, METADATA_KEY } from './st-api.js';
 import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE, RECAP_TITLE, STATE_TITLE, STYLE_TITLE } from './constants.js';
 import { assertWritingChat, bindBook, createNovelBook, nameCurrentChat } from './book-workflow.js';
 import { activeChat, assertSameChat, readBook, worldRequest } from './world-state.js';
-import { METADATA_KEY } from '../../../world-info.js';
 import { ABORT_NAME, findProfile, runTask } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
 import { END_RULE, takeEnd } from './endmark.js';
@@ -664,7 +663,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             const context = getContext();
             assertWritingChat(chat, context);
             const { parts, archive } = await material();
-            const result = parseContinuation(await runTask(context, 'buildBook', {
+            const result = parseContinuation(await runTask(context, 'buildBook', { promptId: 'continueBuild',
                 system: continueBuildInstructions(getLimit(context, 'recapLimit'), getLimit(context, 'stateLimit')),
                 user: composeMaterial({ title: job.title, archive, parts, outline: job.outline, lastChapterTitle: meta.lastChapterTitle }),
                 json: true,
@@ -708,7 +707,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             assertWritingChat(chat, context);
             const { parts, archive } = await material();
             const options = { keepCast: $('[data-keep-cast]').checked, withStyle: $('[data-borrow-style]').checked };
-            const raw = await runTask(context, 'buildBook', {
+            const raw = await runTask(context, 'buildBook', { promptId: 'borrowBuild',
                 system: borrowInstructions(options),
                 user: composeBorrowMaterial({ title: job.title, archive, parts, outline: job.outline }),
                 format: '按系统说明里的分节输出，每节标题单独一行、用【】括起来，不要任何其他文字。',
@@ -859,7 +858,7 @@ export async function showPlanDialog({ getContext, notice, target }) {
             assertSameChat(target, live);
             const book = await readBook(live, target.name);
             before = findOutlineEntry(book)?.content ?? '';
-            plan.value = await runTask(live, 'buildBook', {
+            plan.value = await runTask(live, 'buildBook', { promptId: 'continuePlan',
                 system: PLAN_INSTRUCTIONS,
                 user: JSON.stringify({ 讨论记录: transcript.text, 现有总纲: before.startsWith(OUTLINE_PREFIX) ? before.slice(OUTLINE_PREFIX.length) : before }),
                 format: '只输出按卷整理的续写总纲正文。',

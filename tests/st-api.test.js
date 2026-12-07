@@ -1,0 +1,33 @@
+// 酒馆内部模块全部加载不到时（Node 里正是这样）st-api.js 也要能加载：
+// 这保证了酒馆改名、挪文件时扩展不会整体起不来，只是少几个功能。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as api from '../st-api.js';
+
+test('内部模块都加载不到时照样能导入，常量有兜底', () => {
+    assert.equal(api.METADATA_KEY, 'world_info');
+    assert.equal(api.isSendPress(), false);
+    assert.deepEqual(api.selectedWorldInfo(), []);
+    api.worldInfoCache.set('书', { entries: {} });
+    api.setWIOriginalDataValue({}, 0, 'content', '');
+});
+
+test('顶替不了的能力，用到时报一句能看懂的错', () => {
+    assert.throws(() => api.createWorldInfoEntry('书', { entries: {} }), /当前酒馆版本缺少「新建世界书条目」/);
+});
+
+test('删条目在缺原函数时直接删键', async () => {
+    const data = { entries: { 1: {}, 2: {} } };
+    await api.deleteWorldInfoEntry(data, 1);
+    assert.deepEqual(Object.keys(data.entries), ['2']);
+});
+
+test('文件名清理的兜底：去掉各系统都不允许的字符', async () => {
+    assert.equal(await api.getSanitizedFilename(' 剑:来?/第一部. '), '剑来第一部');
+});
+
+test('自检列出缺的能力', () => {
+    const problems = api.compatibilityProblems();
+    assert.ok(problems.length >= 5);
+    assert.ok(problems.some(text => text.includes('新建世界书条目')));
+});

@@ -54,13 +54,16 @@ export function findChapters(text) {
     const out = [];
     for (const m of text.matchAll(CHAPTER_RE)) {
         const title = m[1].trim();
-        const chapter = toHalf(title).match(/^第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[章回节]/);
-        const volume = toHalf(title).match(/^第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[卷集部篇]/);
+        // 「第一卷 第三章 标题」一行既写卷又写章：算一章（卷号记在 inVolume），只有卷名的行才算卷标题。
+        // 以前先认行首的「第N卷」，这种书整本一章都认不出来
+        const chapter = toHalf(title).match(/^(?:第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[卷集部篇][ \t\u3000]*)?第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[章回节]/);
+        const volume = chapter ? null : toHalf(title).match(/^第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[卷集部篇]/);
         out.push({
             pos: m.index,
             title,
-            number: chapter ? parseNumber(chapter[1].replace(/万/g, '')) : null,
+            number: chapter ? parseNumber(chapter[2].replace(/万/g, '')) : null,
             volume: volume ? parseNumber(volume[1]) : null,
+            inVolume: chapter?.[1] ? parseNumber(chapter[1]) : null,
         });
     }
     return out.length >= 5 ? out : [];
@@ -94,7 +97,7 @@ export function bookInfo(text, { endingChars = 1200, sampleChars = 1500 } = {}) 
         chapters: real,
         lastChapterTitle: last?.title ?? '',
         lastChapterNumber: numbered.at(-1)?.number ?? (real.length || null),
-        lastVolume: volumes.at(-1)?.volume ?? null,
+        lastVolume: volumes.at(-1)?.volume ?? real.findLast(c => c.inVolume !== null)?.inVolume ?? null,
         ending: tailOf(lastText, endingChars),
         styleSample: [...sampleSource.trim()].slice(0, sampleChars).join(''),
     };

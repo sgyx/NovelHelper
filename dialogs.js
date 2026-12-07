@@ -1,6 +1,7 @@
 // 「本卷大纲」和「设置」两个弹窗。只依赖 getContext()，不碰世界书。
 import { LIMITS, getLimit, getSettings, saveLimit } from './settings.js';
 import { buildRoutePicker, describeMainModel } from './route-picker.js';
+import { buildPromptPage } from './prompt-dialog.js';
 import {
     applyInjection, mergeCards, nextCard, outlineText, parseOutline, readVolume, volumeNumberIn, writeVolume,
 } from './volume.js';
@@ -155,14 +156,40 @@ export async function showOutlineDialog(getContext, notice) {
 
 export async function showSettingsDialog(getContext) {
     const context = getContext();
-    const root = el('section', 'novel-workflow-archive');
+    const root = el('section', 'novel-workflow-archive novel-workflow-settings');
     root.append(el('h3', '', '设置'));
+    // 两页：常规设置平时很少动，提示词附加要求可能要反复调。分开放，哪一页都不会长到要来回滚
+    const tabs = el('div', 'novel-workflow-overview-tabs');
+    tabs.setAttribute('role', 'tablist');
+    const general = el('div', 'novel-workflow-overview-page');
+    const prompts = buildPromptPage(getContext);
+    prompts.classList.add('novel-workflow-overview-page');
+    const pages = { general, prompts };
+    const buttons = {};
+    for (const [id, label] of [['general', '常规'], ['prompts', '提示词']]) {
+        const button = el('button', 'menu_button', label);
+        button.type = 'button';
+        button.setAttribute('role', 'tab');
+        button.addEventListener('click', () => show(id));
+        buttons[id] = button;
+        tabs.append(button);
+    }
+    function show(id) {
+        for (const key of Object.keys(pages)) {
+            pages[key].hidden = key !== id;
+            buttons[key].setAttribute('aria-selected', String(key === id));
+            buttons[key].classList.toggle('novel-workflow-tab-active', key === id);
+        }
+    }
+    root.append(tabs, general, prompts);
+    show('general');
+
     // 模型不在这里选了：各步骤在自己弹窗的「模型」一行里选，就在「生成」按钮旁边，报错叫人调长度、调预设条目时也就地能改
-    root.append(el('p', 'novel-workflow-hint',
+    general.append(el('p', 'novel-workflow-hint',
         '各步骤用哪个模型、带哪些预设条目、回复最长多少，在那一步的弹窗里「模型」一行选（会记住）；'
         + '写正文用的模型在面板状态区「正文模型」那一行点「换」。这里只放和模型无关的设置。'));
     const list = el('div', 'novel-workflow-routes');
-    root.append(list);
+    general.append(list);
 
     const limits = el('div', 'novel-workflow-route');
     limits.append(el('b', '', '篇幅控制'));
@@ -244,8 +271,15 @@ export async function showSettingsDialog(getContext) {
     ui.append(chipsRow, el('span', 'novel-workflow-hint', '「写作助手」打开完整面板（状态和全部功能）；在小说的对话里还会显示「下一步」、本章字数（差太多时点它插入压缩或扩写指令）和误开世界书的提醒。关掉后从扩展面板里用。'));
     list.append(ui);
 
-    root.append(el('p', 'novel-workflow-hint', '修改即时保存。'));
-    await popupOf(getContext, root).show();
+    general.append(el('p', 'novel-workflow-hint', '修改即时保存。'));
+    const { Popup, POPUP_TYPE } = getContext();
+    await new Popup(root, POPUP_TYPE.TEXT, '', {
+        wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
+        onClosing: () => {
+            prompts.flushPending();
+            return true;
+        },
+    }).show();
 }
 
 /** 面板「正文模型」点「换」打开的小弹窗：正文没有自己的弹窗，模型就在这里选。 */
@@ -288,6 +322,8 @@ export async function showGuideDialog(getContext) {
         </ol>
         <p>续写别人的书，或只借一本书的设定开新书：点<b>「续写已有小说」</b>，导入原作 txt，按弹窗里的步骤走。</p>
         <p>不知道下一步该点什么：看面板上的<b>「下一步」</b>按钮（输入框上方也有一个），它按当前进度只给你该点的那一个。</p>
+        <h4>备份</h4>
+        <p>写了一段时间之后，在这本书的任意对话里点面板底部<b>「备份」→「导出整本书」</b>，存一个备份文件：换电脑、换酒馆、误删世界书时，用「从备份恢复」整本找回来。</p>
         <h4>模型怎么选</h4>
         <ul>
             <li><b>写正文</b>：用酒馆当前的连接。想固定用某个模型，在面板「正文模型」那一行点「换」。</li>
@@ -295,6 +331,6 @@ export async function showGuideDialog(getContext) {
             <li>想让不同步骤用不同模型（比如整理用便宜的、写正文用强的）：先把模型存成酒馆的「API 连接配置」（在「API 连接」面板最上面那一行新建），之后下拉框里就能选。</li>
             <li>某一步老是不按格式输出、或者提示被截断：点开「模型」一行下面的<b>「预设条目与回复长度」</b>，把预设条目改成「只带勾选的」只留破限，或者调大最大长度。</li>
         </ul>
-        <p class="novel-workflow-hint">插件的指令只插进输入框、不会自动发送：你看一眼、改一改，再自己点发送。篇幅上限、文本清理等在面板底部「设置」里。</p>`;
+        <p class="novel-workflow-hint">插件的指令只插进输入框、不会自动发送：你看一眼、改一改，再自己点发送。篇幅上限、文本清理、给提示词加自己的要求，都在面板底部「设置」里。</p>`;
     await popupOf(getContext, root).show();
 }

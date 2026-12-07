@@ -236,7 +236,7 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
     const gear = el('i', 'fa-solid fa-sliders');
     gear.setAttribute('aria-hidden', 'true');
     settingsButton.append(gear, el('span', '', '设置'));
-    settingsButton.title = '篇幅上限、文本清理、定稿方式、快捷按钮。各步骤用哪个模型不在这里，在各自弹窗的「模型」一行里选';
+    settingsButton.title = '篇幅上限、文本清理、定稿方式、快捷按钮、提示词附加要求。各步骤用哪个模型不在这里，在各自弹窗的「模型」一行里选';
     settingsButton.addEventListener('click', () => {
         handlers.settings?.();
         after();
@@ -252,7 +252,18 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
         handlers.guide?.();
         after();
     });
-    footer.append(guideButton, settingsButton);
+    // 备份不放进上面的四组：那是写作流程，备份是隔一阵做一次的保管动作，和「设置」一样放在底部
+    const backupButton = el('button', 'menu_button menu_button_icon');
+    backupButton.type = 'button';
+    const backupIcon = el('i', 'fa-solid fa-box-archive');
+    backupIcon.setAttribute('aria-hidden', 'true');
+    backupButton.append(backupIcon, el('span', '', '备份'));
+    backupButton.title = '把整本书（世界书、快照、全部讨论和卷对话、合并记录）导出成一个文件，或从备份文件恢复';
+    backupButton.addEventListener('click', () => {
+        handlers.backup?.();
+        after();
+    });
+    footer.append(guideButton, backupButton, settingsButton);
     content.append(footer);
 
     /** tone: 'ok' 正常 / 'warn' 需要用户处理 / 'muted' 读取中或无对话 */
@@ -316,6 +327,10 @@ export function buildPanel(handlers) {
     const inner = buildContent(handlers);
     inner.content.classList.add('inline-drawer-content');
     inner.content.style.display = 'block';
+    // 酒馆版本不兼容的提醒放在面板最上面：缺了能力时，后面哪个按钮会报错要先让人知道，而不是点了才发现
+    const compat = el('div', 'novel-workflow-compat');
+    compat.hidden = true;
+    inner.content.prepend(compat);
     drawer.append(header, inner.content);
     root.append(drawer);
 
@@ -323,7 +338,17 @@ export function buildPanel(handlers) {
         version.textContent = text ? `v${text}` : '';
     }
 
-    return { root, setStatus: inner.setStatus, setNext: inner.setNext, setVersion };
+    function setCompat(problems) {
+        compat.hidden = !problems.length;
+        compat.replaceChildren();
+        if (!problems.length) return;
+        compat.append(el('b', '', '当前酒馆版本缺少这些功能，相关步骤用不了：'));
+        const list = el('ul');
+        for (const text of problems) list.append(el('li', '', text));
+        compat.append(list, el('span', 'novel-workflow-hint', '请把酒馆更新到 1.19 或更新的版本；已经是新版的话，请到扩展的 GitHub 仓库报告。'));
+    }
+
+    return { root, setStatus: inner.setStatus, setNext: inner.setNext, setVersion, setCompat };
 }
 
 export const CHIPS_ID = 'novel-workflow-chips';

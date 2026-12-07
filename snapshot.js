@@ -1,6 +1,6 @@
 // 世界书快照的读写。快照存成单独的世界书（「〔快照〕书名·第2卷末」），放在酒馆服务器上：
 // 换设备、清浏览器缓存都还在，也能用酒馆自带的世界书界面查看和导出。
-import { deleteWorldInfo, updateWorldInfoList, worldInfoCache } from '../../../world-info.js';
+import { deleteWorldInfo, updateWorldInfoList, worldInfoCache } from './st-api.js';
 import { readBook, worldRequest } from './world-state.js';
 import { snapshotInfo, snapshotName, volumeEndLabel, withSnapshotInfo } from './history.js';
 

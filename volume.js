@@ -94,9 +94,13 @@ export function parseOutline(text) {
         if (!current) continue;
         const field = line.match(/^([^｜|:：]{1,10})[｜|:：]\s*(.*)$/);
         const key = field && FIELDS.find(([label]) => field[1].includes(label));
-        if (key) {
-            current[key[1]] = field[2].trim();
+        // 「重场一：…」「重场2：…」这类逐条写法：字段名带了序号，是同一栏的下一条，接在后面而不是整栏覆盖
+        const numbered = key && new RegExp(`^${key[0]}\\s*(?:${NUMBER}|[①-⑳])`).test(field[1].trim());
+        if (key && !(numbered && lastField === key[1])) {
+            current[key[1]] = numbered ? line : field[2].trim();
             lastField = key[1];
+        } else if (key) {
+            current[key[1]] = current[key[1]] ? `${current[key[1]]}\n${line}` : line;
         } else if (lastField) {
             // 字段内容换行续写的情况。
             current[lastField] += `\n${line}`;

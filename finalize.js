@@ -3,8 +3,7 @@
 // 2. 人物与设定条目的改写和新建（lore 任务，和 1 并行发出）
 // 3. 写回前把旧剧情状态存一份快照，可回滚
 // 4. 写回后隐藏更早的章节，只留最近几章
-import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache } from '../../../world-info.js';
-import { hideChatMessageRange } from '../../../chats.js';
+import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache, hideChatMessageRange } from './st-api.js';
 import {
     STATE_TITLE, archiveInstructions, assertSameChat, findState, formatState, readBook, splitArchive, updateState, worldRequest,
 } from './world-state.js';

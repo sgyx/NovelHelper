@@ -1,0 +1,19 @@
+# 每次推送和 PR 都跑：静态检查（语法、内部导入、manifest）+ 纯逻辑单测。不需要酒馆，也不装任何依赖。
+name: 检查
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 静态检查
+        run: node tools/check.mjs
+      - name: 单测
+        run: node --test "tests/**/*.test.js"

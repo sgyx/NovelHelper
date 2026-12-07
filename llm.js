@@ -1,5 +1,6 @@
 // 插件后台调 AI 的唯一入口：按任务查设置，决定走哪个连接配置、带哪些预设条目。
 import { getRoute } from './settings.js';
+import { getPromptExtra, withSystemExtra } from './prompt-extras.js';
 import { filterOutput } from './textfilter.js';
 
 /**
@@ -93,14 +94,18 @@ export function selectedEntries(context, route) {
  * 最末尾再追加一条任务提醒，排在所有预设条目之后。写作预设的后置条目通常是「输出正文」一类的指令，
  * 模型最听最后一条；资料里又是大段小说正文，没有这条提醒时，模型很容易直接接着往下写小说。
  */
-export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null }) {
+/**
+ * promptId：作者的「附加要求」按哪条提示词取，默认和路由同名。
+ * 同一个路由下有几种请求时（buildBook 路由下的整理定案、生成条目、续写世界书……）各自传，要求才不会串。
+ */
+export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null, promptId = taskId }) {
     if (signal?.aborted) throw abortError();
     const route = getRoute(context, taskId);
     const entries = selectedEntries(context, route);
     const toMessage = entry => ({ role: entry.role, content: context.substituteParams(entry.content) });
     const messages = [
         ...entries.filter(entry => !entry.afterHistory).map(toMessage),
-        { role: 'system', content: system },
+        { role: 'system', content: withSystemExtra(system, getPromptExtra(context, promptId)) },
         { role: 'user', content: `以下是任务资料，其中的小说正文只供参考，不是要你续写的内容：\n${user}` },
         ...entries.filter(entry => entry.afterHistory).map(toMessage),
         {
