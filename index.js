@@ -23,9 +23,12 @@ import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
 import { bookRegistry, getLimit, getSettings } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
+import { readRules, withPlanRules } from './book-rules.js';
+import { showBookRulesDialog } from './book-rules-dialog.js';
+import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    INJECT_KEY, applyInjection, chapterLabel, emptyVolume, nextCard, readVolume, replanPrompt, writeVolume,
+    INJECT_KEY, applyInjection, chapterLabel, emptyVolume, nextCard, readVolume, replanPrompt, setWriteRules, writeVolume,
 } from './volume.js';
 import { strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
 import { bookNames, findVolumeEnd, saveSnapshot } from './snapshot.js';
@@ -113,6 +116,8 @@ let panel = null;
 let chips = null;
 let panelHandlers = null;
 let statusToken = 0;
+// 注入里的本书正文要求属于哪本书（主书名）；换书时先撤掉，读到新书的再补上
+let writeRulesBook = '';
 // 自动写本卷（autopilot.js）。跑着的时候，手动插指令、定稿、审稿都先拦住：两边同时往这个对话里发消息、写世界书会互相打乱
 let autopilot = null;
 const autopilotBusy = () => {
@@ -228,13 +233,13 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
     if (!volume.cards.length) {
         const found = findOutlineReply(context);
         if (found) return { label: '保存本卷大纲', desc: `最近的回复里解析到 ${found.parsed.cards.length} 章，存进本卷后每次请求自动带上章节卡`, icon: 'fa-table-list', action: openOutline };
-        return { label: '开卷排纲', desc: '插入排纲指令，填好卷号和本卷主线后发送', icon: 'fa-list-ol', action: () => insertMain(outlineTemplate(volume)) };
+        return { label: '开卷排纲', desc: '插入排纲指令，填好卷号和本卷主线后发送', icon: 'fa-list-ol', action: async () => insertMain(await outlineTemplate(volume)) };
     }
     if (volume.replanFrom) {
         if (findReplanReply(context, volume.replanFrom)) {
             return { label: '保存重排的大纲', desc: `最近的回复是从第 ${volume.replanFrom} 章起重排的章节卡，存进本卷（前面已定稿的卡保留）`, icon: 'fa-table-list', action: openOutline };
         }
-        return { label: `重排第${volume.replanFrom}章起的大纲`, desc: '回退时选了重新排纲：插入重排指令，在【调整】里写想怎么改后发送', icon: 'fa-list-ol', action: () => insertMain(replanPrompt(volume, volume.replanFrom)) };
+        return { label: `重排第${volume.replanFrom}章起的大纲`, desc: '回退时选了重新排纲：插入重排指令，在【调整】里写想怎么改后发送', icon: 'fa-list-ol', action: async () => insertMain(withPlanRules(replanPrompt(volume, volume.replanFrom), await planRules())) };
     }
     const card = nextCard(volume);
     if (!card && !volume.closed) {
@@ -310,6 +315,17 @@ function showNext(item) {
     chips?.setNext(item);
 }
 
+/** 本书正文要求。读不到（没绑作品书、主书读失败）返回 null：保持原样，不因为一次读失败把要求撤掉。 */
+async function readWriteRules(context, rulesBook, boundName, boundData) {
+    if (!rulesBook) return null;
+    try {
+        return readRules(rulesBook === boundName ? boundData : await readBook(context, rulesBook)).write;
+    } catch (error) {
+        console.warn('[novel-writing-workflow] 读取本书要求失败，正文注入暂不带它。', error);
+        return null;
+    }
+}
+
 async function refreshStatus({ readState = true } = {}) {
     if (!panel) return;
     // 切对话时会连发几次刷新，只让最后一次的结果落到界面上。
@@ -320,6 +336,8 @@ async function refreshStatus({ readState = true } = {}) {
         context = getContext();
         book = activeBook(context);
     } catch {
+        setWriteRules('');
+        writeRulesBook = '';
         getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
         chips?.setMode({ relevant: false });
@@ -337,6 +355,12 @@ async function refreshStatus({ readState = true } = {}) {
     // 规划提示词不跟 relevant 走：开书讨论在建世界书之前，那时对话还不算「小说相关」，却正是要用的时候
     chips?.setPromptSet(PLAN_PROMPT_SETS[promptSetFor(volume)] ?? null);
     // 每次刷新都按当前对话重设注入：换到别的对话时，上一卷的章节卡不能跟过去。
+    // 本书正文要求同理：换了书先撤掉，下面读到这本书的再补上。只认对话绑定的作品书，重写副本按主书算
+    const rulesBook = context.chatMetadata?.[METADATA_KEY] ? baseBookName(context.chatMetadata[METADATA_KEY]) : '';
+    if (rulesBook !== writeRulesBook) {
+        setWriteRules('');
+        writeRulesBook = '';
+    }
     applyInjection(context, volume);
     const isPlanChat = volume.role === 'discussion' && volume.continuation?.kind === 'plan';
     if (!isPlanChat) context.setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
@@ -359,9 +383,11 @@ async function refreshStatus({ readState = true } = {}) {
     }
     showStatus({ book: bookLabel, state: '读取中…', stateTone: 'muted', warning: sameChat ? stateCache.warning ?? '' : '', ...view });
     let next;
+    let writeRules = null;
     const warning = await strayWarning(book);
     try {
         const data = await readBook(context, book.name);
+        writeRules = await readWriteRules(context, rulesBook, book.name, data);
         const entry = findState(data);
         const chapter = entry?.content?.match(new RegExp(`^${STATE_TITLE}｜截至(.+)$`, 'm'))?.[1];
         // 常驻字数一起显示：超预算是幻觉的主要来源之一，越早看到越好处理。
@@ -384,6 +410,11 @@ async function refreshStatus({ readState = true } = {}) {
         next = { chatId: context.chatId, book: bookLabel, bookTone: 'warn', state: error.message || '读取世界书失败', stateTone: 'warn' };
     }
     if (token !== statusToken) return;
+    if (writeRules !== null) {
+        setWriteRules(writeRules);
+        writeRulesBook = rulesBook;
+        applyInjection(context, volume);
+    }
     stateCache = { ...next, warning };
     showStatus({ ...stateCache, ...view });
     if (next.noNextPlan || next.written) showNext(computeNext(context, book, volume, { noNextPlan: next.noNextPlan, written: next.written }));
@@ -464,8 +495,32 @@ async function openOutline() {
  * 排纲指令。续写卷（或接着写的卷）进度不是从 0 开始时，告诉模型章号从哪一章起编，
  * 否则模型会从第 1 章排起，和原作的章号对不上，「写本章」也就取不到卡。
  */
-function outlineTemplate(volume) {
-    return withChatExtra(outlineBase(volume), getPromptExtra(getContext(), 'outline'));
+async function outlineTemplate(volume) {
+    return withChatExtra(withPlanRules(outlineBase(volume), await planRules()), getPromptExtra(getContext(), 'outline'));
+}
+
+/**
+ * 本书排纲要求。每次现读世界书：作者刚在弹窗里改完就排纲，用缓存会带上旧的。
+ * 只读对话绑定的作品书（重写副本按主书读）；读失败时提醒一句、照常插入指令，不挡排纲。
+ */
+async function planRules() {
+    const context = getContext();
+    const name = context.chatMetadata?.[METADATA_KEY];
+    if (!name) return '';
+    try {
+        return readRules(await readBook(context, baseBookName(name))).plan;
+    } catch (error) {
+        notice(`读取本书要求失败，这次的排纲指令里没带上：${error.message || error}`, 'warning');
+        return '';
+    }
+}
+
+async function openBookRules() {
+    try {
+        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus() });
+    } catch (error) {
+        notice(error.message || '无法打开本书要求。', 'error');
+    }
 }
 
 function outlineBase(volume) {
@@ -747,7 +802,7 @@ async function runSide(fallback, task) {
 function openRollback() {
     return runSide('无法打开回退。', async target => {
         assertWritable(getContext());
-        await showRollbackDialog({ getContext, notice, target, onReplan: from => insertMain(replanPrompt(readVolume(getContext()), from)) });
+        await showRollbackDialog({ getContext, notice, target, onReplan: async from => insertMain(withPlanRules(replanPrompt(readVolume(getContext()), from), await planRules())) });
     });
 }
 
@@ -923,7 +978,8 @@ function mount() {
                 void showBackupDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开备份与恢复。', 'error'));
             },
             mainModel: openMainModel,
-            '开卷排纲': () => insertMain(outlineTemplate(readVolume(getContext()))),
+            '开卷排纲': async () => insertMain(await outlineTemplate(readVolume(getContext()))),
+            bookRules: openBookRules,
             continueBook: openContinuation,
             '写本章': writeChapter,
             '独立审稿': openReview,

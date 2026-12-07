@@ -6,6 +6,7 @@
 // 暗线和未揭示的真相只进总纲、不进条目：条目在写正文时会被调出，写进去模型就会提前泄底。
 import { OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE } from './history.js';
+import { BOOK_RULES_TITLE } from './book-rules.js';
 import { isLoreEntry } from './lore.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { segmentedOutline } from './outline-patch.js';
@@ -16,7 +17,8 @@ const titleOf = entry => String(entry?.comment ?? '').trim();
 export function isRetired(entry) {
     if (!entry || entry.constant) return false;
     const title = titleOf(entry);
-    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE].includes(title) || REVIEW_TITLE_RE.test(title)) return false;
+    // 本书要求是停用条目，但它是插件自己的设置，不是退役的人物，不能出现在「恢复退役条目」里
+    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE, BOOK_RULES_TITLE].includes(title) || REVIEW_TITLE_RE.test(title)) return false;
     return Boolean(entry.disable || entry[FULL_CONTENT_FIELD]);
 }
 

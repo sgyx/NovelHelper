@@ -19,6 +19,7 @@ import { emptyVolume, readVolume, writeVolume } from './volume.js';
 import { latestChapterReply } from './textfilter.js';
 import { endingOf, findByTitle, reviewTitle } from './volume-close.js';
 import { stamp, stripSnapshotInfo, volumeEndLabel } from './history.js';
+import { keepRules } from './book-rules.js';
 import {
     applyRewind, buildRewindRequest, parseRewind, recapInstructions, reviewsText, rewindInstructions, volumeReviews,
 } from './rewind.js';
@@ -449,7 +450,7 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
             const ending = endingOf(latestChapterReply(live)?.text ?? '');
             let merged;
             if (rewrite.mode === 'change') {
-                merged = working;
+                merged = keepRules(working, current);
                 await saveBookData(live, source, merged);
                 const stale = await markLaterStale(live, source, k + 1);
                 if (stale) report.push(`第 ${k + 1} 卷往后的 ${stale} 份卷末快照标成了作废`);

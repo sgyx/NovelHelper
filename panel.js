@@ -28,6 +28,12 @@ export const GROUPS = [
                 label: '本卷世界书',
                 desc: '给当前对话选择或更换这部小说的专属世界书，续写已有作品时用',
             },
+            {
+                id: 'bookRules',
+                icon: 'fa-clipboard-list',
+                label: '本书要求',
+                desc: '每卷都要交代的固定要求写一次就行：排纲要求每次开卷排纲自动带上，正文要求每章写正文时带上',
+            },
         ],
     },
     {

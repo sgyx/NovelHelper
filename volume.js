@@ -5,6 +5,7 @@ import { cardWords, lengthRule, parseWords } from './wordcount.js';
 import { OUTLINE_KEY } from './constants.js';
 import { getLimit, getSettings } from './settings.js';
 import { tailRule } from './archive-tail.js';
+import { writeRulesBlock } from './book-rules.js';
 
 export const VOLUME_KEY = 'novel_writing_workflow';
 export const INJECT_KEY = 'novel-writing-workflow-outline';
@@ -250,10 +251,22 @@ export function mergeCards(oldCards, newCards, archivedThrough) {
     return [...kept, ...newCards].sort((a, b) => a.number - b.number);
 }
 
+// 本书正文要求（book-rules.js）。存在世界书里、读要异步，而注入要在切对话的那一刻同步设好，
+// 所以由面板刷新读到后放在这里；换了书先清空，免得上一本书的要求跟进别的对话。
+let writeRules = '';
+
+export function setWriteRules(text) {
+    writeRules = String(text ?? '').trim();
+}
+
 export function applyInjection(context, volume) {
     // getContext() 没有暴露这两个枚举，只能写数值：IN_CHAT = 1，SYSTEM = 0（见酒馆 script.js）。
     // 放在聊天记录倒数第 1 条之前（深度 1），离生成点近、模型最看得见；文本为空时等于撤掉注入。
-    const extra = getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '';
+    // 定稿资料的规则要放最后：它管的是回复末尾怎么写
+    const extra = [
+        writeRulesBlock(writeRules),
+        getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '',
+    ].filter(Boolean).join('\n\n');
     context.setExtensionPrompt(INJECT_KEY, injectionText(volume, extra), 1, 1, false, 0);
 }
 

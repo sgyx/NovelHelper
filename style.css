@@ -860,3 +860,30 @@
     border: 1px solid var(--SmartThemeBorderColor);
     border-radius: 5px;
 }
+
+/* 本书要求：两栏上下排，每栏 标题 + 一行说明 + 文本框 */
+.novel-workflow-book-rules {
+    display: grid;
+    gap: 0.7rem;
+}
+
+.novel-workflow-book-rules h3,
+.novel-workflow-book-rules p {
+    margin: 0;
+}
+
+.novel-workflow-book-rules-field {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.novel-workflow-book-rules-field textarea {
+    width: 100%;
+    min-height: 6.5rem;
+    resize: vertical;
+}
+
+.novel-workflow-book-rules .novel-workflow-actions .menu_button {
+    flex: none;
+    width: max-content;
+}
