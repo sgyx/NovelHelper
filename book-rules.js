@@ -19,10 +19,14 @@ export const BOOK_RULES_TITLE = '〔本书设置〕';
 const LEGACY_TITLE = '〔本书要求〕';
 
 export const PACES = ['紧凑', '张弛', '舒缓'];
+// 模式：空 = 剧情模式（默认，老书都是）；轻量 = 走一步看一步的书，见 light.js
+export const MODES = ['轻量'];
 export const STRUCTURES = ['长线', '单元', '混合'];
 
 // 顺序就是写进条目的顺序。单行的栏目标记和值写在同一行，多行的标记独占一行
 const SECTIONS = [
+    // optional：空的时候不写这一行。模式只有轻量书才有，剧情书的条目里不多一行
+    { key: 'mode', mark: '模式', inline: true, optional: true },
     { key: 'focus', mark: '核心看点' },
     { key: 'pace', mark: '节奏', inline: true },
     { key: 'structure', mark: '结构', inline: true },
@@ -61,6 +65,7 @@ function normalize(rules) {
     for (const key of KEYS) result[key] = String(rules?.[key] ?? '').trim();
     result.pace = pick(result.pace, PACES);
     result.structure = pick(result.structure, STRUCTURES);
+    result.mode = pick(result.mode, MODES);
     return result;
 }
 
@@ -94,7 +99,12 @@ export function readRules(book) {
 
 export function formatRules(rules = {}) {
     const value = normalize(rules);
-    return SECTIONS.map(({ key, mark, inline }) => (inline ? `【${mark}】${value[key]}` : `【${mark}】\n${value[key]}`)).join('\n\n');
+    return SECTIONS.filter(({ key, optional }) => !optional || value[key])
+        .map(({ key, mark, inline }) => (inline ? `【${mark}】${value[key]}` : `【${mark}】\n${value[key]}`)).join('\n\n');
+}
+
+export function isLight(rules) {
+    return normalize(rules).mode === '轻量';
 }
 
 export function hasRules(rules) {

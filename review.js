@@ -8,7 +8,8 @@ import { getRoute } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { buildRoutePicker } from './route-picker.js';
 import { formatCard, leadingChapter, nextCard, readVolume } from './volume.js';
-import { positionText, readRules } from './book-rules.js';
+import { isLight, positionText, readRules } from './book-rules.js';
+import { LIGHT_REVIEW_INSTRUCTIONS, readLooks } from './light.js';
 import { baseBookName } from './backup-data.js';
 import { parseWords } from './wordcount.js';
 
@@ -45,8 +46,10 @@ async function writingGuide(context, novelBook) {
 async function bookSettings(context, name, book) {
     try {
         const base = baseBookName(name);
-        const rules = readRules(base === name ? book : await readBook(context, base));
-        return { position: positionText(rules), write: rules.write };
+        const data = base === name ? book : await readBook(context, base);
+        const rules = readRules(data);
+        // 轻量模式：审稿换一套标准（看点写足、不重复、人设），要带上已用的花样
+        return { position: positionText(rules), write: rules.write, light: isLight(rules), used: isLight(rules) ? readLooks(data).used : '' };
     } catch (error) {
         console.warn('[novel-writing-workflow] 读取本书设置失败，审稿不带它。', error);
         return {};
@@ -72,7 +75,7 @@ export async function runReview(context, target, chapterText, cardText, signal =
     const future = futurePlan(book, volume, number);
     const settings = await bookSettings(context, target.name, book);
     const request = buildReviewRequest(book, chapterText, cardText, guide, future.text, { ...settings, style: volume.style });
-    const text = String(await runTask(context, 'review', { system: REVIEW_INSTRUCTIONS, user: request.user, signal, format: '按严重程度逐条列出问题（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。' })).trim();
+    const text = String(await runTask(context, 'review', { system: settings.light ? LIGHT_REVIEW_INSTRUCTIONS : REVIEW_INSTRUCTIONS, user: request.user, signal, format: '按严重程度逐条列出问题（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。' })).trim();
     const extras = [`${request.related} 个相关条目`];
     extras.push(guide.length ? `${guide.length} 条写作规范` : '没有找到写作规范');
     if (future.hasOutline || future.cards) extras.push(`后续安排（${[future.hasOutline ? '总纲' : '', future.cards ? `${future.cards} 张后续章节卡` : ''].filter(Boolean).join('、')}）`);

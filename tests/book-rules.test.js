@@ -9,7 +9,7 @@ import { injectionText } from '../volume.js';
 
 const bookWith = (...entries) => ({ entries: Object.fromEntries(entries.map((entry, uid) => [uid, { uid, ...entry }])) });
 
-const rules = (fields = {}) => ({ focus: '', pace: '', structure: '', plan: '', write: '', ...fields });
+const rules = (fields = {}) => ({ mode: '', focus: '', pace: '', structure: '', plan: '', write: '', ...fields });
 
 describe('parseRules / formatRules', () => {
     test('各栏往返不变', () => {

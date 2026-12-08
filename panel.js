@@ -12,18 +12,28 @@ export const GROUPS = [
         actions: [
             {
                 id: 'newBook',
+                scope: 'start',
                 icon: 'fa-book-medical',
                 label: '新建小说世界书',
                 desc: '在开书讨论的对话里用：先通读讨论整理出定案，再拆成世界书条目，创建后可直接开第一卷',
             },
             {
                 id: 'continueBook',
+                scope: 'start',
                 icon: 'fa-file-import',
                 label: '续写已有小说',
                 desc: '导入原作 txt，全书逐段整理或用现成大纲补最后几章，生成续写用的世界书，再开续写卷；也可以只借原作的设定开一本新书',
             },
             {
+                id: 'lightBook',
+                scope: 'start',
+                icon: 'fa-bolt',
+                label: '轻量开书',
+                desc: '为某个爽点、某类场面写的书：不要总纲和分卷，填人设、想看的、文风就能开写，写几章排几章',
+            },
+            {
                 id: 'importDraft',
+                scope: 'start',
                 icon: 'fa-file-lines',
                 label: '导入已有大纲',
                 desc: '已经写好了整份大纲（比如用别的模型写的）：导入后在对话里改几处，再按底稿建世界书，分卷大纲原文不重写、不压缩',
@@ -36,15 +46,34 @@ export const GROUPS = [
             },
             {
                 id: 'bookRules',
+                scope: 'book',
                 icon: 'fa-clipboard-list',
                 label: '本书设置',
                 desc: '这本书的定位（核心看点、节奏、结构）和每卷都要交代的要求：排纲时按它分配主线和支线，正文要求每章写正文时带上',
             },
             {
                 id: 'threads',
+                scope: 'book',
+                mode: 'plot',
                 icon: 'fa-code-branch',
                 label: '故事线',
                 desc: '主线、感情线、配角线各走到了哪一步：开卷排纲自动带上，免得支线被忘掉；已经在写的书可以让 AI 整理一份',
+            },
+            {
+                id: 'looks',
+                scope: 'book',
+                mode: 'light',
+                icon: 'fa-wand-magic-sparkles',
+                label: '看点',
+                desc: '想看的清单和已经用过的花样：排每一批时带上，免得重复',
+            },
+            {
+                id: 'upgrade',
+                scope: 'book',
+                mode: 'light',
+                icon: 'fa-arrow-up-right-dots',
+                label: '升级成剧情模式',
+                desc: '写着写着想认真写下去：按已写的内容整理出总纲、人物条目和故事线，之后收卷、规划后续卷',
             },
         ],
     },
@@ -61,14 +90,24 @@ export const GROUPS = [
             },
             {
                 id: '开卷排纲',
+                mode: 'plot',
                 icon: 'fa-list-ol',
                 label: '开卷排纲',
                 desc: '插入排纲指令并调出全书总纲；填好卷号和本卷主线后发送',
             },
             {
+                id: 'arrangeBatch',
+                mode: 'light',
+                icon: 'fa-list-ol',
+                label: '排一批',
+                desc: '插入排下一批章节卡的指令（默认 4 章），写上接下来想看什么后发送',
+            },
+            {
                 id: 'outline',
                 icon: 'fa-table-list',
                 label: '本卷大纲',
+                lightLabel: '章节卡',
+                lightDesc: '把排好的这一批章节卡存进来，之后每次请求自动带上当前章卡；也可在这里改卡和进度',
                 desc: '把 AI 排好的大纲存进本卷，之后每次请求自动带上当前章卡；也可在这里改大纲和进度',
             },
             {
@@ -82,6 +121,7 @@ export const GROUPS = [
                 icon: 'fa-robot',
                 label: '自动写本卷',
                 desc: '从下一章起自动写正文、（可选）审稿并按意见改一轮、定稿，一章接一章写到指定章或本卷末；出错自动重试，连续 10 次停',
+                lightDesc: '从下一章起自动写正文、（可选）审稿并按意见改一轮，写完这一批就停',
             },
             {
                 id: '独立审稿',
@@ -101,27 +141,46 @@ export const GROUPS = [
         step: '3',
         title: '收尾',
         hint: '每章定稿后归档；一卷写完先收卷，再开下一卷',
+        lightHint: '一批写完整理一次；对话太长就换一个',
         actions: [
             {
                 id: 'archive',
+                mode: 'plot',
                 icon: 'fa-book-bookmark',
                 label: '定稿归档',
                 desc: '更新剧情状态、本章摘要和本章涉及的人物条目，逐条确认后写回；可回滚，并隐藏更早的章节',
             },
             {
+                id: 'tidy',
+                mode: 'light',
+                icon: 'fa-broom',
+                label: '整理并排下一批',
+                desc: '一批写完后：更新剧情状态和用过的花样、隐藏旧章节，再排下一批；整理不了也可以跳过',
+            },
+            {
                 id: 'closeVolume',
+                mode: 'plot',
                 icon: 'fa-box-archive',
                 label: '收卷',
                 desc: '一卷写完后：生成卷回顾、重写前情提要、修订总纲、整理退役条目，逐项确认后写回',
             },
             {
+                id: 'nextSegment',
+                mode: 'light',
+                icon: 'fa-forward-step',
+                label: '开新对话接着写',
+                desc: '这个对话写得太长时：新开一个对话，带上剧情状态和最后一章的结尾接着写',
+            },
+            {
                 id: 'exportVolume',
                 icon: 'fa-file-export',
                 label: '导出本卷 txt',
+                lightLabel: '导出本段 txt',
                 desc: '把这个对话里写的正文按章号排好导出成一个 txt，每章取最后一版，文件名按「书名 第N卷（第a-b章）」起好',
             },
             {
                 id: 'nextVolume',
+                mode: 'plot',
                 icon: 'fa-forward-step',
                 label: '开下一卷',
                 desc: '新开对话并沿用同一本世界书，带上本卷结尾原文用于衔接；上一卷的对话原样保留',
@@ -135,18 +194,21 @@ export const GROUPS = [
         actions: [
             {
                 id: 'planNext',
+                mode: 'plot',
                 icon: 'fa-map',
                 label: '规划后续卷',
                 desc: '原计划写完了还想接着写：在卷对话里点是新开一个规划讨论，在开书讨论对话里点是接着原来的讨论聊；定下后面几卷后整理进总纲（补新人物、恢复回归的退役条目），再开新卷',
             },
             {
                 id: 'rollback',
+                mode: 'plot',
                 icon: 'fa-rotate-left',
                 label: '回退到第 N 章',
                 desc: '本卷从某一章起整段重写：剧情状态、那几章改过的条目、进度都退回去，在分支对话里接着写；动手前先存整本快照',
             },
             {
                 id: 'rewrite',
+                mode: 'plot',
                 icon: 'fa-pen-ruler',
                 label: '重写本卷',
                 desc: '重写已收卷的某一卷：从上一卷末的快照复制工作副本来写，主世界书不动；可保留结局或改结局，写完再合并',
@@ -225,28 +287,58 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
     });
     content.append(next);
 
+    // 按这本书的模式显示按钮：轻量模式的书没有总纲、不收卷，那些按钮留着只会让面板变挤、点了也用不上
+    const modal = [];
     for (const group of GROUPS) {
         const section = el('section', 'novel-workflow-group');
         const heading = el('div', 'novel-workflow-group-title');
+        const hint = el('span', 'novel-workflow-group-hint', group.hint);
         heading.append(el('span', 'novel-workflow-step', group.step), el('span', '', group.title));
-        heading.append(el('span', 'novel-workflow-group-hint', group.hint));
+        heading.append(hint);
         section.append(heading);
+        const buttons = [];
         for (const action of group.actions) {
             const button = el('button', 'menu_button novel-workflow-action');
             button.type = 'button';
             const icon = el('i', `fa-solid fa-fw ${action.icon}`);
             icon.setAttribute('aria-hidden', 'true');
-            button.append(icon, el('span', 'novel-workflow-action-label', action.label));
+            const label = el('span', 'novel-workflow-action-label', action.label);
+            button.append(icon, label);
+            const desc = el('span', 'novel-workflow-action-desc', action.desc);
             if (compact) button.title = action.desc;
-            else button.append(el('span', 'novel-workflow-action-desc', action.desc));
+            else button.append(desc);
+            buttons.push({ action, button, desc, label });
             button.addEventListener('click', () => {
                 handlers[action.id]?.();
                 after();
             });
             section.append(button);
         }
+        modal.push({ group, section, hint, buttons });
         content.append(section);
     }
+
+    // mode：none = 对话还没绑作品书（只显示开新书的入口）；plot / light = 绑了书，按书的模式显示，开新书的入口藏起来
+    function setBookMode(mode) {
+        const light = mode === 'light';
+        const bound = mode !== 'none';
+        for (const { group, section, hint, buttons } of modal) {
+            let shown = 0;
+            for (const { action, button, desc, label } of buttons) {
+                button.hidden = (Boolean(action.mode) && action.mode !== (light ? 'light' : 'plot'))
+                    || (action.scope === 'start' && bound)
+                    || (action.scope === 'book' && !bound);
+                label.textContent = light && action.lightLabel ? action.lightLabel : action.label;
+                if (!button.hidden) shown++;
+                const text = light && action.lightDesc ? action.lightDesc : action.desc;
+                if (compact) button.title = text;
+                else desc.textContent = text;
+            }
+            hint.textContent = light && group.lightHint ? group.lightHint : group.hint;
+            section.hidden = !shown;
+        }
+    }
+    setBookMode('none');
 
     const footer = el('div', 'novel-workflow-footer');
     const settingsButton = el('button', 'menu_button menu_button_icon');
@@ -321,7 +413,7 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
 
     setStatus({ book: '读取中…', bookTone: 'muted', state: '—', stateTone: 'muted' });
     setNext({ label: '读取中…' });
-    return { content, setStatus, setNext };
+    return { content, setStatus, setNext, setBookMode };
 }
 
 /**
@@ -366,7 +458,7 @@ export function buildPanel(handlers) {
         compat.append(list, el('span', 'novel-workflow-hint', '请把酒馆更新到 1.19 或更新的版本；已经是新版的话，请到扩展的 GitHub 仓库报告。'));
     }
 
-    return { root, setStatus: inner.setStatus, setNext: inner.setNext, setVersion, setCompat };
+    return { root, setStatus: inner.setStatus, setNext: inner.setNext, setBookMode: inner.setBookMode, setVersion, setCompat };
 }
 
 export const CHIPS_ID = 'novel-workflow-chips';
@@ -599,5 +691,5 @@ export function buildChipBar(handlers) {
     }
 
     render();
-    return { root, popover, promptMenu, setStatus, setNext, setMode, setAuto, setPromptSet, close };
+    return { root, popover, promptMenu, setStatus, setNext, setMode, setAuto, setPromptSet, setBookMode: inner.setBookMode, close };
 }

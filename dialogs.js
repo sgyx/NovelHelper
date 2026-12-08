@@ -89,7 +89,7 @@ export async function showOutlineDialog(getContext, notice) {
     text.value = replan
         ? outlineText(mergedOutline(saved, replan.parsed))
         : saved.cards.length ? outlineText(saved) : found ? outlineText(found.parsed) : '';
-    status.textContent = replan ? `已载入从第 ${saved.replanFrom} 章起重排的大纲，前面已定稿的章节卡保留，核对后保存。`
+    status.textContent = replan ? saved.light ? `已载入从第 ${saved.replanFrom} 章起这一批的章节卡，前面写完的卡保留，核对后保存。` : `已载入从第 ${saved.replanFrom} 章起重排的大纲，前面已定稿的章节卡保留，核对后保存。`
         : saved.cards.length ? '已保存的大纲。' : found ? '已从最近的排纲回复载入，核对后保存。' : '没找到排纲回复：先用「开卷排纲」让 AI 排好，或把大纲按格式贴进来。';
 
     function current() {
@@ -337,6 +337,7 @@ export async function showGuideDialog(getContext) {
             <li>一卷写完：<b>「收卷」</b>→<b>「开下一卷」</b>。</li>
         </ol>
         <p>已经写好了整份大纲（比如用别的模型写的）：新开对话点<b>「导入已有大纲」</b>，在对话里改几处，再点「新建小说世界书」。</p>
+        <p>只是为某个爽点、某类场面写，不想要总纲和分卷：新开对话点<b>「轻量开书」</b>，填人设和想看的就能开写，之后按「下一步」一批一批地排、写、整理。</p>
         <p>续写别人的书，或只借一本书的设定开新书：点<b>「续写已有小说」</b>，导入原作 txt，按弹窗里的步骤走。</p>
         <p>不知道下一步该点什么：看面板上的<b>「下一步」</b>按钮（输入框上方也有一个），它按当前进度只给你该点的那一个。</p>
         <h4>备份</h4>

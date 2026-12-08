@@ -23,11 +23,13 @@ import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
 import { bookRegistry, getLimit, getSettings } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
-import { readRules, withPlanRules } from './book-rules.js';
+import { isLight, positionText, readRules, withPlanRules } from './book-rules.js';
 import { showBookRulesDialog } from './book-rules-dialog.js';
 import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection } from './draft.js';
 import { showDraftDialog } from './draft-dialog.js';
+import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
+import { showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
 import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
@@ -134,6 +136,8 @@ let statusToken = 0;
 let writeRulesBook = '';
 // 注入里的故事线属于哪本书（对话绑的书名，重写时是工作副本）；换书时先撤掉
 let threadsBook = '';
+// 这本书是不是轻量模式（book-rules.js 的模式）。存书名：换了书先当剧情模式，读到新书的设置再改
+let lightBook = '';
 // 自动写本卷（autopilot.js）。跑着的时候，手动插指令、定稿、审稿都先拦住：两边同时往这个对话里发消息、写世界书会互相打乱
 let autopilot = null;
 const autopilotBusy = () => {
@@ -181,12 +185,13 @@ function describeVolume(context, book, volume) {
         return { volume: `导入了大纲底稿${volume.draft.title ? `《${volume.draft.title}》` : ''}（约 ${[...volume.draft.text].length} 字）：要改的地方在这里讨论，定了点「新建小说世界书」`, volumeTone: 'muted' };
     }
     if (volume.role === 'discussion') return { volume: '开书讨论对话（各卷在新对话里写）', volumeTone: 'muted' };
+    if (volume.light && !volume.cards.length) return { volume: `第${volume.volume ?? 1}段 · 还没排章节，先「排一批」`, volumeTone: 'muted' };
     if (!volume.cards.length) return { volume: '未保存本卷大纲', volumeTone: 'muted' };
     const card = nextCard(volume);
     const total = volume.cards.length;
     // 按本卷大纲里的章数算进度：续写卷的章号接着原作（比如 321～340），不能拿章号当分母
     const done = volume.cards.filter(item => item.number <= volume.archivedThrough).length;
-    const prefix = `${volume.rewrite ? '重写 · ' : ''}${volume.volume ? `第${volume.volume}卷 · ` : ''}`;
+    const prefix = `${volume.rewrite ? '重写 · ' : ''}${volume.volume ? `第${volume.volume}${volume.light ? '段' : '卷'} · ` : ''}`;
     if (!card) return { volume: `${prefix}${total} 章已全部定稿${volume.closed ? ' · 已收卷' : ' · 待收卷'}`, volumeTone: 'ok' };
     return { volume: `${prefix}已定稿 ${done}/${total} 章 · 下一章：第${card.number}章${card.title ? ` ${card.title}` : ''}`, volumeTone: 'ok' };
 }
@@ -225,10 +230,11 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
         return { label: '新建小说世界书', desc: '大纲已经导入：要改的地方先在对话里说（输入框上方「规划提示词」里有导入大纲专用的几步），定了点这里，按底稿建世界书', icon: 'fa-book-medical', action: openNewBook };
     }
     if (!book || onlyCharacterBook) {
-        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；已经写好了整份大纲用「导入已有大纲」；续写别人的书用「续写已有小说」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
+        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；已经写好了整份大纲用「导入已有大纲」；只为某个爽点写、不要总纲用「轻量开书」；续写别人的书用「续写已有小说」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
     }
     const blocked = blockedReason(context, book, volume);
     if (blocked) return { label: '这个对话只留作参考', desc: blocked, icon: 'fa-lock' };
+    if (isLightChat(context) && volume.role !== 'discussion') return lightNext(context, volume);
     // 讨论对话之后又写完了新的卷（世界书里有更靠后的卷回顾）：原来的「开第一卷 / 开续写卷 / 开第N卷」已经过时，
     // 点了会重复开卷，改成提示在这里接着规划后续卷
     // 还没整理完的讨论（续写方向、规划）不打断：先让作者把这一轮整理完
@@ -332,16 +338,63 @@ function showStatus(status) {
     chips?.setStatus(full);
 }
 
+/** 当前对话绑的书是不是轻量模式。只看对话绑定的作品书 */
+function isLightChat(context = getContext()) {
+    const bound = context.chatMetadata?.[METADATA_KEY];
+    return Boolean(bound && lightBook && baseBookName(bound) === lightBook);
+}
+
+function setBookMode() {
+    let mode = 'none';
+    try {
+        const context = getContext();
+        if (context.chatMetadata?.[METADATA_KEY]) mode = isLightChat(context) ? 'light' : 'plot';
+    } catch {
+        // 没打开对话时当作还没绑书
+    }
+    panel?.setBookMode?.(mode);
+    chips?.setBookMode?.(mode);
+}
+
+/**
+ * 轻量模式的「下一步」：排一批 → 保存章节卡 → 一章章写 → 整理并排下一批，写满换对话。判断在 light.js 的 lightStage。
+ * 写完一章不用定稿：点「写下一章」时顺手把刚写的那章记为写完。
+ */
+function lightNext(context, volume) {
+    const replyChapter = latestChapterReply(context)?.number ?? null;
+    const batchFrom = volume.replanFrom && findReplanReply(context, volume.replanFrom) ? volume.replanFrom : null;
+    const stage = lightStage(volume, { replyChapter, batchFrom });
+    const card = nextCard(volume);
+    switch (stage) {
+        case 'write':
+            return { label: `写第${card.number}章`, desc: '插入写本章的指令，确认后发送', icon: 'fa-feather-pointed', action: writeChapter };
+        case 'markAndWrite': {
+            const following = volume.cards.find(item => item.number > card.number);
+            return { label: `写第${following.number}章`, desc: `第 ${card.number} 章写好了：记为写完，插入下一章的指令。想改这一章就先改，改好再点`, icon: 'fa-feather-pointed', action: () => markAndWrite(card.number) };
+        }
+        case 'markAndTidy':
+            return { label: '整理并排下一批', desc: `这一批写到第 ${card.number} 章写完了：整理人物现状和用过的花样，再排下一批`, icon: 'fa-broom', action: () => markAndTidy(card.number) };
+        case 'tidy':
+            return { label: '整理并排下一批', desc: `第 ${(volume.tidiedThrough ?? 0) + 1}～${volume.archivedThrough} 章还没整理：整理后排下一批，也可以跳过`, icon: 'fa-broom', action: openTidy };
+        case 'saveBatch':
+            return { label: '保存这批章节卡', desc: `最近的回复排好了从第 ${volume.replanFrom} 章起的章节卡，存进来后一章章写`, icon: 'fa-table-list', action: openOutline };
+        case 'newSegment':
+            return { label: '开新对话接着写', desc: '这个对话已经写了很多章，换个对话接着写：剧情状态、看点和最后一章的结尾都会带过去', icon: 'fa-forward-step', action: openNextSegment };
+        default:
+            return { label: '排一批', desc: '插入排下一批章节卡的指令，写上接下来想看什么后发送', icon: 'fa-list-ol', action: arrangeBatch };
+    }
+}
+
 function showNext(item) {
     panel?.setNext(item);
     chips?.setNext(item);
 }
 
-/** 本书正文要求。读不到（没绑作品书、主书读失败）返回 null：保持原样，不因为一次读失败把要求撤掉。 */
-async function readWriteRules(context, rulesBook, boundName, boundData) {
+/** 本书设置（正文要求、模式）。读不到（没绑作品书、主书读失败）返回 null：保持原样，不因为一次读失败把要求撤掉。 */
+async function readBookRules(context, rulesBook, boundName, boundData) {
     if (!rulesBook) return null;
     try {
-        return readRules(rulesBook === boundName ? boundData : await readBook(context, rulesBook)).write;
+        return readRules(rulesBook === boundName ? boundData : await readBook(context, rulesBook));
     } catch (error) {
         console.warn('[novel-writing-workflow] 读取本书设置失败，正文注入暂不带它。', error);
         return null;
@@ -362,6 +415,8 @@ async function refreshStatus({ readState = true } = {}) {
         writeRulesBook = '';
         setThreads([]);
         threadsBook = '';
+        lightBook = '';
+        setBookMode();
         getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);
@@ -386,6 +441,8 @@ async function refreshStatus({ readState = true } = {}) {
         setWriteRules('');
         writeRulesBook = '';
     }
+    if (lightBook && rulesBook !== lightBook) lightBook = '';
+    setBookMode();
     const boundBook = context.chatMetadata?.[METADATA_KEY] ?? '';
     if (boundBook !== threadsBook) {
         setThreads([]);
@@ -416,12 +473,12 @@ async function refreshStatus({ readState = true } = {}) {
     }
     showStatus({ book: bookLabel, state: '读取中…', stateTone: 'muted', warning: sameChat ? stateCache.warning ?? '' : '', ...view });
     let next;
-    let writeRules = null;
+    let bookRules = null;
     let threadList = null;
     const warning = await strayWarning(book);
     try {
         const data = await readBook(context, book.name);
-        writeRules = await readWriteRules(context, rulesBook, book.name, data);
+        bookRules = await readBookRules(context, rulesBook, book.name, data);
         if (boundBook && book.name === boundBook) threadList = readThreads(data);
         const entry = findState(data);
         const chapter = entry?.content?.match(new RegExp(`^${STATE_TITLE}｜截至(.+)$`, 'm'))?.[1];
@@ -445,10 +502,12 @@ async function refreshStatus({ readState = true } = {}) {
         next = { chatId: context.chatId, book: bookLabel, bookTone: 'warn', state: error.message || '读取世界书失败', stateTone: 'warn' };
     }
     if (token !== statusToken) return;
-    if (writeRules !== null || threadList !== null) {
-        if (writeRules !== null) {
-            setWriteRules(writeRules);
+    if (bookRules !== null || threadList !== null) {
+        if (bookRules !== null) {
+            setWriteRules(bookRules.write);
             writeRulesBook = rulesBook;
+            lightBook = isLight(bookRules) ? rulesBook : '';
+            setBookMode();
         }
         if (threadList !== null) {
             setThreads(threadList);
@@ -458,7 +517,8 @@ async function refreshStatus({ readState = true } = {}) {
     }
     stateCache = { ...next, warning };
     showStatus({ ...stateCache, ...view });
-    if (next.noNextPlan || next.written) showNext(computeNext(context, book, volume, { noNextPlan: next.noNextPlan, written: next.written }));
+    // 读完世界书再算一次：开卷前后、轻量模式这些都要读到书才知道
+    showNext(computeNext(context, book, volume, { noNextPlan: next.noNextPlan, written: next.written }));
 }
 
 /** 正文类指令：按设置先切到写作用的连接，再插入输入框。 */
@@ -519,6 +579,106 @@ async function writeChapter() {
         await insertMain(chapterInstruction(volume, card));
     } catch (error) {
         notice(error.message || '无法插入章节卡。', 'error');
+    }
+}
+
+// ---- 轻量模式（light.js）----
+
+/** 把刚写好的第 n 章记为写完。轻量模式不逐章定稿，进度只靠这一步往前走 */
+async function markDone(number) {
+    const context = getContext();
+    const volume = readVolume(context);
+    if (number > volume.archivedThrough) {
+        const next = { ...volume, archivedThrough: number };
+        await writeVolume(context, next);
+        applyInjection(context, next);
+    }
+}
+
+async function markAndWrite(number) {
+    if (autopilotBusy()) return;
+    try {
+        await markDone(number);
+        await writeChapter();
+    } catch (error) {
+        notice(error.message || '无法记为写完。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
+    }
+}
+
+async function markAndTidy(number) {
+    if (autopilotBusy()) return;
+    try {
+        await markDone(number);
+    } catch (error) {
+        notice(error.message || '无法记为写完。', 'error');
+        return;
+    }
+    await openTidy();
+}
+
+/** 排一批：插入指令，记下这批从第几章起（保存章节卡时按它合并，前面写完的卡留着） */
+async function arrangeBatch() {
+    if (autopilotBusy()) return;
+    try {
+        const context = getContext();
+        const bound = context.chatMetadata?.[METADATA_KEY];
+        if (!bound) throw new Error('这个对话还没绑定作品世界书。');
+        const volume = readVolume(context);
+        const from = volume.archivedThrough + 1;
+        if (nextCard(volume)) notice(`这一批还有没写的章节卡（第 ${nextCard(volume).number} 章起），保存新排的卡时会换掉它们。`, 'warning');
+        const data = await readBook(context, baseBookName(bound));
+        const rules = readRules(data);
+        const text = batchPrompt({ from, count: BATCH_SIZE, looks: readLooks(data), position: positionText(rules), plan: rules.plan });
+        await writeVolume(context, { ...volume, replanFrom: from });
+        await insertMain(withChatExtra(text, getPromptExtra(context, 'outline')));
+    } catch (error) {
+        notice(error.message || '无法插入排一批的指令。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
+    }
+}
+
+async function openTidy() {
+    if (autopilotBusy()) return;
+    try {
+        await showTidyDialog({ getContext, notice, onArrange: arrangeBatch });
+    } catch (error) {
+        notice(error.message || '无法打开整理。', 'error');
+    } finally {
+        void refreshStatus();
+    }
+}
+
+function openNextSegment() {
+    return openVolumeChat({ first: false, light: true });
+}
+
+async function openLightBook() {
+    try {
+        await showLightBookDialog({ getContext, notice, onCreated: () => void refreshStatus() });
+    } catch (error) {
+        notice(error.message || '无法轻量开书。', 'error');
+    }
+}
+
+async function openLooks() {
+    try {
+        await showLooksDialog({ getContext, notice });
+    } catch (error) {
+        notice(error.message || '无法打开看点。', 'error');
+    }
+}
+
+async function openUpgrade() {
+    if (autopilotBusy()) return;
+    try {
+        await showUpgradeDialog({ getContext, notice, onDone: () => void refreshStatus() });
+    } catch (error) {
+        notice(error.message || '无法升级。', 'error');
+    } finally {
+        void refreshStatus();
     }
 }
 
@@ -796,7 +956,7 @@ function openContinuationVolume() {
     return openVolumeChat({ first: true, continuation: true });
 }
 
-async function openVolumeChat({ first, continuation = false }) {
+async function openVolumeChat({ first, continuation = false, light = false }) {
     if (nextVolumePending) return;
     nextVolumePending = true;
     let opened = false;
@@ -809,14 +969,16 @@ async function openVolumeChat({ first, continuation = false }) {
         if (document.body.dataset?.generating) throw new Error('本轮回复生成完毕后再开新卷。');
         const previous = readVolume(context);
         assertWritable(context, previous);
-        if (!first && previous.cards.length && !previous.closed) notice('本卷还没收卷，建议先点「收卷」整理进世界书；新卷照常打开。', 'warning');
+        if (light && previous.archivedThrough > previous.tidiedThrough) notice('最后几章还没整理，剧情状态停在之前；新对话照常打开，可以在新对话里点「整理并排下一批」前先回这里整理。', 'warning');
+        else if (!light && !first && previous.cards.length && !previous.closed) notice('本卷还没收卷，建议先点「收卷」整理进世界书；新卷照常打开。', 'warning');
         // 结尾原文要在离开这个对话之前取，新对话里就拿不到了。
         const previousEnding = first ? '' : endingOf(latestChapterReply(context)?.text ?? '');
         const origin = continuation ? previous.continuation : null;
         const volumeNumber = origin ? (origin.lastVolume ?? 0) + 1 : first ? 1 : previous.volume ? previous.volume + 1 : null;
         // 新卷的起点快照（上一卷末 / 开书时）：以后要重写这一卷，就从这里复制工作副本。
         // 收卷时一般已经存过；没收卷就开新卷、或者是第一卷，在这里补一份。
-        if (volumeNumber) {
+        // 轻量模式没有回退和重写，不存起点快照
+        if (volumeNumber && !light) {
             try {
                 if (!await findVolumeEnd(context, target.name, volumeNumber - 1)) {
                     await saveSnapshot(context, target.name, volumeEndLabel(volumeNumber - 1), {
@@ -838,17 +1000,25 @@ async function openVolumeChat({ first, continuation = false }) {
         await bindBook(getContext, next, target.name);
         // 新卷对话只继承卷号（+1），大纲和进度从零开始；读不到上一卷卷号就留空让用户填。
         // 续写卷：进度从原作最后一章算起，下一章就是原作之后的那一章；结尾原文用原作的。
+        // 轻量模式换对话：章号接着往下数，进度和整理进度都从上一段末尾算起
+        const carried = light ? previous.archivedThrough : origin?.lastChapter ?? 0;
         await writeVolume(getContext(), {
             ...emptyVolume(),
             epoch: bookRegistry(getContext(), target.name).epoch,
             volume: volumeNumber,
             previousEnding: origin ? origin.ending ?? '' : previousEnding,
-            archivedThrough: origin?.lastChapter ?? 0,
-            startedThrough: origin?.lastChapter ?? 0,
+            archivedThrough: carried,
+            startedThrough: carried,
+            tidiedThrough: light ? previous.tidiedThrough : 0,
+            light,
         });
         // 改名放最后：对话 id 会变
-        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'volume', volume: volumeNumber });
+        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: light ? 'segment' : 'volume', volume: volumeNumber });
         if (renameNote) notice(renameNote, 'warning');
+        if (light) {
+            notice(`已开第 ${volumeNumber} 段，接着第 ${carried} 章往下写。下一步：排一批。`, 'success');
+            return;
+        }
         notice(`已开${origin?.kind === 'plan' ? `第${volumeNumber}卷` : origin ? '续写卷' : first ? '第一卷' : '新卷'}并沿用「${target.name}」。可点「开卷排纲」开始。`, 'success');
     } catch (error) {
         notice(opened ? `新对话已创建。${error.message}` : error.message || '无法打开新卷对话。', 'error');
@@ -988,6 +1158,10 @@ async function openNewBook() {
 
 async function openArchive() {
     if (archiveOpen || autopilotBusy()) return;
+    if (isLightChat()) {
+        notice('轻量模式不用逐章定稿：写完一批点「整理并排下一批」。', 'info');
+        return;
+    }
     archiveOpen = true;
     try {
         const target = await selectedNovel();
@@ -1060,6 +1234,12 @@ function mount() {
             bookRules: openBookRules,
             threads: openThreads,
             importDraft: openImportDraft,
+            lightBook: openLightBook,
+            looks: openLooks,
+            upgrade: openUpgrade,
+            arrangeBatch,
+            tidy: openTidy,
+            nextSegment: openNextSegment,
             continueBook: openContinuation,
             '写本章': writeChapter,
             '独立审稿': openReview,
@@ -1081,6 +1261,7 @@ function mount() {
             assertWritable,
             onChange: () => void refreshStatus({ readState: false }),
             setProgress: text => chips?.setAuto(text),
+            isLight: () => isLightChat(),
         });
         settings.append(panel.root);
         void showVersion(panel);

@@ -11,7 +11,7 @@
 // 中途停下、刷新页面、甚至手动补写了一章，再点开始都能接着跑。
 import { isSendPress } from './st-api.js';
 import { assertSameChat, chapterFromHeading, findState, readBook, activeBook } from './world-state.js';
-import { chapterLabel, formatCard, nextCard, readVolume } from './volume.js';
+import { chapterLabel, formatCard, nextCard, readVolume, writeVolume } from './volume.js';
 import { latestChapterReply } from './textfilter.js';
 import { buildLoreRequest, parseLoreResponse } from './lore.js';
 import { parseStateReply, requestLore, requestState, writeFinalize } from './finalize.js';
@@ -53,7 +53,7 @@ function el(tag, className, text) {
  * - onChange()：刷新面板状态
  * - setProgress(text | null)：输入框上方的进度按钮
  */
-export function createAutopilot({ getContext, notice, buildInstruction, prepareMain, assertWritable, onChange, setProgress }) {
+export function createAutopilot({ getContext, notice, buildInstruction, prepareMain, assertWritable, onChange, setProgress, isLight = () => false }) {
     let running = false;
     let controller = null;
     let stopReason = '';
@@ -299,6 +299,19 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         onChange();
     }
 
+    /** 轻量模式不定稿（light.js）：写完（审完改完）就记为写完，整理留到这一批写完 */
+    async function markStep(volume, card) {
+        const context = getContext();
+        const current = readVolume(context);
+        if (card.number > current.archivedThrough) await writeVolume(context, { ...current, archivedThrough: card.number });
+        const chapterKey = String(card.number);
+        const { [chapterKey]: _review, ...reviews } = run.reviews;
+        const { [chapterKey]: _revised, ...revised } = run.revised;
+        await saveRun({ reviews, revised });
+        await log('记为写完', '', card.number);
+        onChange();
+    }
+
     /** 做一步。返回字符串表示正常跑完（说明为什么停），返回 undefined 表示接着下一轮。 */
     async function step() {
         const context = getContext();
@@ -306,12 +319,14 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         assertWritable(context);
         const volume = readVolume(context);
         const card = nextCard(volume);
-        if (!card) return '本卷章节卡都已定稿，停在收卷之前，请手动收卷';
+        const light = isLight();
+        if (!card) return light ? '这一批写完了，停在「整理并排下一批」之前' : '本卷章节卡都已定稿，停在收卷之前，请手动收卷';
         if (card.number > run.until) return `已写到第 ${run.until} 章`;
         await recoverPending(context);
         const reply = latestChapterReply(getContext(), card.number);
         if (!reply) return void await writeStep(volume, card);
         if (run.review && !run.revised[String(card.number)]) return void await reviewStep(volume, card, reply);
+        if (light) return void await markStep(volume, card);
         await finalizeStep(volume, card, reply);
     }
 

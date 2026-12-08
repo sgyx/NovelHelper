@@ -184,7 +184,7 @@ export const STATE_HISTORY = 5;
 // rewrite：重写某一卷的对话才有，见 rewrite.js。epoch：开卷时这本书的合并次数，见 history.js 的 supersededBy。
 export function emptyVolume() {
     return {
-        volume: null, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
+        volume: null, light: false, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, tidiedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
         role: '', continuation: null, borrowed: null, draft: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
     };
 }
@@ -194,11 +194,15 @@ export function readVolume(context) {
     if (!saved || typeof saved !== 'object') return emptyVolume();
     return {
         volume: Number.isInteger(saved.volume) ? saved.volume : null,
+        // 轻量模式的一段（light.js）：volume 记的是第几段，不是卷，章节标题不带卷号
+        light: saved.light === true,
         goal: typeof saved.goal === 'string' ? saved.goal : '',
         style: typeof saved.style === 'string' ? saved.style : '',
         arrange: typeof saved.arrange === 'string' ? saved.arrange : '',
         cards: Array.isArray(saved.cards) ? saved.cards : [],
         archivedThrough: Number.isInteger(saved.archivedThrough) ? saved.archivedThrough : 0,
+        // 轻量模式：整理到第几章（light.js）。剧情模式不用
+        tidiedThrough: Number.isInteger(saved.tidiedThrough) ? saved.tidiedThrough : 0,
         summaries: saved.summaries && typeof saved.summaries === 'object' && !Array.isArray(saved.summaries) ? saved.summaries : {},
         stateHistory: Array.isArray(saved.stateHistory) ? saved.stateHistory : [],
         closed: saved.closed === true,
@@ -231,7 +235,7 @@ export function nextCard(volume) {
 }
 
 export function chapterLabel(volume, card) {
-    const prefix = volume.volume ? `第${volume.volume}卷` : '';
+    const prefix = volume.volume && !volume.light ? `第${volume.volume}卷` : '';
     return `${prefix}第${card.number}章${card.title ? ` ${card.title}` : ''}`;
 }
 
@@ -291,7 +295,7 @@ export function injectionText(volume, extra = '') {
     const ending = endingBlock(volume);
     const target = rewriteTargetBlock(volume);
     if (!volume.cards.length) return [ending, target].filter(Boolean).join('\n\n');
-    const head = `【本卷大纲·写作进度】${volume.volume ? `第${volume.volume}卷　` : ''}${volume.goal ? `本卷目标：${volume.goal}` : ''}`.trim();
+    const head = `【本卷大纲·写作进度】${volume.volume && !volume.light ? `第${volume.volume}卷　` : ''}${volume.goal ? `本卷目标：${volume.goal}` : ''}`.trim();
     if (!card) return `${head}\n本卷大纲中的章节已全部定稿。`;
     const later = volume.cards.filter(item => item.number > card.number).slice(0, 2)
         .map(item => `第${item.number}章${item.title ? ` ${item.title}` : ''}｜必达：${item.must}｜收章：${item.end}`);
@@ -300,7 +304,10 @@ export function injectionText(volume, extra = '') {
         head,
         // 本卷写法每章都要：视角、详略这类要求不在章节卡上，只带一次的话写到中间就忘了
         ...(volume.style ? [`本卷写法：${volume.style}`] : []),
-        volume.archivedThrough ? `已定稿至第${volume.archivedThrough}章。` : '本卷尚未定稿任何章节。',
+        // 轻量模式不定稿，写完一章就记为写完
+        volume.light
+            ? volume.archivedThrough ? `已写到第${volume.archivedThrough}章。` : '还没有写完的章节。'
+            : volume.archivedThrough ? `已定稿至第${volume.archivedThrough}章。` : '本卷尚未定稿任何章节。',
         '当前章节卡：',
         formatCard(volume, card),
         ...(cardWords(card) ? [lengthRule(cardWords(card))] : []),

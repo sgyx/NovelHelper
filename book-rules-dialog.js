@@ -79,7 +79,8 @@ export async function showBookRulesDialog({ getContext, notice, onSaved }) {
     root.append(position, plan.box, write.box, actions);
 
     const inputs = { focus: focus.input, pace: pace.input, structure: structure.input, plan: plan.input, write: write.input };
-    const values = () => Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
+    // 模式不在这个弹窗里改（轻量书升级成剧情模式有单独的按钮），但保存时要原样带上，不然一保存就丢了
+    const values = () => ({ mode: saved.mode, ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()])) });
     let base = values();
     let busy = false;
     let warned = false;

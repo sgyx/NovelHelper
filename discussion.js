@@ -105,6 +105,7 @@ export function buildReviewRequest(book, chapterText, cardText, guide = [], futu
             ...(settings.position ? { 本书定位: settings.position } : {}),
             ...(settings.write ? { 本书正文要求: settings.write } : {}),
             ...(settings.style ? { 本卷写法: settings.style } : {}),
+            ...(settings.light ? { 已用的花样: settings.used || '（还没有）' } : {}),
             章节卡: cardText || '（无章节卡）',
             后续安排: future || '（没有）',
             本章正文: chapterText,
