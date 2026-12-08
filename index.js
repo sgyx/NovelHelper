@@ -1,3 +1,4 @@
+import { installWheelPassThrough } from './wheel.js';
 import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, loadWorldInfo, selectedWorldInfo } from './st-api.js';
 import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
@@ -1370,6 +1371,9 @@ function mount() {
         composerActions.append(button);
     }
 }
+
+// 弹窗里文本框多，滚轮停在框上时滚整个弹窗，见 wheel.js
+installWheelPassThrough();
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true });
 else mount();
