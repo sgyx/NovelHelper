@@ -149,8 +149,12 @@
 }
 
 /* 酒馆给 .menu_button 写了 display: flex，压过了浏览器对 [hidden] 的 display: none，
-   结果续写补档里「开始 / 暂停 / 接受 / 重跑 / 从头重来」五个按钮永远全显示。所有弹窗里按 hidden 切换的元素都靠这条。 */
-.novel-workflow-archive [hidden] {
+   结果续写补档里「开始 / 暂停 / 接受 / 重跑 / 从头重来」五个按钮永远全显示。
+   以前只挂在 .novel-workflow-archive 上，后来新写的弹窗（导入已有大纲等）没带这个类，又漏了；
+   所以按类名前缀兜住插件自己的所有元素，以后新弹窗只要根节点带 novel-workflow- 开头的类就行。 */
+[class*="novel-workflow"][hidden],
+[class*="novel-workflow"] [hidden],
+#novel-writing-workflow [hidden] {
     display: none !important;
 }
 
@@ -259,8 +263,8 @@
     display: block;
 }
 
-/* 只拉宽文本类输入框；复选框也套这条会变成整行的白条。 */
-.novel-workflow-archive input:not([type="checkbox"]),
+/* 只拉宽文本类输入框；复选框也套这条会变成整行的白条，单选框会被撑成一整行、圆点孤零零居中在选项上面。 */
+.novel-workflow-archive input:not([type="checkbox"]):not([type="radio"]),
 .novel-workflow-archive textarea {
     display: block;
     box-sizing: border-box;
@@ -388,7 +392,7 @@
 }
 
 /* 勾选框后面的说明文字长了会被 wrap 挤到下一行，和勾选框分家；让它占满剩下的宽度、在自己里面换行 */
-.novel-workflow-archive .novel-workflow-history-row > input[type="checkbox"] + span {
+.novel-workflow-archive :is(.novel-workflow-history-row, .novel-workflow-change-head) > input[type="checkbox"] + span {
     flex: 1 1 0;
     min-width: 10rem;
 }

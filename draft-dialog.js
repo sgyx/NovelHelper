@@ -61,11 +61,18 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
         root.append(note);
     }
 
-    const fileRow = el('label', 'novel-workflow-book-rules-field');
+    // 酒馆全局把 input[type=file] 设成 display:none，原生的选文件控件看不见，只能用自己的按钮代点
+    const fileRow = el('div', 'novel-workflow-book-rules-field');
     const file = el('input');
     file.type = 'file';
+    file.hidden = true;
     file.accept = '.md,.markdown,.txt,text/plain,text/markdown';
-    fileRow.append(el('b', '', '选文件'), el('span', 'novel-workflow-hint', '.md 或 .txt，UTF-8 和 GBK 编码都认。'), file);
+    const pickButton = el('button', 'menu_button', '选择文件…');
+    pickButton.type = 'button';
+    pickButton.addEventListener('click', () => file.click());
+    const pickRow = el('div', 'novel-workflow-actions');
+    pickRow.append(pickButton, el('span', 'novel-workflow-hint', '.md 或 .txt，UTF-8 和 GBK 编码都认；也可以直接粘贴到下面的框里。'), file);
+    fileRow.append(el('b', '', '选文件'), pickRow);
     const titleRow = el('label', 'novel-workflow-book-rules-field');
     const title = el('input', 'text_pole');
     titleRow.append(el('b', '', '书名（可以先不填）'), title);
@@ -126,6 +133,8 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
         } catch (error) {
             status.textContent = `读取失败：${error.message || error}`;
         }
+        // 清掉选择，同一个文件改过之后再选一次也能触发 change
+        file.value = '';
         render();
     });
 

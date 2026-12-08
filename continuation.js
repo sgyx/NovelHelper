@@ -125,7 +125,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
                 <label><input type="radio" name="nww-purpose" value="borrow"> 只借设定开新书</label>
             </div>
             <label>书名<input data-title class="text_pole"></label>
-            <label>原作 txt<input data-file type="file" accept=".txt,text/plain"></label>
+            <div class="novel-workflow-route-row">原作 txt<button data-pick-file type="button" class="menu_button">选择 txt 文件…</button><input data-file type="file" accept=".txt,text/plain" hidden></div>
             <span data-info class="novel-workflow-hint"></span>
         </div>
         <div class="novel-workflow-section">
@@ -188,6 +188,9 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     const $ = selector => root.querySelector(selector);
     const titleInput = $('[data-title]');
     const fileInput = $('[data-file]');
+    // 酒馆全局把 input[type=file] 隐藏了，用按钮代点
+    const pickFile = $('[data-pick-file]');
+    pickFile.addEventListener('click', () => fileInput.click());
     const info = $('[data-info]');
     const outlineInput = $('[data-outline]');
     const tailInput = $('[data-tail]');
@@ -266,7 +269,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         const suspect = hasJob && job.chunks.some(c => c.status === 'suspect' || c.status === 'failed');
         // 书名在补档完成后仍可改：创建世界书时用它，撞了同名世界书可以换个名字再建
         titleInput.disabled = running || Boolean(savedName);
-        fileInput.disabled = running || hasJob;
+        fileInput.disabled = pickFile.disabled = running || hasJob;
         for (const radio of root.querySelectorAll('input[name="nww-mode"]')) radio.disabled = running || hasJob;
         outlineInput.disabled = tailInput.disabled = running || hasJob;
         sizeInput.disabled = running;
