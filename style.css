@@ -755,6 +755,22 @@
     margin: 0.3rem 0;
 }
 
+/* 两种模式的流程、模型怎么选收成可折叠的区块：第一次看只需要展开自己那一种 */
+.novel-workflow-guide details {
+    margin: 0.35rem 0;
+    padding: 0.3rem 0.6rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+}
+
+.novel-workflow-guide summary {
+    cursor: pointer;
+}
+
+.novel-workflow-guide details[open] summary {
+    margin-bottom: 0.2rem;
+}
+
 /* 整理进总纲的起点：和「模型」一行同一种虚线框，看得出是整理前要核对的设置 */
 .novel-workflow-plan-from {
     display: grid;
