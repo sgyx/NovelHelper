@@ -30,7 +30,8 @@ import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection } from './draft.js';
 import { showDraftDialog } from './draft-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
-import { showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
+import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
+import { showWorldbookCheckDialog } from './wb-check-dialog.js';
 import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
@@ -701,6 +702,18 @@ async function openLightBook() {
     }
 }
 
+/** 用现成世界书开书：先体检、复制成副本，再走轻量开书（在副本上加人设、看点、本书设置） */
+async function openFromWorldbook() {
+    try {
+        assertFreshChat(getContext());
+        const result = await showWorldbookCheckDialog({ getContext });
+        if (!result) return;
+        await showLightBookDialog({ getContext, notice, onCreated: () => void refreshStatus(), base: result.data, prefill: result.prefill });
+    } catch (error) {
+        notice(error.message || '无法用现成世界书开书。', 'error');
+    }
+}
+
 async function openLooks() {
     try {
         await showLooksDialog({ getContext, notice });
@@ -1295,6 +1308,7 @@ function mount() {
             threads: openThreads,
             importDraft: openImportDraft,
             lightBook: openLightBook,
+            fromWorldbook: openFromWorldbook,
             looks: openLooks,
             upgrade: openUpgrade,
             arrangeBatch,

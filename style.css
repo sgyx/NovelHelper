@@ -938,3 +938,43 @@
     flex: none;
     width: max-content;
 }
+
+/* 用现成世界书开书（wb-check-dialog.js）：逐条的处理方式一行一条，下拉框固定宽度，条目名和说明在右边换行 */
+.novel-workflow-wbcheck-list {
+    display: grid;
+    gap: 0.3rem;
+    margin-top: 0.4rem;
+}
+
+.novel-workflow-wbcheck-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.6rem;
+}
+
+.novel-workflow-wbcheck-row select {
+    flex: 0 0 9.5rem;
+    margin: 0;
+}
+
+.novel-workflow-wbcheck-name {
+    font-weight: 600;
+}
+
+.novel-workflow-wbcheck .novel-workflow-history-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.novel-workflow-wbcheck .novel-workflow-history-row > input[type="checkbox"] + span {
+    flex: 1 1 0;
+    min-width: 10rem;
+}
+
+.novel-workflow-wbcheck .novel-workflow-book-rules-row select[title] {
+    align-self: flex-end;
+    width: auto;
+    margin-bottom: 0;
+}

@@ -39,6 +39,13 @@ export const GROUPS = [
                 desc: '已经写好了整份大纲（比如用别的模型写的）：导入后在对话里改几处，再按底稿建世界书，分卷大纲原文不重写、不压缩',
             },
             {
+                id: 'fromWorldbook',
+                scope: 'start',
+                icon: 'fa-book-atlas',
+                label: '用现成世界书开书',
+                desc: '拿别人写好的世界书来写：先体检（停用扮演用的变量、状态栏、输出格式，检查关键词和每章负担），复制成新书再轻量开写，原书不动',
+            },
+            {
                 id: 'chooseBook',
                 icon: 'fa-link',
                 label: '本卷世界书',

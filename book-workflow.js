@@ -111,7 +111,11 @@ export async function bindBook(getContext, chat, name) {
     document.querySelectorAll('.chat_lorebook_button').forEach(button => button.classList.add('world_set'));
 }
 
-export async function createNovelBook(getContext, chat, requestedName, entries) {
+/**
+ * 新建作品世界书。base 是现成的整本数据（世界书体检复制出来的副本，见 wb-check.js），
+ * 给了就在它上面加条目；条目编号由酒馆按已有的往后排，不会和原书条目撞号。
+ */
+export async function createNovelBook(getContext, chat, requestedName, entries, { base = null } = {}) {
     const name = await getSanitizedFilename(requestedName);
     if (!name?.trim()) throw new Error('这个书名无法用于创建世界书，请更换书名。');
     const context = getContext();
@@ -121,7 +125,7 @@ export async function createNovelBook(getContext, chat, requestedName, entries) 
     if (names.some(item => item.file_id.normalize('NFC').toLowerCase() === canonical)) {
         throw new Error('已有同名世界书。沿用原有作品时可用「本卷世界书」选择它。新作品请换个名称。');
     }
-    const data = { entries: {} };
+    const data = base ? structuredClone(base) : { entries: {} };
     for (const spec of entries) {
         const entry = createWorldInfoEntry(name, data);
         if (!entry) throw new Error('无法创建世界书条目。');

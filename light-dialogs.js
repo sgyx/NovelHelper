@@ -83,18 +83,29 @@ function popupOf(context, root, options = {}) {
     return new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭', ...options });
 }
 
-/** 轻量开书：不经过讨论和整理定案，填三样直接建书，当前对话就是第一段 */
-export async function showLightBookDialog({ getContext, notice, onCreated }) {
-    const context = getContext();
-    const chat = activeChat(context);
+/** 轻量开书（包括用现成世界书开书）只能在还不属于任何作品的对话里做：建好的书就绑在这个对话上 */
+export function assertFreshChat(context) {
     const volume = readVolume(context);
     if (context.chatMetadata?.[METADATA_KEY] || volume.volume != null || volume.cards.length || volume.continuation || volume.borrowed || volume.draft || volume.role) {
-        throw new Error('这个对话已经属于某部作品了。新开一个对话再轻量开书，建好后就在那个对话里写。');
+        throw new Error('这个对话已经属于某部作品了。新开一个对话再开书，建好后就在那个对话里写。');
     }
+}
+
+/**
+ * 轻量开书：不经过讨论和整理定案，填三样直接建书，当前对话就是第一段。
+ * base：用现成世界书开书时，体检整理好的整本副本（见 wb-check.js），新书在它上面加人设、看点、本书设置；
+ * prefill：体检那一步带过来的书名、主角人设、写作要求。
+ */
+export async function showLightBookDialog({ getContext, notice, onCreated, base = null, prefill = {} }) {
+    const context = getContext();
+    const chat = activeChat(context);
+    assertFreshChat(context);
 
     const root = el('div', 'novel-workflow-book-rules');
     root.append(el('h3', '', '轻量开书'));
-    root.append(el('p', 'novel-workflow-hint', '为某个爽点、某类场面写的书：不用总纲和分卷，写几章排几章，随时可以停。填好下面三样就能开写。'));
+    root.append(el('p', 'novel-workflow-hint', base
+        ? `在《${prefill.source || '原书'}》整理好的副本上开书：原书的设定都在，原书本身不动。填好想看的就能开写。`
+        : '为某个爽点、某类场面写的书：不用总纲和分卷，写几章排几章，随时可以停。填好下面三样就能开写。'));
 
     const row = el('div', 'novel-workflow-book-rules-row');
     const name = smallInput('书名');
@@ -102,11 +113,15 @@ export async function showLightBookDialog({ getContext, notice, onCreated }) {
     words.input.min = '500';
     words.input.step = '500';
     row.append(name.box, words.box);
-    const persona = field('人设', '主要人物各写几句：身份、性格、说话方式、彼此的关系。每章写正文都会带上，防止人设崩。',
-        '例：\n林晚：二十六岁，策展人，表面冷淡，熟了以后很会撒娇。\n沈既白：……', '', 6);
+    const persona = field('人设', base
+        ? '主角和这本书里最常出场的几个人，各写几句。原书里已有条目的人物不用重复写设定，写清楚这本书里谁是主角、彼此什么关系就行。每章写正文都会带上。'
+        : '主要人物各写几句：身份、性格、说话方式、彼此的关系。每章写正文都会带上，防止人设崩。',
+    '例：\n林晚：二十六岁，策展人，表面冷淡，熟了以后很会撒娇。\n沈既白：……', prefill.persona ?? '', 6);
     const wants = field('想看的', '一行一条。排每一批章节时从这里挑，写过的会勾掉。',
         '例：\n他第一次发现她在偷偷关注自己\n下雨天共撑一把伞\n吃醋吃到当众失态', '', 6);
-    const style = field('文风要求（可不填）', '每章写正文都会带上。', '例：对白多、节奏轻快；情绪靠动作和对话表现。', '', 3);
+    const style = field('文风要求（可不填）', '每章写正文都会带上。', '例：对白多、节奏轻快；情绪靠动作和对话表现。', prefill.style ?? '', base && prefill.style ? 6 : 3);
+    if (prefill.name) name.input.value = prefill.name;
+    if (base) name.input.placeholder = '新书的名字，不能和原书同名';
     const create = button('建好并开始');
     const { row: actions, status } = actionsRow(create);
     root.append(row, persona.box, wants.box, style.box, actions);
@@ -126,12 +141,13 @@ export async function showLightBookDialog({ getContext, notice, onCreated }) {
         status.textContent = '正在建世界书…';
         try {
             const spec = lightBookEntries({ persona: persona.input.value, wants: wants.input.value, style: style.input.value, words: words.input.value });
+            if (base && prefill.pace) spec.rules.pace = prefill.pace;
             const entries = [
                 ...spec.entries,
                 { title: BOOK_RULES_TITLE, content: formatRules(spec.rules), keys: [], constant: false, disable: true },
                 { title: LOOKS_TITLE, content: formatLooks(spec.looks), keys: [], constant: false, disable: true },
             ];
-            const saved = await createNovelBook(getContext, chat, name.input.value.trim(), entries);
+            const saved = await createNovelBook(getContext, chat, name.input.value.trim(), entries, { base });
             await bindBook(getContext, chat, saved);
             await writeVolume(getContext(), { ...emptyVolume(), volume: 1, light: true });
             const renameNote = await nameCurrentChat(getContext, { book: saved, kind: 'segment', volume: 1 });

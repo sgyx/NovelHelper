@@ -98,6 +98,15 @@ export async function loadWorldInfo(name) {
     throw missing('读取世界书');
 }
 
+/** 酒馆世界书的全局设置（预算百分比、上限、扫描深度等）。世界书体检估算预算用；取不到返回 null，只是少一条提醒。 */
+export function worldInfoSettings() {
+    try {
+        return typeof worldInfo.getWorldInfoSettings === 'function' ? worldInfo.getWorldInfoSettings() : null;
+    } catch {
+        return null;
+    }
+}
+
 /** 全局开着的世界书名单（检查「全局误开的书」用）。取不到就当没有：只是少一条提醒。 */
 export function selectedWorldInfo() {
     return Array.isArray(worldInfo.selected_world_info) ? [...worldInfo.selected_world_info] : [];
