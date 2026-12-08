@@ -139,8 +139,8 @@ describe('parseOutline', () => {
     });
 
     test('空输入', () => {
-        assert.deepEqual(parseOutline(''), { goal: '', cards: [] });
-        assert.deepEqual(parseOutline(null), { goal: '', cards: [] });
+        assert.deepEqual(parseOutline(''), { goal: '', style: '', arrange: '', cards: [] });
+        assert.deepEqual(parseOutline(null), { goal: '', style: '', arrange: '', cards: [] });
     });
 
     test('字数栏写口语数字', () => {
@@ -167,7 +167,7 @@ describe('emptyVolume / readVolume', () => {
 
     test('字段类型不对时逐个退回默认值', () => {
         const volume = readVolume({ chatMetadata: { [VOLUME_KEY]: {
-            volume: '2', goal: 5, cards: {}, archivedThrough: 1.5, summaries: [], stateHistory: 'x', closed: 'true',
+            volume: '2', goal: 5, style: 3, arrange: [], cards: {}, archivedThrough: 1.5, summaries: [], stateHistory: 'x', closed: 'true',
             previousEnding: null, role: 'other', continuation: 'x', borrowed: 0, startedThrough: '3', journal: null,
             rolledBack: true, replanFrom: '4', rewrite: 'x', epoch: null,
         } } });
@@ -176,7 +176,7 @@ describe('emptyVolume / readVolume', () => {
 
     test('合法值原样保留', () => {
         const saved = {
-            volume: 2, goal: '目标', cards: [{ number: 1 }], archivedThrough: 1, summaries: { 1: '摘要' }, stateHistory: [{ content: 'x' }],
+            volume: 2, goal: '目标', style: '女主视角', arrange: '共20章', cards: [{ number: 1 }], archivedThrough: 1, summaries: { 1: '摘要' }, stateHistory: [{ content: 'x' }],
             closed: true, previousEnding: '结尾', role: 'discussion', continuation: { title: '原作' }, borrowed: { names: [] },
             startedThrough: 12, journal: [{ chapter: 1 }], rolledBack: { at: 'x' }, replanFrom: 3, rewrite: { mode: 'keep' }, epoch: 2,
         };
@@ -320,3 +320,69 @@ describe('replanPrompt', () => {
         assert.ok(replanPrompt(emptyVolume(), 1).includes('【原本卷目标】（没有）'));
     });
 });
+
+describe('本卷写法与本卷安排', () => {
+    const reply = [
+        '好的，下面是第四卷的大纲。',
+        '【本卷目标】两人重逢后互相装作不认识',
+        '【本卷写法】女主视角为主',
+        '可以穿插男主的短视角段落',
+        '【本卷安排】共20章，主线节点4个',
+        '- 主线：入职（第1章）、拆穿（第18章）',
+        '第5章：唐棠和方寸第一次斗嘴',
+        '',
+        '- 顾言线：以投资方身份出现（第6、12章）',
+        '【暂留】无',
+        '',
+        '第1章｜入职',
+        '承接｜无',
+        '必达｜入职培训看到宣传片',
+        '字数｜3000',
+        '收章｜她当场愣住',
+        '',
+        '第2章｜空降',
+        '必达｜全员邮件',
+        '收章｜两人第一次对视',
+    ].join('\n');
+
+    test('安排里「第5章：……」这种行不当成章节卡，安排跨空行也读全', () => {
+        const parsed = parseOutline(reply);
+        assert.equal(parsed.goal, '两人重逢后互相装作不认识');
+        assert.equal(parsed.style, '女主视角为主\n可以穿插男主的短视角段落');
+        assert.equal(parsed.arrange, '共20章，主线节点4个\n- 主线：入职（第1章）、拆穿（第18章）\n第5章：唐棠和方寸第一次斗嘴\n- 顾言线：以投资方身份出现（第6、12章）');
+        assert.deepEqual(parsed.cards.map(card => card.number), [1, 2]);
+        assert.equal(parsed.cards[0].must, '入职培训看到宣传片');
+    });
+
+    test('写「无」的栏目当作没有', () => {
+        const parsed = parseOutline('【本卷目标】甲\n【本卷写法】无\n第1章｜a\n必达｜x');
+        assert.equal(parsed.style, '');
+    });
+
+    test('句子里出现「本卷安排」不当成栏目', () => {
+        const parsed = parseOutline('本卷安排得比较紧凑，请看下面。\n【本卷目标】甲\n第1章｜a\n必达｜x');
+        assert.equal(parsed.arrange, '');
+        assert.equal(parsed.goal, '甲');
+    });
+
+    test('outlineText 往返不丢写法和安排', () => {
+        const parsed = parseOutline(reply);
+        const again = parseOutline(outlineText(parsed));
+        assert.equal(again.style, parsed.style);
+        assert.equal(again.arrange, parsed.arrange);
+        assert.deepEqual(again.cards, parsed.cards);
+    });
+
+    test('本卷写法每章都注入，本卷安排不注入', () => {
+        const volume = { ...emptyVolume(), volume: 4, ...parseOutline(reply) };
+        const text = injectionText(volume);
+        assert.match(text, /本卷写法：女主视角为主/);
+        assert.doesNotMatch(text, /顾言线/);
+    });
+
+    test('回退重排的指令带上原本卷安排', () => {
+        const volume = { ...emptyVolume(), volume: 4, ...parseOutline(reply), archivedThrough: 1 };
+        assert.match(replanPrompt(volume, 2), /【原本卷安排】\n共20章/);
+    });
+});
+

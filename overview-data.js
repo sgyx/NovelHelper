@@ -4,7 +4,7 @@
 // 人物条目和总纲要去世界书编辑器、本章摘要根本没有地方看。写作途中想核对一下前情，得在几个地方来回切。
 import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE, supersededBy } from './history.js';
-import { BOOK_RULES_TITLE } from './book-rules.js';
+import { isRulesTitle } from './book-rules.js';
 import { cardWords } from './wordcount.js';
 import { nextCard, readVolume, volumeNumberIn, VOLUME_KEY } from './volume.js';
 import { stripOutlinePrefix } from './volume-close.js';
@@ -51,11 +51,11 @@ export function bookParts(book) {
         .map(entry => ({ volume: volumeNumberIn(titleOf(entry)), title: titleOf(entry), content: String(entry.content ?? '') }))
         .filter(item => Number.isInteger(item.volume))
         .sort((a, b) => a.volume - b.volume);
-    const skip = new Set([STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE, BOOK_RULES_TITLE]);
+    const skip = new Set([STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE]);
     const lore = entries
         .filter(entry => {
             const title = titleOf(entry);
-            if (!title || skip.has(title) || REVIEW_TITLE_RE.test(title)) return false;
+            if (!title || skip.has(title) || isRulesTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
             return !(Array.isArray(entry.key) && entry.key.includes(OUTLINE_KEY));
         })
         .map(entry => ({

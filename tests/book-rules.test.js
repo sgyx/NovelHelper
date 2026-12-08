@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    BOOK_RULES_TITLE, applyRules, findRulesEntry, formatRules, keepRules, parseRules, readRules, withPlanRules, writeRulesBlock,
+    BOOK_RULES_TITLE, applyRules, findRulesEntry, formatRules, keepRules, parseRules, positionText, readRules, withPlanRules, writeRulesBlock,
 } from '../book-rules.js';
 import { isRetired } from '../planning.js';
 import { isLoreEntry } from '../lore.js';
@@ -9,22 +9,32 @@ import { injectionText } from '../volume.js';
 
 const bookWith = (...entries) => ({ entries: Object.fromEntries(entries.map((entry, uid) => [uid, { uid, ...entry }])) });
 
+const rules = (fields = {}) => ({ focus: '', pace: '', structure: '', plan: '', write: '', ...fields });
+
 describe('parseRules / formatRules', () => {
-    test('两栏往返不变', () => {
-        const rules = { plan: '每章 3000 字\n每卷一段扮猪吃虎', write: '主角别太强' };
-        assert.deepEqual(parseRules(formatRules(rules)), rules);
+    test('各栏往返不变', () => {
+        const value = rules({ focus: '两人从互相嫌弃到离不开', pace: '舒缓', structure: '长线', plan: '每章 3000 字\n每卷一段扮猪吃虎', write: '主角别太强' });
+        assert.deepEqual(parseRules(formatRules(value)), value);
+    });
+
+    test('1.1.0 的两栏格式照读', () => {
+        assert.deepEqual(parseRules('【排纲要求】\n甲\n\n【正文要求】\n乙'), rules({ plan: '甲', write: '乙' }));
     });
 
     test('标记行前后有空格、CRLF 照认', () => {
-        assert.deepEqual(parseRules(' 【排纲要求】 \r\n甲\r\n【正文要求】\r\n乙'), { plan: '甲', write: '乙' });
+        assert.deepEqual(parseRules(' 【排纲要求】 \r\n甲\r\n【正文要求】\r\n乙'), rules({ plan: '甲', write: '乙' }));
     });
 
     test('没有标记时整段当排纲要求', () => {
-        assert.deepEqual(parseRules('  每章 3000 字  '), { plan: '每章 3000 字', write: '' });
+        assert.deepEqual(parseRules('  每章 3000 字  '), rules({ plan: '每章 3000 字' }));
+    });
+
+    test('节奏、结构只认列出的选项', () => {
+        assert.deepEqual(parseRules('【节奏】很慢\n【结构】单元'), rules({ structure: '单元' }));
     });
 
     test('只写了正文要求', () => {
-        assert.deepEqual(parseRules(formatRules({ write: '对白短句' })), { plan: '', write: '对白短句' });
+        assert.deepEqual(parseRules(formatRules({ write: '对白短句' })), rules({ write: '对白短句' }));
     });
 });
 
@@ -38,7 +48,13 @@ describe('applyRules', () => {
         assert.equal(entry.constant, false);
         assert.deepEqual(entry.key, []);
         assert.equal(entry.uid, 1);
-        assert.deepEqual(readRules(book), { plan: '甲', write: '' });
+        assert.deepEqual(readRules(book), rules({ plan: '甲' }));
+    });
+
+    test('只设了定位也建条目', () => {
+        const book = bookWith();
+        assert.equal(applyRules(book, { pace: '紧凑' }), 'created');
+        assert.equal(readRules(book).pace, '紧凑');
     });
 
     test('用传入的 createEntry 建条目（带酒馆默认字段）', () => {
@@ -56,9 +72,17 @@ describe('applyRules', () => {
         const book = bookWith({ comment: BOOK_RULES_TITLE, content: formatRules({ plan: '旧' }), disable: false });
         const synced = [];
         assert.equal(applyRules(book, { plan: '新', write: '乙' }, { syncOriginal: (_b, uid, key, value) => synced.push([uid, key, value]) }), 'updated');
-        assert.deepEqual(readRules(book), { plan: '新', write: '乙' });
+        assert.deepEqual(readRules(book), rules({ plan: '新', write: '乙' }));
         assert.equal(book.entries[0].disable, true);
-        assert.deepEqual(synced, [[0, 'content', formatRules({ plan: '新', write: '乙' })]]);
+        assert.deepEqual(synced, [[0, 'content', formatRules({ plan: '新', write: '乙' })], [0, 'comment', BOOK_RULES_TITLE]]);
+        assert.equal(Object.keys(book.entries).length, 1);
+    });
+
+    test('1.1.0 的「〔本书要求〕」条目照读，保存时改成新名字', () => {
+        const book = bookWith({ comment: '〔本书要求〕', content: '【排纲要求】\n旧\n\n【正文要求】\n', disable: true });
+        assert.deepEqual(readRules(book), rules({ plan: '旧' }));
+        assert.equal(applyRules(book, { plan: '旧' }), 'updated');
+        assert.equal(book.entries[0].comment, BOOK_RULES_TITLE);
         assert.equal(Object.keys(book.entries).length, 1);
     });
 
@@ -67,7 +91,7 @@ describe('applyRules', () => {
         assert.equal(applyRules(book, { plan: ' 甲 ' }), 'unchanged');
     });
 
-    test('两栏都清空就删掉条目', () => {
+    test('全部清空就删掉条目', () => {
         const book = bookWith({ comment: '主角' }, { comment: BOOK_RULES_TITLE, content: '甲', disable: true });
         assert.equal(applyRules(book, { plan: ' ', write: '' }), 'removed');
         assert.equal(findRulesEntry(book), null);
@@ -76,17 +100,17 @@ describe('applyRules', () => {
 });
 
 describe('keepRules', () => {
-    test('整本替换时保留目标书现在的要求，不用工作副本里的旧版', () => {
+    test('整本替换时保留目标书现在的设置，不用工作副本里的旧版', () => {
         const working = bookWith({ comment: '主角', content: '新' }, { comment: BOOK_RULES_TITLE, content: formatRules({ plan: '快照时的旧要求' }), disable: true });
         const current = bookWith({ comment: BOOK_RULES_TITLE, content: formatRules({ plan: '现在的要求' }), disable: true });
         const merged = keepRules(working, current);
-        assert.deepEqual(readRules(merged), { plan: '现在的要求', write: '' });
+        assert.deepEqual(readRules(merged), rules({ plan: '现在的要求' }));
         assert.equal(Object.values(merged.entries).filter(entry => entry.comment === BOOK_RULES_TITLE).length, 1);
         assert.equal(readRules(working).plan, '快照时的旧要求', '不改原对象');
     });
 
-    test('目标书没有要求时，工作副本里的也去掉（作者已经清空了）', () => {
-        const working = bookWith({ comment: BOOK_RULES_TITLE, content: '旧', disable: true });
+    test('工作副本里是旧名字的条目也去掉', () => {
+        const working = bookWith({ comment: '〔本书要求〕', content: '旧', disable: true });
         assert.equal(findRulesEntry(keepRules(working, bookWith())), null);
     });
 });
@@ -95,14 +119,30 @@ describe('withPlanRules', () => {
     const template = '指令说明\n格式\n收章｜\n\n【卷号】\n\n【本卷主线或调整】\n';
 
     test('插在第一个填写栏之前，带落实到章节卡的说明', () => {
-        const text = withPlanRules(template, '每卷一段扮猪吃虎');
+        const text = withPlanRules(template, rules({ plan: '每卷一段扮猪吃虎' }));
         assert.equal(text, `指令说明\n格式\n收章｜\n\n${text.match(/【本书排纲要求】[^\n]*\n每卷一段扮猪吃虎/)[0]}\n\n【卷号】\n\n【本卷主线或调整】\n`);
         assert.match(text, /必达或重场/);
         assert.match(text, /以调整为准/);
     });
 
-    test('没有要求时原样返回', () => {
-        assert.equal(withPlanRules(template, '  '), template);
+    test('定位按节奏给出主线章节的比例', () => {
+        const text = withPlanRules(template, rules({ focus: '感情一点点变近', pace: '舒缓', structure: '单元' }));
+        assert.match(text, /【本书定位】[^\n]*\n核心看点：感情一点点变近\n节奏：舒缓。主线推进的章节约占三成/);
+        assert.match(text, /结构：单元。/);
+        assert.ok(text.indexOf('【本书定位】') < text.indexOf('【卷号】'));
+    });
+
+    test('结构选长线时不多写一行', () => {
+        assert.doesNotMatch(withPlanRules(template, rules({ pace: '紧凑', structure: '长线' })), /结构：/);
+    });
+
+    test('传字符串时当作只有排纲要求', () => {
+        assert.match(withPlanRules(template, '甲'), /【本书排纲要求】.*\n甲/);
+    });
+
+    test('什么都没设时原样返回', () => {
+        assert.equal(withPlanRules(template, rules({ plan: '  ' })), template);
+        assert.equal(positionText(rules()), '');
     });
 
     test('没有填写栏时接在最后', () => {
@@ -127,12 +167,82 @@ describe('正文注入', () => {
 describe('别的流程不把它当普通条目', () => {
     const entry = { comment: BOOK_RULES_TITLE, content: '甲', disable: true, constant: false, key: [] };
 
-    test('不算退役条目', () => {
+    test('不算退役条目（新旧名字都是）', () => {
         assert.equal(isRetired(entry), false);
+        assert.equal(isRetired({ ...entry, comment: '〔本书要求〕' }), false);
         assert.equal(isRetired({ comment: '旧人物', disable: true }), true);
     });
 
     test('不进人物条目更新', () => {
         assert.equal(isLoreEntry(entry), false);
+    });
+});
+
+describe('新建世界书带出本书设置', async () => {
+    const { proposedEntries } = await import('../book-workflow.js');
+    const base = { foundation: '核心', lore: [{ title: '王浩', keywords: ['王浩'], content: '发小' }], outline: '## 第一卷' };
+
+    test('settings 有内容时多一条停用的本书设置', () => {
+        const entries = proposedEntries(JSON.stringify({ ...base, settings: { focus: '感情', pace: '舒缓', structure: '', plan: '每章 3000 字', write: '' } }));
+        const entry = entries.find(item => item.title === BOOK_RULES_TITLE);
+        assert.equal(entry.disable, true);
+        assert.equal(entry.constant, false);
+        assert.deepEqual(entry.keys, []);
+        assert.deepEqual(parseRules(entry.content), rules({ focus: '感情', pace: '舒缓', plan: '每章 3000 字' }));
+    });
+
+    test('没有 settings 或全空时不建，也不报错', () => {
+        assert.equal(proposedEntries(JSON.stringify(base)).some(item => item.title === BOOK_RULES_TITLE), false);
+        assert.equal(proposedEntries(JSON.stringify({ ...base, settings: { focus: ' ' } })).some(item => item.title === BOOK_RULES_TITLE), false);
+    });
+
+    test('lore 里冒出本书设置的名字算格式错误', () => {
+        assert.throws(() => proposedEntries(JSON.stringify({ ...base, lore: [{ title: BOOK_RULES_TITLE, keywords: [], content: '甲' }] })));
+    });
+});
+
+describe('审稿带上本书设置', async () => {
+    const { buildReviewRequest, REVIEW_INSTRUCTIONS } = await import('../discussion.js');
+
+    test('定位、正文要求、本卷写法有就带，没有就不出这几个键', () => {
+        const book = bookWith({ comment: BOOK_RULES_TITLE, content: formatRules({ write: '对白短句' }), disable: true });
+        const withAll = JSON.parse(buildReviewRequest(book, '正文', '卡', [], '', { position: '节奏：舒缓', write: '对白短句', style: '女主视角' }).user);
+        assert.equal(withAll.本书定位, '节奏：舒缓');
+        assert.equal(withAll.本书正文要求, '对白短句');
+        assert.equal(withAll.本卷写法, '女主视角');
+        assert.equal(JSON.stringify(withAll.作品设定).includes('对白短句'), false, '停用条目不当常驻设定');
+        const bare = JSON.parse(buildReviewRequest(book, '正文', '卡').user);
+        assert.equal('本书定位' in bare, false);
+    });
+
+    test('审稿规则区分读者未知和角色未知', () => {
+        assert.match(REVIEW_INSTRUCTIONS, /「读者未知」/);
+        assert.match(REVIEW_INSTRUCTIONS, /「角色未知」的是读者已经知道/);
+        assert.match(REVIEW_INSTRUCTIONS, /节奏舒缓的书，推进慢、冲突少不算问题/);
+    });
+});
+
+describe('规划提示词对各类书都成立', async () => {
+    const { PLAN_PROMPT_SETS } = await import('../plan-prompts.js');
+    const all = Object.values(PLAN_PROMPT_SETS).flatMap(set => set.items.map(item => item.text)).join('\n');
+
+    test('每卷栏目有支线和写法，冲突升级几栏只给冲突为主的书', () => {
+        const skeleton = PLAN_PROMPT_SETS.newbook.items.find(item => item.key === 'skeleton').text;
+        assert.match(skeleton, /\n支线｜/);
+        assert.match(skeleton, /\n写法｜/);
+        assert.match(skeleton, /冲突为主、节奏紧凑的书，再加三栏/);
+        assert.doesNotMatch(skeleton, /\n压力｜/);
+    });
+
+    test('不再逼出反派、不再按爽点间隔挑刺', () => {
+        assert.doesNotMatch(all, /对手太弱|爽点间隔太长|主要对手/);
+    });
+
+    test('定案汇总带本书定位、写作要求、人物戏份、信息差，分卷不压缩', () => {
+        for (const key of ['newbook', 'borrow']) {
+            const digest = PLAN_PROMPT_SETS[key].items.find(item => item.key === 'digest').text;
+            for (const mark of ['【本书定位】', '【写作要求】', '【人物戏份】', '【信息差】', '不要压缩']) assert.ok(digest.includes(mark), `${key} 缺 ${mark}`);
+            assert.equal((digest.match(/【未定】/g) ?? []).length, 1, `${key} 的【未定】只出现一次`);
+        }
     });
 });

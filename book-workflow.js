@@ -3,12 +3,19 @@ import { activeChat, worldRequest } from './world-state.js';
 
 import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
 import { chatTitle, isDefaultChatName, uniqueChatName } from './chatname.js';
+import { BOOK_RULES_TITLE, formatRules, hasRules, isRulesTitle } from './book-rules.js';
 
 export { OUTLINE_KEY };
 
+// settings 进本书设置（停用条目，插件在排纲、审稿、写正文时各取各的），不进常驻的 foundation：
+// 写作要求塞进 foundation 会挤掉世界设定（800 字上限），而且排纲要求每章都发出去，模型会章章往上写。
+// 人物条目只写登场时成立的设定：条目按关键词调出，写着「第八卷当伴郎」的话，写第一卷时模型就会提前暗示。
+// 暗线分「读者未知 / 角色未知」：读者先知道、角色后知道的书（戏剧反讽），只标「未揭示」会被审稿当成提前泄底
 export const BUILD_BOOK_INSTRUCTIONS = `把作者已经确认的小说资料提炼成可用于长篇创作的世界书。忠实保留已确定的姓名、关系、规则、条件、代价和分卷安排。推测、候选方案、模糊信息和未确认的细节保持空白。计划中的情节一律作为计划。
-只返回 JSON 对象，结构如下：{"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":""}。
-foundation 是常用的少量设定，写核心前提、稳定世界规则和题材基调，每项一两句，全文 800 字以内（它每次请求都会发送，具体设定放进 lore）。lore 按人物、地点、组织、能力等拆成精简条目，title 是条目名；keywords 只用全名和独特的别名，不用单字，不用「师父」「长老」「少年」这类泛称（关键词出现在对话里时条目才会被调出，泛称会让它每章都误触发）；content 写这个条目已确认的设定：身份、实力境界、立场、人际关系、持有的重要物品、长期目标等会持续一段时间的内容，300 字以内。outline 是单独的总纲和分卷计划，按卷保留已确定的关键节点、承接和收卷状态；资料只规划到第 N 卷、又没说全书在那里结束时，在最后写一行「第N卷之后：待定」，不要替作者补结局。没有资料的字段可用空字符串或空数组。`;
+只返回 JSON 对象，结构如下：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":""}。
+settings 是本书设置，插件只在排纲、审稿、写正文的对应位置使用：focus 写核心看点（读者追这本书图什么）；pace 只能填「紧凑」「张弛」「舒缓」之一，资料没定就留空；structure 只能填「长线」「单元」「混合」之一，没定就留空；plan 写排章节时要落实的要求（每章字数、每卷都要有的情节、篇幅比例等）；write 写每一章都适用的写法要求（视角、文风、禁写的内容等），只有某几章才需要的不放这里。资料没提到的留空，原有的措辞尽量保留。
+foundation 是常用的少量设定，写核心前提、稳定世界规则和题材基调，每项一两句，全文 800 字以内（它每次请求都会发送，具体设定放进 lore，写作要求放进 settings）。lore 按人物、地点、组织、能力等拆成精简条目，title 是条目名；keywords 只用全名和独特的别名，不用单字，不用「师父」「长老」「少年」这类泛称（关键词出现在对话里时条目才会被调出，泛称会让它每章都误触发）；content 写这个条目登场时就已成立的设定：身份、实力境界、立场、人际关系、性格和说话方式、持有的重要物品、长期目标等会持续一段时间的内容，300 字以内。人物之后会经历什么（第几卷做什么、和谁走到一起、结局）不写进条目，写进 outline 对应的卷：条目在写正文时会被调出，写进去模型就会提前写出后面的事。
+outline 是单独的总纲和分卷计划。开头写全书主线（有时间线就带上），然后按卷写，保留资料里每卷的栏目和细节（目标、主线、看点、支线、人物、伏笔、写法、钩子等），不要压缩成几句；人物在各卷的戏份写进对应卷的支线或人物栏。暗线和信息差写在对应的卷里，注明是「读者未知」（读者和角色都还不知道，揭开之前正文不能写出来）还是「角色未知」（读者已经知道，只是角色还不知道，正文可以按安排让读者先看到），并写明在哪一卷揭开。资料只规划到第 N 卷、又没说全书在那里结束时，在最后写一行「第N卷之后：待定」，不要替作者补结局。没有资料的字段可用空字符串或空数组。`;
 
 // 借设定开新书：定案汇总里会有一节【从原作删掉的】，列的是明确不要的设定，拆条目时要跳过，不然会被当成设定写进去
 export const BORROW_BUILD_NOTE = `补充：这本书借用了另一部小说的设定并做了改造。资料里如果有「从原作删掉的」一节，那些是作者明确不要的设定，不要写进任何条目；资料里如果还夹着原作的设定素材，只按定案写。`;
@@ -38,13 +45,18 @@ export function proposedEntries(response) {
         const content = item.content.trim();
         // 单字关键词几乎每章都会误触发，和定稿、续写时的条目一样丢掉；一个都不剩时退回用条目名
         const keys = [...new Set(item.keywords.filter(key => typeof key === 'string').map(key => key.trim()).filter(key => [...key].length >= 2))];
-        if (title === '当前剧情状态' || title === '全书总纲') {
+        if (title === '当前剧情状态' || title === '全书总纲' || isRulesTitle(title)) {
             throw new Error('生成结果把剧情进度或总纲放进了设定条目，请重新生成。');
         }
         if (title && content) entries.push({ title, content, keys: keys.length ? keys : [title], constant: false });
     }
     if (data.outline.trim()) {
         entries.push({ title: OUTLINE_TITLE, content: `${OUTLINE_PREFIX}${data.outline.trim()}`, keys: [OUTLINE_KEY], constant: false });
+    }
+    // settings 可以没有（模型漏了、或者资料里确实没定位和要求）：本书设置之后还能在弹窗里补，不为它整个重来
+    const settings = data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) ? data.settings : null;
+    if (settings && hasRules(settings)) {
+        entries.push({ title: BOOK_RULES_TITLE, content: formatRules(settings), keys: [], constant: false, disable: true });
     }
     if (!entries.length) throw new Error('资料中没有生成可用条目，请补充已经确认的设定或大纲。');
     return entries;
@@ -105,6 +117,8 @@ export async function createNovelBook(getContext, chat, requestedName, entries) 
             addMemo: true,
             matchWholeWords: false,
             displayIndex: entry.uid,
+            // 本书设置是停用条目：酒馆不自动发，插件在排纲、写正文时自己取
+            ...(spec.disable ? { disable: true } : {}),
             ...(spec.keys.includes(OUTLINE_KEY) ? { scanDepth: 1, preventRecursion: true, excludeRecursion: true } : {}),
         });
     }

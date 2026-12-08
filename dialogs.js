@@ -39,6 +39,19 @@ export function findReplanReply(context, from) {
     return found && found.parsed.cards[0]?.number === from ? found : null;
 }
 
+/**
+ * 新排的回复叠到已存的大纲上：卡按章号合并（前面已定稿的留着），目标、写法、安排新回复里有就用新的。
+ * 重排回复的安排只写了第 N 章往后，但旧安排里前面那部分已经写完了，用新的不丢东西
+ */
+function mergedOutline(base, parsed) {
+    return {
+        goal: parsed.goal || base.goal,
+        style: parsed.style || base.style,
+        arrange: parsed.arrange || base.arrange,
+        cards: mergeCards(base.cards, parsed.cards, base.archivedThrough),
+    };
+}
+
 export async function showOutlineDialog(getContext, notice) {
     const context = getContext();
     const chat = activeChat(context);
@@ -74,8 +87,8 @@ export async function showOutlineDialog(getContext, notice) {
     volumeInput.value = saved.volume ?? (found ? volumeNumberIn(found.text) ?? '' : '');
     archivedInput.value = saved.archivedThrough;
     text.value = replan
-        ? outlineText({ goal: replan.parsed.goal || saved.goal, cards: mergeCards(saved.cards, replan.parsed.cards, saved.archivedThrough) })
-        : saved.cards.length ? outlineText(saved) : found ? outlineText({ goal: found.parsed.goal, cards: found.parsed.cards }) : '';
+        ? outlineText(mergedOutline(saved, replan.parsed))
+        : saved.cards.length ? outlineText(saved) : found ? outlineText(found.parsed) : '';
     status.textContent = replan ? `已载入从第 ${saved.replanFrom} 章起重排的大纲，前面已定稿的章节卡保留，核对后保存。`
         : saved.cards.length ? '已保存的大纲。' : found ? '已从最近的排纲回复载入，核对后保存。' : '没找到排纲回复：先用「开卷排纲」让 AI 排好，或把大纲按格式贴进来。';
 
@@ -86,6 +99,8 @@ export async function showOutlineDialog(getContext, notice) {
         return {
             volume: Number.isInteger(volume) && volume > 0 ? volume : null,
             goal: parsed.goal,
+            style: parsed.style,
+            arrange: parsed.arrange,
             cards: parsed.cards,
             archivedThrough: Number.isInteger(archived) && archived > 0 ? archived : 0,
         };
@@ -111,7 +126,7 @@ export async function showOutlineDialog(getContext, notice) {
             for (const value of [`第${card.number}章${card === next ? ' ▶' : ''}`, card.title, card.must, cardWords(card) ? `约${cardWords(card)}` : '—', card.end]) row.append(el('td', '', value));
             table.append(row);
         }
-        preview.append(el('p', 'novel-workflow-hint', `解析出 ${volume.cards.length} 章${volume.goal ? '，含本卷目标' : '，没有本卷目标'}。${next ? `下一章：第${next.number}章` : '全部已定稿'}`), table);
+        preview.append(el('p', 'novel-workflow-hint', `解析出 ${volume.cards.length} 章${volume.goal ? '，含本卷目标' : '，没有本卷目标'}${volume.style ? '和本卷写法（写每章时都会带上）' : ''}。${next ? `下一章：第${next.number}章` : '全部已定稿'}`), table);
     }
 
     for (const input of [text, volumeInput, archivedInput]) input.addEventListener('input', renderPreview);
@@ -123,7 +138,7 @@ export async function showOutlineDialog(getContext, notice) {
             return;
         }
         const base = readVolume(getContext());
-        text.value = outlineText({ goal: latest.parsed.goal || base.goal, cards: mergeCards(base.cards, latest.parsed.cards, base.archivedThrough) });
+        text.value = outlineText(mergedOutline(base, latest.parsed));
         if (!volumeInput.value) volumeInput.value = volumeNumberIn(latest.text) ?? '';
         status.textContent = '已载入，核对后保存。';
         renderPreview();
@@ -317,7 +332,7 @@ export async function showGuideDialog(getContext) {
             <li><b>开书讨论</b>：在聊天里和 AI 聊想写什么。不知道怎么聊，就点输入框上方「规划提示词」，按阶段一个个填进输入框再发送。</li>
             <li>聊定了点<b>「新建小说世界书」</b>：AI 先整理出定案，再拆成世界书条目，确认后创建并绑定，然后点「开第一卷」。</li>
             <li>在第一卷的新对话里：<b>「开卷排纲」</b>→ 发送 →<b>「本卷大纲」</b>保存。</li>
-            <li>每卷都要交代的要求（每章多少字、推进节奏、主角别太强……）写进面板第 1 组<b>「本书要求」</b>，之后每次开卷排纲自动带上，不用每卷重写。</li>
+            <li>这本书的定位（核心看点、节奏、结构）和每卷都要交代的要求（每章多少字、主角别太强……）在面板第 1 组<b>「本书设置」</b>：新建世界书时按讨论自动填好，之后每次开卷排纲自动带上，不用每卷重写。</li>
             <li>每一章：<b>「写本章」</b>→ 发送 →（可选）「独立审稿」→<b>「定稿归档」</b>。也可以用「自动写本卷」一章接一章自动写。</li>
             <li>一卷写完：<b>「收卷」</b>→<b>「开下一卷」</b>。</li>
         </ol>

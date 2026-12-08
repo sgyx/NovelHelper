@@ -55,12 +55,17 @@ const CARRY_RULE = '开头先接住上一章的结尾：上一章停在动作或
 const templates = {
     // 调整必须写明优先于总纲：开卷时想改本卷剧情，总纲里本卷的旧计划还在，
     // 只说「总纲没有本卷时听调整」的话，两边冲突时模型会各取一半。
+    // 先写【本卷安排】再排卡：直接逐章排的话，模型会用最少的章数把主线节点走完，支线和配角戏没有位置。
+    // 先定章数、主线节点个数和每条支线落在哪几章，主线节点之间剩下的章节就只能拿支线去填
     '开卷排纲': `${OUTLINE_KEY}
 参考世界书里的总纲、已定稿事实和下方补充资料，为指定卷制定分章大纲。前卷留下的必要事项安排到具体章节；本卷不处理的写进【暂留】。
 【本卷主线或调整】是作者最新的决定，优先于总纲：和总纲里本卷的计划冲突时按调整来，被调整掉的安排不要再排进章节卡；调整没提到的部分照总纲。总纲里没有本卷计划时，以【本卷主线或调整】为准。除非总纲或【本卷主线或调整】明确写着本卷是全书结局，不要收束全部主线。
+先定篇幅再排章：章数按【本卷章数】，没填时按总纲里本卷的分量和本书节奏自己定。主线节点只排本卷真正要发生的事，不要为了推进把后面卷的事提前做掉。主线节点之间的章节，安排总纲里本卷的支线、配角戏、人物关系的推进和日常；每条支线在本卷有起有落，不要连续很多章只推主线。这些章节也要有具体事件和变化，不是过场。
 篇幅随戏剧分量安排：「字数」写全章目标字数；「重场」逐个写出重场并标注约多少字，重场加上过场大致等于全章字数。
 严格按下面的格式输出全卷，不要改字段名，不要用表格，每章之间空一行：
 【本卷目标】一两句话
+【本卷写法】写这一卷正文时要一直注意的写法（视角安排、哪条线详写哪条略写、年代细节等），从总纲里本卷的「写法」和作者的要求里摘，没有就写「无」
+【本卷安排】先写一行「共N章，主线节点M个」，再每条一行：主线节点分别在第几章；每条支线、配角线从哪一步走到哪一步、落在哪几章。每行以线名开头，例如「主线：……（第3、9章）」
 【暂留】本卷不处理的前卷事项，没有就写「无」
 第1章｜章名
 承接｜
@@ -70,6 +75,8 @@ const templates = {
 收章｜
 
 【卷号】
+
+【本卷章数】
 
 【本卷主线或调整】
 
@@ -321,7 +328,7 @@ async function readWriteRules(context, rulesBook, boundName, boundData) {
     try {
         return readRules(rulesBook === boundName ? boundData : await readBook(context, rulesBook)).write;
     } catch (error) {
-        console.warn('[novel-writing-workflow] 读取本书要求失败，正文注入暂不带它。', error);
+        console.warn('[novel-writing-workflow] 读取本书设置失败，正文注入暂不带它。', error);
         return null;
     }
 }
@@ -500,18 +507,18 @@ async function outlineTemplate(volume) {
 }
 
 /**
- * 本书排纲要求。每次现读世界书：作者刚在弹窗里改完就排纲，用缓存会带上旧的。
+ * 本书设置（定位 + 排纲要求）。每次现读世界书：作者刚在弹窗里改完就排纲，用缓存会带上旧的。
  * 只读对话绑定的作品书（重写副本按主书读）；读失败时提醒一句、照常插入指令，不挡排纲。
  */
 async function planRules() {
     const context = getContext();
     const name = context.chatMetadata?.[METADATA_KEY];
-    if (!name) return '';
+    if (!name) return {};
     try {
-        return readRules(await readBook(context, baseBookName(name))).plan;
+        return readRules(await readBook(context, baseBookName(name)));
     } catch (error) {
-        notice(`读取本书要求失败，这次的排纲指令里没带上：${error.message || error}`, 'warning');
-        return '';
+        notice(`读取本书设置失败，这次的排纲指令里没带上：${error.message || error}`, 'warning');
+        return {};
     }
 }
 
@@ -519,7 +526,7 @@ async function openBookRules() {
     try {
         await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus() });
     } catch (error) {
-        notice(error.message || '无法打开本书要求。', 'error');
+        notice(error.message || '无法打开本书设置。', 'error');
     }
 }
 

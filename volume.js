@@ -62,37 +62,79 @@ function cleanLine(line) {
     return line.replace(/\*\*/g, '').replace(/^\s*(?:#{1,6}|[-*•>]|\d+[.、])\s*/, '').trim();
 }
 
+// 章节卡前面的几栏。本卷目标只取一行（旧行为）；写法和安排可以写好几行，一直读到下一栏或第一张卡
+const HEAD_FIELDS = [
+    ['本卷目标', 'goal'],
+    ['本卷写法', 'style'],
+    ['本卷安排', 'arrange'],
+    ['暂留', 'hold'],
+];
+const HEAD_LABELS = HEAD_FIELDS.map(([label]) => label).join('|');
+// 带【】的照认；不带括号的要紧跟分隔符或空格，免得「本卷安排得很紧」这种句子被当成栏目
+const HEAD_RE = new RegExp(`^(?:【(${HEAD_LABELS})】|(${HEAD_LABELS})(?=[\\s｜|:：]))\\s*[｜|:：]?\\s*(.*)$`);
+const EMPTY_HEAD = /^(?:无|没有|暂无)[。.]?$/;
+
 /**
  * 把排纲回复解析成章节卡。格式按「开卷排纲」模板约定，但对模型常见的走样宽容：
  * Markdown 标题、加粗、全角/半角分隔符、「必达事件」这类加长的字段名都认。
  * 一张卡至少要有章号和「必达」，否则不算（防止把正文里提到的「第三章」当成卡）。
  */
 export function parseOutline(text) {
-    const lines = String(text ?? '').split('\n').map(cleanLine);
+    const rawLines = String(text ?? '').split('\n');
+    const lines = rawLines.map(cleanLine);
     const cards = [];
-    let goal = '';
+    const head = { goal: '', style: [], arrange: [] };
+    let headField = null;
     let current = null;
     let lastField = null;
     const headRe = new RegExp(`^第\\s*(${NUMBER})\\s*章\\s*(?:[｜|:：\\s]\\s*(.*))?$`);
-    for (const line of lines) {
+    const isField = line => {
+        const field = line.match(/^([^｜|:：]{1,10})[｜|:：]/);
+        return Boolean(field && FIELDS.some(([label]) => field[1].includes(label)));
+    };
+    // 【本卷安排】里常有「第3章：主线节点……」这种行，长得和卡头一样。
+    // 只有后面几行里紧跟着承接、必达这类字段的，才是真的卡头
+    const isCardHead = index => {
+        for (let next = index + 1; next < Math.min(lines.length, index + 4); next++) {
+            if (!lines[next]) continue;
+            return isField(lines[next]);
+        }
+        return false;
+    };
+    lines.forEach((line, index) => {
         if (!line) {
             // 空行结束字段续写：否则大纲后面的「以上供参考」之类会被拼进最后一章的收章。
             lastField = null;
-            continue;
+            return;
         }
-        const goalMatch = line.match(/^【?本卷目标】?\s*[｜|:：]?\s*(.+)$/);
-        if (goalMatch && !current) {
-            goal = goalMatch[1].trim();
-            continue;
+        if (!current) {
+            const headMatch = line.match(HEAD_RE);
+            if (headMatch) {
+                const label = headMatch[1] ?? headMatch[2];
+                headField = HEAD_FIELDS.find(([name]) => name === label)[1];
+                const value = headMatch[3].trim();
+                if (headField === 'goal') {
+                    head.goal = value;
+                    headField = null;
+                } else if (headField !== 'hold' && value) {
+                    head[headField].push(value);
+                }
+                return;
+            }
         }
-        const head = line.match(headRe);
-        if (head && parseNumber(head[1]) !== null) {
-            current = { number: parseNumber(head[1]), title: (head[2] ?? '').trim(), carry: '', must: '', scene: '', words: '', end: '' };
+        const cardHead = line.match(headRe);
+        if (cardHead && parseNumber(cardHead[1]) !== null && (current || !headField || isCardHead(index))) {
+            current = { number: parseNumber(cardHead[1]), title: (cardHead[2] ?? '').trim(), carry: '', must: '', scene: '', words: '', end: '' };
             cards.push(current);
             lastField = null;
-            continue;
+            headField = null;
+            return;
         }
-        if (!current) continue;
+        if (!current) {
+            // 写法、安排的续行保留原样（列表符号、缩进），存下来作者在本卷大纲里看到的还是模型排的样子
+            if (headField && headField !== 'hold') head[headField].push(rawLines[index].trimEnd());
+            return;
+        }
         const field = line.match(/^([^｜|:：]{1,10})[｜|:：]\s*(.*)$/);
         const key = field && FIELDS.find(([label]) => field[1].includes(label));
         // 「重场一：…」「重场2：…」这类逐条写法：字段名带了序号，是同一栏的下一条，接在后面而不是整栏覆盖
@@ -106,12 +148,18 @@ export function parseOutline(text) {
             // 字段内容换行续写的情况。
             current[lastField] += `\n${line}`;
         }
-    }
+    });
     // 字数栏解析成数字；没有字数栏的旧格式从重场描述里认，认不出就是 null（不限制篇幅）。
     for (const card of cards) card.words = parseWords(card.words) ?? cardWords({ scene: card.scene });
     const seen = new Set();
+    const block = items => {
+        const value = items.join('\n').trim();
+        return EMPTY_HEAD.test(value) ? '' : value;
+    };
     return {
-        goal,
+        goal: head.goal,
+        style: block(head.style),
+        arrange: block(head.arrange),
         cards: cards.filter(card => card.must && !seen.has(card.number) && seen.add(card.number)).sort((a, b) => a.number - b.number),
     };
 }
@@ -120,6 +168,8 @@ export function parseOutline(text) {
 // stateHistory：定稿覆盖剧情状态之前的旧版本，最多留 STATE_HISTORY 份，用来回滚。
 export const STATE_HISTORY = 5;
 
+// style：本卷写法（视角、详略、年代细节），写这一卷每章都注入。arrange：本卷安排（章数、主线节点、各支线落在哪几章），
+// 只是排卡时的分配草稿，存着给作者在本卷大纲里看、回退重排时参考，不注入正文。
 // closed：已收卷。previousEnding：上一卷最后一章的结尾原文，开新卷时带过来，写第一章时注入。
 // startedThrough：开卷时的进度。续写卷从原作最后一章算起（比如 12），不是 0。
 // journal：本卷每次定稿的撤销记录（见 history.js），卷内回退靠它精确撤销。
@@ -128,7 +178,7 @@ export const STATE_HISTORY = 5;
 // rewrite：重写某一卷的对话才有，见 rewrite.js。epoch：开卷时这本书的合并次数，见 history.js 的 supersededBy。
 export function emptyVolume() {
     return {
-        volume: null, goal: '', cards: [], archivedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
+        volume: null, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
         role: '', continuation: null, borrowed: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
     };
 }
@@ -139,6 +189,8 @@ export function readVolume(context) {
     return {
         volume: Number.isInteger(saved.volume) ? saved.volume : null,
         goal: typeof saved.goal === 'string' ? saved.goal : '',
+        style: typeof saved.style === 'string' ? saved.style : '',
+        arrange: typeof saved.arrange === 'string' ? saved.arrange : '',
         cards: Array.isArray(saved.cards) ? saved.cards : [],
         archivedThrough: Number.isInteger(saved.archivedThrough) ? saved.archivedThrough : 0,
         summaries: saved.summaries && typeof saved.summaries === 'object' && !Array.isArray(saved.summaries) ? saved.summaries : {},
@@ -193,7 +245,14 @@ export function formatCard(volume, card) {
 /** 存好的章节卡写回「开卷排纲」的格式，供「本卷大纲」弹窗编辑后再解析回来。 */
 export function outlineText(volume) {
     const blocks = volume.cards.map(card => [`第${card.number}章｜${card.title}`, ...cardFields(card)].join('\n'));
-    return [volume.goal ? `【本卷目标】${volume.goal}` : '', ...blocks].filter(Boolean).join('\n\n');
+    return [
+        [
+            volume.goal ? `【本卷目标】${volume.goal}` : '',
+            volume.style ? `【本卷写法】${volume.style}` : '',
+            volume.arrange ? `【本卷安排】\n${volume.arrange}` : '',
+        ].filter(Boolean).join('\n'),
+        ...blocks,
+    ].filter(Boolean).join('\n\n');
 }
 
 /** 上一卷结尾只在本卷还没定稿任何章节时注入：排纲和写第一章需要衔接，之后就是浪费上下文。 */
@@ -230,6 +289,8 @@ export function injectionText(volume, extra = '') {
     return [
         ...(ending ? [ending, ''] : []),
         head,
+        // 本卷写法每章都要：视角、详略这类要求不在章节卡上，只带一次的话写到中间就忘了
+        ...(volume.style ? [`本卷写法：${volume.style}`] : []),
         volume.archivedThrough ? `已定稿至第${volume.archivedThrough}章。` : '本卷尚未定稿任何章节。',
         '当前章节卡：',
         formatCard(volume, card),
@@ -279,9 +340,11 @@ export function replanPrompt(volume, from) {
         .map(card => `第${card.number}章${card.title ? ` ${card.title}` : ''}：${String(volume.summaries?.[card.number] ?? '').trim() || card.must}`);
     return `${OUTLINE_KEY}
 本卷从第${from}章起重新排纲：第${from}章往后原来的章节已经作废。参考世界书里的总纲、剧情状态（已倒回第${from - 1}章结束时）和下面的已定稿章节摘要，按本卷目标和【调整】重新排第${from}章到本卷结束的章节卡，章号从第${from}章起编。
+原本卷安排里还没写到的支线和配角线，调整没提到的照样排进去，不要只剩主线。
 篇幅随戏剧分量安排：「字数」写全章目标字数；「重场」逐个写出重场并标注约多少字，重场加上过场大致等于全章字数。
 严格按下面的格式输出，不要改字段名，不要用表格，每章之间空一行：
 【本卷目标】一两句话（沿用原目标，或按调整修改）
+【本卷安排】第${from}章往后的安排：每条一行，以线名开头，写主线节点和各支线落在哪几章
 第${from}章｜章名
 承接｜
 必达｜
@@ -290,6 +353,9 @@ export function replanPrompt(volume, from) {
 收章｜
 
 【原本卷目标】${volume.goal || '（没有）'}
+
+【原本卷安排】
+${volume.arrange || '（没有）'}
 
 【已定稿章节摘要】
 ${done.join('\n') || '（本卷还没有已定稿章节）'}

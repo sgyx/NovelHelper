@@ -6,7 +6,7 @@
 // 暗线和未揭示的真相只进总纲、不进条目：条目在写正文时会被调出，写进去模型就会提前泄底。
 import { OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE } from './history.js';
-import { BOOK_RULES_TITLE } from './book-rules.js';
+import { isRulesTitle } from './book-rules.js';
 import { isLoreEntry } from './lore.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { segmentedOutline } from './outline-patch.js';
@@ -17,8 +17,8 @@ const titleOf = entry => String(entry?.comment ?? '').trim();
 export function isRetired(entry) {
     if (!entry || entry.constant) return false;
     const title = titleOf(entry);
-    // 本书要求是停用条目，但它是插件自己的设置，不是退役的人物，不能出现在「恢复退役条目」里
-    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE, BOOK_RULES_TITLE].includes(title) || REVIEW_TITLE_RE.test(title)) return false;
+    // 本书设置是停用条目，但它是插件自己的设置，不是退役的人物，不能出现在「恢复退役条目」里
+    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE].includes(title) || isRulesTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
     return Boolean(entry.disable || entry[FULL_CONTENT_FIELD]);
 }
 
@@ -43,14 +43,14 @@ ${patch ? `1. outline：不要输出整份总纲。现有总纲已由插件按�
      · 已经写完的卷（第${written}卷及以前）不要写，插件不会改它们；原总纲把这些卷写成了全书结局的，在 conflicts 里提一句。
      · 现有总纲里已有、还没写的卷（第${written + 1}卷起）：讨论对它定了新安排的，以这一卷分段下的原文为底稿整段改写，旧安排直接替换，不要新旧并存；讨论改了某个人物的选择或走向时，后面受影响的卷也要各自给出改顺后的整段。讨论没提到的卷不要写。
      · 新规划的卷：整段写出，卷号接着往后编。
-     改写和新增的卷，每卷写主线目标、关键节点、承接哪些伏笔、收卷时的状态。没定下的写「待定」，不要自己补；讨论没说全书在哪里结束，就在最后一卷的末尾写一行「第N卷之后：待定」。暗线和还没揭开的真相写在对应的卷里，注明「未揭示」和计划在哪一卷揭开。分段里跟在某卷后面的暗线、结局等段落算这一卷的内容，改写这一卷时一并保留。
+     改写和新增的卷，按现有总纲每卷用的栏目写（目标、主线、看点、支线、人物、伏笔、写法、钩子等；现有总纲用的是别的栏目就沿用它的），支线和配角线也要写，写明承接哪些伏笔、收卷时的状态。没定下的写「待定」，不要自己补；讨论没说全书在哪里结束，就在最后一卷的末尾写一行「第N卷之后：待定」。暗线和还没揭开的真相写在对应的卷里，注明「读者未知」（读者和角色都不知道）或「角色未知」（读者已知、角色不知道），以及计划在哪一卷揭开。分段里跟在某卷后面的暗线、结局等段落算这一卷的内容，改写这一卷时一并保留。
    - remove：讨论明确决定删掉的、还没写的卷号（比如两卷合成一卷），没有就空数组。
    - head：总纲开头（第一卷之前的全书主线、核心冲突等）讨论改了的，给出完整的新开头；不用改就留空字符串。
 ` : `1. outline：修订后的完整总纲，分三种卷处理：
    - 已经写完的卷（第${written}卷及以前）保留原文，不要改；原总纲把第${written}卷或更早的卷写成全书结局的，改成那一卷的卷末状态。
    - 现有总纲里已经有、但还没写的卷（第${written + 1}卷起）：讨论里对它定了新安排的，按新安排改写这一卷的计划，旧安排直接替换掉，不要新旧并存，也不要在后面另写一份同卷号的计划；讨论里改了某个人物的选择或走向时，后面各卷受影响的安排也要跟着改顺。讨论没提到的卷和内容保留原文，任何一卷都不要漏掉。
    - 新规划的卷追加在后面。
-   改写和新增的卷，每卷写主线目标、关键节点、承接哪些伏笔、收卷时的状态。没定下的写「待定」，不要自己补；讨论没说全书在哪里结束，就在最后写一行「第N卷之后：待定」。暗线和还没揭开的真相写在对应的卷里，注明「未揭示」和计划在哪一卷揭开。
+   改写和新增的卷，按现有总纲每卷用的栏目写（目标、主线、看点、支线、人物、伏笔、写法、钩子等；现有总纲用的是别的栏目就沿用它的），支线和配角线也要写，写明承接哪些伏笔、收卷时的状态。没定下的写「待定」，不要自己补；讨论没说全书在哪里结束，就在最后写一行「第N卷之后：待定」。暗线和还没揭开的真相写在对应的卷里，注明「读者未知」（读者和角色都不知道）或「角色未知」（读者已知、角色不知道），以及计划在哪一卷揭开。
 `}2. created：讨论里定下的新人物、新地点、新组织等，只写登场前就成立的静态设定（身份、外貌、能力、立场、和已有人物的关系）；他们之后会遇到什么写进总纲，不写进条目。暗线和未揭示的真相也不写进条目（条目在写正文时会被调出，写进去会提前泄底）。title 不能和条目名单里已有的重名；keywords 只用全名和独特的别名，不用单字和泛称；每条 300 字以内。
 3. restore：讨论里决定回归的已退役条目（名单里标了「已停用」或「已缩成一行」的），写条目名。
 4. conflicts：新计划和已写事实冲突的地方（比如安排已经死去的人物再出场却没交代怎么回来），以及讨论推翻了旧安排、却没定下替代方案的地方（总纲里那里写成「待定」），每条一句话；没有就返回空数组。

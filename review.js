@@ -8,6 +8,8 @@ import { getRoute } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { buildRoutePicker } from './route-picker.js';
 import { formatCard, leadingChapter, nextCard, readVolume } from './volume.js';
+import { positionText, readRules } from './book-rules.js';
+import { baseBookName } from './backup-data.js';
 import { parseWords } from './wordcount.js';
 
 const GUIDE_LIMIT = 8000;
@@ -39,6 +41,18 @@ async function writingGuide(context, novelBook) {
     }
 }
 
+/** 本书设置在主书里（重写时对话绑的是工作副本）。读不到就不带，不挡审稿 */
+async function bookSettings(context, name, book) {
+    try {
+        const base = baseBookName(name);
+        const rules = readRules(base === name ? book : await readBook(context, base));
+        return { position: positionText(rules), write: rules.write };
+    } catch (error) {
+        console.warn('[novel-writing-workflow] 读取本书设置失败，审稿不带它。', error);
+        return {};
+    }
+}
+
 function routeLabel(context, taskId) {
     const { profileId } = getRoute(context, taskId);
     return profileId ? `「${findProfile(context, profileId)?.name ?? '已删除的配置'}」` : '当前连接';
@@ -56,7 +70,8 @@ export async function runReview(context, target, chapterText, cardText, signal =
     // 认不出正文章号时按进度当作下一章：审稿多半就是审刚写完、还没定稿的那章
     const number = leadingChapter(chapterText) ?? nextCard(volume)?.number ?? null;
     const future = futurePlan(book, volume, number);
-    const request = buildReviewRequest(book, chapterText, cardText, guide, future.text);
+    const settings = await bookSettings(context, target.name, book);
+    const request = buildReviewRequest(book, chapterText, cardText, guide, future.text, { ...settings, style: volume.style });
     const text = String(await runTask(context, 'review', { system: REVIEW_INSTRUCTIONS, user: request.user, signal, format: '按严重程度逐条列出问题（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。' })).trim();
     const extras = [`${request.related} 个相关条目`];
     extras.push(guide.length ? `${guide.length} 条写作规范` : '没有找到写作规范');

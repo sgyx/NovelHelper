@@ -879,8 +879,33 @@
 
 .novel-workflow-book-rules-field textarea {
     width: 100%;
-    min-height: 6.5rem;
+    min-height: 4.5rem;
     resize: vertical;
+}
+
+.novel-workflow-book-rules .novel-workflow-section {
+    display: grid;
+    gap: 0.5rem;
+}
+
+.novel-workflow-book-rules h4 {
+    margin: 0;
+}
+
+/* 节奏、结构两个下拉框并排，窄屏自动换行 */
+.novel-workflow-book-rules-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: 0.5rem;
+}
+
+.novel-workflow-book-rules-choice {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.novel-workflow-book-rules-choice select {
+    width: 100%;
 }
 
 .novel-workflow-book-rules .novel-workflow-actions .menu_button {

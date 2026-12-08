@@ -172,7 +172,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
                 user: JSON.stringify({ 书名: requestedName, 定案资料: source }),
                 json: true,
-                format: '只输出一个 JSON 对象：{"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":""}，不要任何其他文字。',
+                format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":""}，不要任何其他文字。',
             });
             assertWritingChat(chat, getContext());
             const specs = proposedEntries(generated);
@@ -182,10 +182,10 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             }
             rows = specs.map(spec => {
                 const label = document.createElement('label');
-                label.textContent = `${spec.title}｜${spec.constant ? '常驻' : spec.keys.join('、')}`;
+                label.textContent = `${spec.title}｜${spec.constant ? '常驻' : spec.disable ? '本书定位和写作要求，插件在排纲、写正文时取用' : spec.keys.join('、')}`;
                 const field = document.createElement('textarea');
                 field.className = 'text_pole';
-                field.rows = spec.title === STYLE_TITLE ? 6 : 3;
+                field.rows = spec.title === STYLE_TITLE || spec.disable ? 6 : 3;
                 field.value = spec.content;
                 field.addEventListener('input', refresh);
                 label.append(field);

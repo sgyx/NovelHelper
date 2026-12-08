@@ -1,76 +1,127 @@
-// 本书固定要求：作者对这一本书每卷都要重复交代的要求（每章多少字、推进节奏、主角别太强……）。
+// 本书设置：这本书的定位（核心看点、节奏、结构），以及作者每卷都要重复交代的要求。
 //
-// 分两栏，因为两类要求该出现的地方不同：
+// 定位决定后面几处提示词往哪边使劲：同一套排纲指令，爽文要的是主线推进快、隔几章一次回报，
+// 慢热言情要的是大部分篇幅给人物关系和日常。不按题材分版本（题材列不全，也框住作者），
+// 而是让作者用自己的话写「核心看点」，再从两个小选项里挑节奏和结构。
+//
+// 要求分两栏，因为两类要求该出现的地方不同：
 // - 排纲要求：只在开卷排纲 / 重排大纲时带上。「每卷要有一段扮猪吃虎」这类要求排纲时会落到某几章的章节卡上，
 //   写到那几章时章节卡本来就会注入；要是每章写正文都再提醒一遍，模型反而会章章都往这上面写。
 // - 正文要求：每章写正文都带上，只放每一章都成立的写法约束（能力分寸、对白风格）。默认留空。
 //
 // 存在作品世界书里一个停用条目：跟着这本书走（换书互不影响），整本书备份自然带上；
-// 停用是为了不让酒馆把它当普通条目每次发出去——两栏各自只在该出现的地方由插件插进去。
+// 停用是为了不让酒馆把它当普通条目每次发出去——各部分只在该出现的地方由插件插进去。
+// 1.1.0 时条目叫「〔本书要求〕」，只有两栏；旧条目照读，保存时改成新名字。
 //
 // 纯逻辑，不碰酒馆接口，方便单独测试；弹窗在 book-rules-dialog.js。
 
-export const BOOK_RULES_TITLE = '〔本书要求〕';
-const PLAN_MARK = '【排纲要求】';
-const WRITE_MARK = '【正文要求】';
+export const BOOK_RULES_TITLE = '〔本书设置〕';
+const LEGACY_TITLE = '〔本书要求〕';
+
+export const PACES = ['紧凑', '张弛', '舒缓'];
+export const STRUCTURES = ['长线', '单元', '混合'];
+
+// 顺序就是写进条目的顺序。单行的栏目标记和值写在同一行，多行的标记独占一行
+const SECTIONS = [
+    { key: 'focus', mark: '核心看点' },
+    { key: 'pace', mark: '节奏', inline: true },
+    { key: 'structure', mark: '结构', inline: true },
+    { key: 'plan', mark: '排纲要求' },
+    { key: 'write', mark: '正文要求' },
+];
+const MARK_RE = new RegExp(`^\\s*【(${SECTIONS.map(section => section.mark).join('|')})】(.*)$`);
+const KEYS = SECTIONS.map(section => section.key);
 
 function titleOf(entry) {
     return String(entry?.comment ?? '').trim();
 }
 
+/** 新旧两个名字都算本书设置。别的流程（退役、总览）跳过它时也用这个判断。 */
+export function isRulesTitle(title) {
+    const text = String(title ?? '').trim();
+    return text === BOOK_RULES_TITLE || text === LEGACY_TITLE;
+}
+
 export function findRulesEntry(book) {
-    return Object.values(book?.entries ?? {}).find(entry => titleOf(entry) === BOOK_RULES_TITLE) ?? null;
+    return Object.values(book?.entries ?? {}).find(entry => isRulesTitle(titleOf(entry))) ?? null;
+}
+
+function emptyRules() {
+    return Object.fromEntries(KEYS.map(key => [key, '']));
+}
+
+/** 只认列出的选项：作者在世界书界面里手改成别的字，按没设处理，不把怪值塞进提示词 */
+function pick(value, options) {
+    const text = String(value ?? '').trim();
+    return options.includes(text) ? text : '';
+}
+
+function normalize(rules) {
+    const result = emptyRules();
+    for (const key of KEYS) result[key] = String(rules?.[key] ?? '').trim();
+    result.pace = pick(result.pace, PACES);
+    result.structure = pick(result.structure, STRUCTURES);
+    return result;
 }
 
 /**
- * 条目正文 → 两栏。作者也可能在酒馆的世界书界面里直接改这个条目：
- * 标记行前后有空格照认；一个标记都没有时整段当排纲要求（排纲是这个功能的主要用处）。
+ * 条目正文 → 各栏。作者也可能在酒馆的世界书界面里直接改这个条目：
+ * 标记前后有空格照认；一个标记都没有时整段当排纲要求（1.1.0 之前手写的、或者只写了一段话的）。
  */
 export function parseRules(content) {
     const text = String(content ?? '').replace(/\r\n?/g, '\n');
-    const lines = text.split('\n');
-    const parts = { plan: [], write: [] };
+    const parts = Object.fromEntries(KEYS.map(key => [key, []]));
     let current = null;
     let marked = false;
-    for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed === PLAN_MARK) { current = 'plan'; marked = true; continue; }
-        if (trimmed === WRITE_MARK) { current = 'write'; marked = true; continue; }
+    for (const line of text.split('\n')) {
+        const match = line.match(MARK_RE);
+        if (match) {
+            current = SECTIONS.find(section => section.mark === match[1]).key;
+            marked = true;
+            if (match[2].trim()) parts[current].push(match[2]);
+            continue;
+        }
         if (current) parts[current].push(line);
     }
-    if (!marked) return { plan: text.trim(), write: '' };
-    return { plan: parts.plan.join('\n').trim(), write: parts.write.join('\n').trim() };
+    if (!marked) return normalize({ plan: text });
+    return normalize(Object.fromEntries(KEYS.map(key => [key, parts[key].join('\n')])));
 }
 
 export function readRules(book) {
     const entry = findRulesEntry(book);
-    return entry ? parseRules(entry.content) : { plan: '', write: '' };
+    return entry ? parseRules(entry.content) : emptyRules();
 }
 
-export function formatRules({ plan = '', write = '' } = {}) {
-    return `${PLAN_MARK}\n${String(plan).trim()}\n\n${WRITE_MARK}\n${String(write).trim()}`;
+export function formatRules(rules = {}) {
+    const value = normalize(rules);
+    return SECTIONS.map(({ key, mark, inline }) => (inline ? `【${mark}】${value[key]}` : `【${mark}】\n${value[key]}`)).join('\n\n');
+}
+
+export function hasRules(rules) {
+    const value = normalize(rules);
+    return KEYS.some(key => value[key]);
 }
 
 /**
- * 把两栏写进世界书数据（原地改）。两栏都空就删掉条目，不留一个空壳。
+ * 把各栏写进世界书数据（原地改）。全部为空就删掉条目，不留一个空壳。
  * createEntry 是酒馆的新建条目函数（带默认字段）；测试里不传，退回手拼最少的字段。
  * 返回 'created' | 'updated' | 'removed' | 'unchanged'。
  */
 export function applyRules(book, rules, { createEntry, syncOriginal } = {}) {
-    const plan = String(rules?.plan ?? '').trim();
-    const write = String(rules?.write ?? '').trim();
     const entry = findRulesEntry(book);
-    if (!plan && !write) {
+    if (!hasRules(rules)) {
         if (!entry) return 'unchanged';
         delete book.entries[entry.uid];
         return 'removed';
     }
-    const content = formatRules({ plan, write });
+    const content = formatRules(rules);
     if (entry) {
-        if (entry.content === content && entry.disable) return 'unchanged';
+        if (entry.content === content && entry.disable && titleOf(entry) === BOOK_RULES_TITLE) return 'unchanged';
         entry.content = content;
+        entry.comment = BOOK_RULES_TITLE;
         entry.disable = true;
         syncOriginal?.(book, entry.uid, 'content', content);
+        syncOriginal?.(book, entry.uid, 'comment', BOOK_RULES_TITLE);
         return 'updated';
     }
     let created = createEntry?.('', book);
@@ -84,13 +135,13 @@ export function applyRules(book, rules, { createEntry, syncOriginal } = {}) {
 }
 
 /**
- * 整本替换时（重写本卷选了改结局）保留目标书现在的要求：工作副本是从旧快照复制的，
- * 里面的要求停在快照那一刻，直接整本换上去，作者之后改过的要求就悄悄退回旧版了。
+ * 整本替换时（重写本卷选了改结局）保留目标书现在的设置：工作副本是从旧快照复制的，
+ * 里面的设置停在快照那一刻，直接整本换上去，作者之后改过的设置就悄悄退回旧版了。
  */
 export function keepRules(next, current) {
     const copy = structuredClone(next);
     for (const entry of Object.values(copy.entries ?? {})) {
-        if (titleOf(entry) === BOOK_RULES_TITLE) delete copy.entries[entry.uid];
+        if (isRulesTitle(titleOf(entry))) delete copy.entries[entry.uid];
     }
     const kept = findRulesEntry(current);
     if (kept) {
@@ -100,15 +151,45 @@ export function keepRules(next, current) {
     return copy;
 }
 
+// 节奏落到排纲上就是「主线章节占多少」。只说「节奏放慢、多写支线」模型照样把主线一路推完，给出比例才压得住
+const PACE_RULES = {
+    紧凑: '主线推进的章节约占七成，每两三章要有一次明显的进展或回报；支线穿插在主线章节里，不单独拖慢节奏。',
+    张弛: '主线推进的章节约占一半；紧张的段落之后安排缓冲，用支线、配角戏、日常和人物关系的细节填充。',
+    舒缓: '主线推进的章节约占三成，大部分篇幅给人物关系、日常、支线和配角戏；不要求每卷都有大反转、大高潮，一卷里有一两件有分量的事就够。',
+};
+const STRUCTURE_RULES = {
+    单元: '本书按单元组织（副本、案件、地图等）：每个单元有自己的起因、高潮和收尾，单元之间安排过渡或休整的章节，主线在单元之间慢慢推进。',
+    混合: '长线主线之中穿插相对独立的单元故事，单元要和主线或人物线有关联。',
+};
+
+/** 定位三项连成几行，排纲、审稿共用。都没设返回空串 */
+export function positionText(rules) {
+    const value = normalize(rules);
+    return [
+        value.focus ? `核心看点：${value.focus}` : '',
+        value.pace ? `节奏：${value.pace}。${PACE_RULES[value.pace]}` : '',
+        STRUCTURE_RULES[value.structure] ? `结构：${value.structure}。${STRUCTURE_RULES[value.structure]}` : '',
+    ].filter(Boolean).join('\n');
+}
+
 /**
- * 排纲指令里插入排纲要求：放在第一个「空行 + 【」（作者要填的卷号、调整等栏目）之前，
+ * 排纲指令里插入定位和排纲要求：放在第一个「空行 + 【」（作者要填的卷号、调整等栏目）之前，
  * 插进输入框后作者看得到、这一卷想临时改也能直接在输入框里改。
+ * rules 是 readRules 的结果；传字符串时当作只有排纲要求（兼容旧调用）。
  */
-export function withPlanRules(text, plan) {
-    const rules = String(plan ?? '').trim();
-    if (!rules) return text;
-    const block = '【本书排纲要求】作者对每一卷的固定要求。排章节卡时逐条落实：情节类要求写进相应章节的必达或重场，'
-        + `篇幅、节奏类要求体现在字数和章节安排上，不要只写进本卷目标；和本卷的主线或调整冲突时，以调整为准。\n${rules}`;
+export function withPlanRules(text, rules) {
+    const value = normalize(typeof rules === 'string' ? { plan: rules } : rules);
+    const blocks = [];
+    const position = positionText(value);
+    if (position) {
+        blocks.push(`【本书定位】排章节时按它分配篇幅；和本卷的主线或调整冲突时，以调整为准。\n${position}`);
+    }
+    if (value.plan) {
+        blocks.push('【本书排纲要求】作者对每一卷的固定要求。排章节卡时逐条落实：情节类要求写进相应章节的必达或重场，'
+            + `篇幅、节奏类要求体现在字数和章节安排上，不要只写进本卷目标；和本卷的主线或调整冲突时，以调整为准。\n${value.plan}`);
+    }
+    if (!blocks.length) return text;
+    const block = blocks.join('\n\n');
     const at = text.indexOf('\n\n【');
     return at >= 0 ? `${text.slice(0, at)}\n\n${block}${text.slice(at)}` : `${text}\n\n${block}`;
 }
