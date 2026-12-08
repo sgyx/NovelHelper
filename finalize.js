@@ -440,7 +440,7 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
             box.type = 'checkbox';
             // 依据对不上正文的改动默认不勾：宁可让作者多点一下，也不能把编出来的事实静默写进条目
             box.checked = check.trusted;
-            head.append(box, el('b', '', change.title), el('span', 'novel-workflow-badge', change.type === 'create' ? '新建' : '修改'));
+            head.append(box, el('b', '', change.title), el('span', 'novel-workflow-badge', change.type === 'create' ? '新建' : change.recentOnly ? '原书条目·只改近况' : '修改'));
             const evidenceBadge = el('span', 'novel-workflow-badge', EVIDENCE_LABELS[check.status]);
             evidenceBadge.dataset.evidence = check.status;
             head.append(evidenceBadge);

@@ -102,6 +102,8 @@ export function fillOutlineEntry(entry, content) {
     Object.assign(entry, {
         comment: OUTLINE_TITLE, content, key: [OUTLINE_KEY], constant: false, position: 1, addMemo: true,
         matchWholeWords: false, displayIndex: entry.uid, scanDepth: 1, preventRecursion: true, excludeRecursion: true,
+        // 排纲时总纲必须带上，不能被预算挤掉（见 constants.js 的 BUDGET_EXEMPT_TITLES）
+        ignoreBudget: true,
     });
 }
 

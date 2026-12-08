@@ -292,3 +292,162 @@ export const STYLE_MIGRATE_INSTRUCTIONS = `作者要用一本现成的世界书�
 - 去掉扮演专用的部分：对玩家（{{user}}）的称呼、互动规则、输出格式标签、变量和状态栏、审查流程；
 - 改成第三人称小说的说法；原文没有的要求不要加；每条一行，合计不超过 600 字。
 只返回 JSON：{"write":"整理后的正文要求，每条一行","pace":"紧凑、张弛、舒缓三选一，原文看不出来就留空"}`;
+
+/** 书里的〔来源〕条目记着哪些条目是原书带来的；没有这条（不是用现成世界书开的书）返回空集合 */
+export function importedUids(book) {
+    const entry = Object.values(book?.entries ?? {}).find(item => titleOf(item) === SOURCE_TITLE);
+    return new Set(entry ? readSource(entry.content).imported : []);
+}
+
+// 原书条目的「近况」段：定稿时人物有了长期变化，不重写原书作者写的设定（每章重写一遍，几十章下来细节会被慢慢压缩掉），
+// 只在条目末尾维护这一段。段落标记独占一行，插件只改标记之后的部分。
+export const RECENT_MARK = '【近况】';
+
+/** 条目正文拆成原书设定和近况 */
+export function splitRecent(content) {
+    const value = text(content);
+    const match = value.match(new RegExp(`(?:^|\\n)[ \\t]*${RECENT_MARK}[ \\t]*(?:\\n|$)`));
+    if (!match) return { base: value.replace(/\s+$/, ''), recent: '' };
+    return { base: value.slice(0, match.index).replace(/\s+$/, ''), recent: value.slice(match.index + match[0].length).trim() };
+}
+
+/** 原书设定 + 新近况拼回条目正文；近况为空就不留标记 */
+export function withRecent(base, recent) {
+    const body = text(base).replace(/\s+$/, '');
+    const tail = text(recent).trim();
+    return tail ? `${body}\n\n${RECENT_MARK}\n${tail}` : body;
+}
+
+/* ───────────── 剧情模式：在现成世界书上开书讨论（第二期） ───────────── */
+
+/**
+ * 体检结果存在讨论对话里（volume.fromBook），建书时才按它复制原书。
+ * removedKeys 存成数组（对话元数据要能存成 JSON），用的时候转回 Set。
+ */
+export function readFromBook(saved) {
+    if (!saved || typeof saved !== 'object' || typeof saved.source !== 'string' || !saved.source) return null;
+    const plan = saved.plan && typeof saved.plan === 'object' ? saved.plan : {};
+    const removed = saved.removedKeys && typeof saved.removedKeys === 'object' ? saved.removedKeys : {};
+    return {
+        source: saved.source,
+        protagonist: text(saved.protagonist).trim(),
+        plan: Object.fromEntries(Object.entries(plan).filter(([, action]) => action in ACTIONS)),
+        removedKeys: Object.fromEntries(Object.entries(removed).map(([uid, keys]) => [uid, new Set(Array.isArray(keys) ? keys.map(String) : [])])),
+        style: text(saved.style).trim(),
+        pace: text(saved.pace).trim(),
+        at: text(saved.at),
+    };
+}
+
+export function fromBookForSave({ source, protagonist, plan, removedKeys, style, pace, at = new Date().toISOString() }) {
+    return {
+        source, protagonist, plan, style, pace, at,
+        removedKeys: Object.fromEntries(Object.entries(removedKeys ?? {}).map(([uid, keys]) => [uid, [...keys]]).filter(([, keys]) => keys.length)),
+    };
+}
+
+// 讨论时带的设定：常驻的全带（建书后它们本来就每章都带）；其余只给条目名，讨论里最近提到的再带全文，有上限
+export const DISCUSS_CAP = 8000;
+
+/**
+ * 开书讨论时每次请求带上的设定资料。不把整本书塞进去（两百条十几万字）：
+ * 常驻设定全文 + 全部条目名 + 最近几条消息里提到的条目全文（按提到的先后，超过上限就停）。
+ * {{user}} 按体检时填的主角名换好，和建书后看到的一样。
+ */
+export function discussionContext(source, state, recentText, { cap = DISCUSS_CAP, title = '' } = {}) {
+    const entries = Object.values(source?.entries ?? {}).filter(Boolean);
+    const kept = entries.filter(entry => {
+        const action = state.plan[entry.uid] ?? 'keep';
+        return (action === 'keep' || action === 'trigger') && !entry.disable;
+    });
+    const fix = value => replaceUser(value, state.protagonist);
+    const constant = kept.filter(entry => entry.constant && state.plan[entry.uid] !== 'trigger');
+    const triggered = kept.filter(entry => !constant.includes(entry));
+    const recent = text(recentText);
+    const mentioned = [];
+    let used = 0;
+    for (const entry of triggered) {
+        const removed = state.removedKeys[entry.uid];
+        const keys = [titleOf(entry), ...plainKeys(entry)].map(fix).filter(key => key && chars(key) >= 2 && !removed?.has(key));
+        if (!keys.some(key => recent.includes(key))) continue;
+        const body = fix(entry.content);
+        if (used + chars(body) > cap) break;
+        used += chars(body);
+        mentioned.push(`【${fix(titleOf(entry))}】\n${body}`);
+    }
+    return [
+        `【现成世界书《${title || state.source}》】这个对话在这本世界书的设定上开一本新书${state.protagonist ? `，主角是${state.protagonist}` : ''}。`
+        + '下面是书里的设定，建书时会原样复制过去，讨论里不用重写；讨论只定这本书讲什么故事：主线、分卷、人物在故事里的位置、需要新加的人物和设定。设定里写的是原书的情况，和讨论定下的冲突时以讨论为准。',
+        constant.length ? `【常驻设定】\n${constant.map(entry => `【${fix(titleOf(entry))}】\n${fix(entry.content)}`).join('\n\n')}` : '',
+        `【全部条目】${triggered.map(entry => fix(titleOf(entry))).filter(Boolean).join('、')}`,
+        mentioned.length ? `【讨论里提到的条目】\n${mentioned.join('\n\n')}` : '',
+    ].filter(Boolean).join('\n\n');
+}
+
+/** 整理定案时的补充说明：书里已有的设定不用整理 */
+export const WB_DIGEST_NOTE = `补充：这个对话是在一本现成世界书的设定上开新书，书里已有的设定（请求前面那段资料）建书时会原样复制，不用整理进定案。定案只写讨论里定下的：本书定位、主角、原书人物在这本书里的位置、新加的人物和设定、对原书设定的改动、全书主线、信息差、分卷。`;
+
+/** 生成条目时的补充说明：只补缺的 */
+export const WB_BUILD_NOTE = `补充：这本书建在一本现成的世界书上，原书的设定条目会原样复制过去，请求里的「已有条目」是它们的名单。只生成缺的部分：
+- lore 只写定案里新出现的人物和设定；已有条目名单里有的一律不写（定案改了某个已有人物的设定，写进 outline 对应的卷，不要重写条目）；
+- foundation 只在定案改动了世界的核心规则时写改动的部分，否则留空（原书的常驻设定会原样保留）；
+- settings、outline、threads 照常写，threads 里的人物可以用原书人物。`;
+
+/** 带秘密的原书条目：要保留、按关键词触发的（常驻的不拆：那多半是世界总述，拆了容易出错） */
+export function secretCandidates(entries, plan, limit = 30) {
+    return entries.filter(entry => {
+        const action = plan[entry.uid] ?? 'keep';
+        return (action === 'keep' || action === 'trigger') && !entry.disable && !(entry.constant && action !== 'trigger')
+            && SECRET_SIGNAL.test(text(entry.content));
+    }).slice(0, limit);
+}
+
+export const SECRET_SPLIT_INSTRUCTIONS = `作者要用一本现成的世界书写小说。下面这些条目里写了隐藏的真相（隐情、真实身份、不为人知的过去等）。写小说时人物一出场整条条目就会发给模型，真相很容易被提前写出来。请把每条拆成两部分：
+- surface：条目改写后的正文。去掉需要隐藏的真相，其余逐字保留，不要润色、不要压缩；人物表面上的样子、别人看得到的言行都留着，可以留一句「另有隐情，见总纲」这种不泄露内容的提示。
+- secrets：拆出来的真相，每条 {"text":"一句话写清是什么事","kind":"读者未知" 或 "角色未知","reveal":"第几卷揭开"}。「读者未知」是读者和角色都不知道；「角色未知」是读者已经知道、只是故事里的人不知道。什么时候揭开按请求里的全书总纲判断，总纲里没安排的写「未定」。
+条目里的真相如果其实是人人皆知的设定、不需要隐藏，就不要拆，这一条不输出。
+只返回 JSON：{"items":[{"title":"条目名","surface":"","secrets":[{"text":"","kind":"","reveal":""}]}]}`;
+
+/** 解析秘密拆分：对上条目名；改写后比原文短太多的（多半被压缩了）标出来 */
+export function parseSecretSplit(response, candidates) {
+    const source = text(response);
+    const start = source.indexOf('{');
+    const end = source.lastIndexOf('}');
+    let data;
+    try {
+        if (start < 0 || end <= start) throw new Error('no json');
+        data = JSON.parse(source.slice(start, end + 1));
+    } catch {
+        throw new Error('模型没有返回可读取的结果，请重试。');
+    }
+    const byTitle = new Map(candidates.map(entry => [titleOf(entry), entry]));
+    const items = [];
+    for (const item of Array.isArray(data?.items) ? data.items : []) {
+        const entry = byTitle.get(text(item?.title).trim());
+        const surface = text(item?.surface).trim();
+        const secrets = (Array.isArray(item?.secrets) ? item.secrets : []).filter(secret => text(secret?.text).trim());
+        if (!entry || !surface || !secrets.length) continue;
+        const before = text(entry.content);
+        // 说拆了、条目却一个字没改：真相还留在条目里，拆了等于没拆
+        if (surface === before.trim()) continue;
+        items.push({ uid: entry.uid, title: titleOf(entry), before, surface, secrets, shrunk: chars(surface) < chars(before) * 0.5 });
+    }
+    return items;
+}
+
+/** 信息差标注插进总纲：放在第一卷之前（和导入大纲一样，见 draft.js 的 assembleOutline），总纲里已有一段就接在它后面 */
+export function insertSecrets(outline, block) {
+    const body = text(outline);
+    const addition = text(block).trim();
+    if (!addition) return body;
+    const existing = body.match(/【信息差标注】[^\n]*\n((?:- [^\n]*\n?)*)/);
+    if (existing) {
+        const lines = addition.split('\n').filter(line => line.startsWith('- ')).join('\n');
+        const at = existing.index + existing[0].length;
+        return `${body.slice(0, at).replace(/\n?$/, '\n')}${lines}\n${body.slice(at)}`;
+    }
+    const volume = body.match(/(^|\n)(#{1,6}\s*)?第[一二三四五六七八九十百零〇\d]+卷/);
+    if (!volume) return `${body.replace(/\s+$/, '')}\n\n${addition}`;
+    const at = volume.index + volume[1].length;
+    return `${body.slice(0, at)}${addition}\n\n${body.slice(at)}`;
+}

@@ -1,7 +1,7 @@
 import { createWorldInfoEntry, METADATA_KEY, worldInfoCache, getSanitizedFilename } from './st-api.js';
 import { activeChat, worldRequest } from './world-state.js';
 
-import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
+import { BUDGET_EXEMPT_TITLES, OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
 import { chatTitle, isDefaultChatName, uniqueChatName } from './chatname.js';
 import { BOOK_RULES_TITLE, formatRules, hasRules, isRulesTitle } from './book-rules.js';
 import { THREADS_TITLE, formatThreads, isThreadsTitle, mergeThreads } from './threads.js';
@@ -140,6 +140,7 @@ export async function createNovelBook(getContext, chat, requestedName, entries, 
             displayIndex: entry.uid,
             // 本书设置是停用条目：酒馆不自动发，插件在排纲、写正文时自己取
             ...(spec.disable ? { disable: true } : {}),
+            ...(BUDGET_EXEMPT_TITLES.includes(spec.title) ? { ignoreBudget: true } : {}),
             ...(spec.keys.includes(OUTLINE_KEY) ? { scanDepth: 1, preventRecursion: true, excludeRecursion: true } : {}),
         });
     }

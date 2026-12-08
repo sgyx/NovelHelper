@@ -5,7 +5,11 @@ import {
 import { BORROW_DIGEST_NOTE, DIGEST_INSTRUCTIONS, discussionTranscript, splitDigest } from './discussion.js';
 import { leakedNames } from './chunking.js';
 import { OUTLINE_KEY, STYLE_TITLE } from './constants.js';
-import { BOOK_RULES_TITLE } from './book-rules.js';
+import { BOOK_RULES_TITLE, PACES, formatRules, parseRules } from './book-rules.js';
+import { loadWorldInfo } from './st-api.js';
+import {
+    SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
+} from './wb-check.js';
 import { THREADS_TITLE } from './threads.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
@@ -16,7 +20,7 @@ import { messageText } from './textfilter.js';
 import { diffSentences } from './lore.js';
 import {
     DESTINATIONS, DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
-    revisionStatus, revisionSummary, splitDraft,
+    revisionStatus, revisionSummary, secretsBlock, splitDraft,
 } from './draft.js';
 
 function routeLabel(context, taskId) {
@@ -40,6 +44,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     const transcript = transcriptOf(getContext());
     // 借设定开新书的对话（续写弹窗里「只借设定」填进来的）：整理定案、拆条目都要补一句说明，见 BORROW_DIGEST_NOTE
     const borrowed = readVolume(getContext()).borrowed;
+    // 用现成世界书开书（剧情模式）的讨论：只补缺的，建书时在原书的副本上加条目，见 wb-check.js
+    const fromBook = readFromBook(readVolume(getContext()).fromBook);
     const root = document.createElement('section');
     root.className = 'novel-workflow-archive';
     root.innerHTML = `
@@ -69,6 +75,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 <button data-build type="button" class="menu_button">生成条目</button>
             </div>
             <div data-map class="novel-workflow-draft-map" hidden></div>
+            <div data-secrets class="novel-workflow-section" hidden></div>
             <div data-book-preview class="novel-workflow-book-preview"></div>
             <span data-leak class="novel-workflow-hint"></span>
         </div>
@@ -95,6 +102,12 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             + `最稳的做法是先用「规划提示词 → 定案汇总」整理好、核对过，再贴进下面的定案资料。${borrowed.names?.length ? '生成的条目里如果出现原作人物的名字会提醒。' : ''}`;
     }
 
+    if (fromBook) {
+        const note = $('[data-borrowed]');
+        note.hidden = false;
+        note.textContent = `这个对话在《${fromBook.source}》的设定上开书。原书的设定建书时按体检结果原样复制（{{user}} 换成${fromBook.protagonist || '主角'}），`
+            + '这里只生成缺的：本书设置、全书总纲、故事线和讨论里新加的人物。原书条目里写了隐藏真相的，生成条目后可以把秘密拆进总纲的信息差。';
+    }
     if (saved.name) name.value = saved.name;
     $('[data-transcript]').textContent = transcript.count ? `本对话 ${transcript.count} 条消息、约 ${charCount(transcript.text)} 字` : '本对话还没有讨论内容';
     digest.disabled = !transcript.count;
@@ -134,6 +147,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     let saving = false;
     let savedName = '';
     let rows = [];
+    // 用现成世界书开书时的秘密拆分结果，见 renderSecrets
+    let splitItems = [];
     const { Popup, POPUP_TYPE, POPUP_RESULT } = getContext();
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
         wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
@@ -152,6 +167,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         picker.refresh();
         const locked = busy || Boolean(savedName);
         build.disabled = name.disabled = material.disabled = locked;
+        for (const button of root.querySelectorAll('[data-secrets] button')) button.disabled = locked;
         digest.disabled = locked || !transcript.count;
         create.disabled = busy || (!savedName && !rows.some(row => row.field.value.trim()));
         create.textContent = savedName ? '重试绑定' : '创建并绑定';
@@ -164,6 +180,9 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
 
     function clearPreview() {
         rows = [];
+        // 秘密拆分是照着生成出来的总纲判断揭开时间的，条目重新生成就作废
+        splitItems = [];
+        $('[data-secrets]').hidden = true;
         preview.replaceChildren();
         mapBox.hidden = true;
         mapBox.replaceChildren();
@@ -255,7 +274,9 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             let kept = built ?? previous.build;
             if (kept && kept.source.trim() !== material.value.trim()) kept = null;
             if (kept && !built && rows.length) kept = { ...kept, specs: currentSpecs() };
+            const splitSource = material.value.trim();
             const state = {
+                split: splitItems.length && kept ? { source: splitSource, items: splitItems } : null,
                 name: name.value.trim(),
                 material: draft ? '' : material.value,
                 open: draft ? '' : digested?.open ?? previous.open,
@@ -285,7 +306,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         try {
             assertWritingChat(chat, context);
             const result = await runTask(context, 'buildBook', { promptId: 'digest',
-                system: borrowed ? `${DIGEST_INSTRUCTIONS}\n${BORROW_DIGEST_NOTE}` : DIGEST_INSTRUCTIONS,
+                system: borrowed ? `${DIGEST_INSTRUCTIONS}\n${BORROW_DIGEST_NOTE}` : fromBook ? `${DIGEST_INSTRUCTIONS}\n${WB_DIGEST_NOTE}` : DIGEST_INSTRUCTIONS,
                 user: JSON.stringify({ 书名: name.value.trim() || '（未定）', 讨论记录: transcriptOf(context).text }),
                 format: '先写一行「【定案】」，下面是分节整理的定案内容；再写一行「【未定】」，下面每条一行。',
                 markers: ['【定案】', '【未定】'],
@@ -409,7 +430,10 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             lastMap = null;
             const specs = draft ? await buildFromDraft(requestedName, source) : await buildFromMaterial(context, requestedName, source);
             renderRows(specs);
-            status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。`;
+            renderSecrets();
+            const dropped = Number(status.dataset.dropped) || 0;
+            delete status.dataset.dropped;
+            status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}`;
             await saveState({ build: { source, specs: currentSpecs(), map: lastMap, at: Date.now() } });
         } catch (error) {
             status.textContent = error.message || '世界书生成失败，请重试。';
@@ -421,19 +445,132 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
 
     async function buildFromMaterial(context, requestedName, source) {
         status.textContent = `正在用${routeLabel(context, 'buildBook')}根据定案资料生成世界书条目…`;
+        const existing = fromBook ? await existingTitles() : [];
         const generated = await runTask(context, 'buildBook', {
-            system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
-            user: JSON.stringify({ 书名: requestedName, 定案资料: source }),
+            system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : fromBook ? `${BUILD_BOOK_INSTRUCTIONS}\n${WB_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
+            user: JSON.stringify(fromBook ? { 书名: requestedName, 定案资料: source, 已有条目: existing } : { 书名: requestedName, 定案资料: source }),
             json: true,
             format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
         });
         assertWritingChat(chat, getContext());
-        const specs = proposedEntries(generated);
+        const specs = fromBook ? supplementSpecs(proposedEntries(generated), existing) : proposedEntries(generated);
         // 借设定时勾了「带上原作文风」：和续写一样加一条常驻的文风样本，清空就跳过
         if (borrowed?.styleSample) {
             specs.push({ title: STYLE_TITLE, keys: [], constant: true, content: `文风要点：${borrowed.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${borrowed.styleSample}` });
         }
         return specs;
+    }
+
+    // ───── 用现成世界书开书：只补缺的、秘密拆分 ─────
+    let sourceData = null;
+    async function loadSource() {
+        if (!sourceData) sourceData = await loadWorldInfo(fromBook.source);
+        if (!sourceData?.entries) throw new Error(`读不到原书《${fromBook.source}》：它可能被改名或删除了。可以在新对话里重新「用现成世界书开书」。`);
+        return sourceData;
+    }
+    /** 按体检结果复制出来的副本（{{user}} 已换成主角名）；建书时在它上面加生成的条目 */
+    async function sourceCopy() {
+        return buildCopy(await loadSource(), fromBook.plan, { protagonist: fromBook.protagonist, removedKeys: fromBook.removedKeys, sourceName: fromBook.source });
+    }
+    async function existingTitles() {
+        const copy = await sourceCopy();
+        return Object.values(copy.entries).filter(entry => !entry.disable).map(entry => String(entry.comment ?? '').trim()).filter(Boolean);
+    }
+    /**
+     * 模型照规则不该写已有的条目，写了也丢掉：原书条目原样复制，重写一遍会覆盖原书作者的设定。
+     * 体检时整理的写作要求、节奏并进本书设置（讨论里另定了的以讨论为准）。
+     */
+    function supplementSpecs(specs, existing) {
+        const titles = new Set(existing);
+        const kept = specs.filter(spec => spec.disable || spec.constant || spec.keys.includes(OUTLINE_KEY) || !titles.has(spec.title));
+        const rules = kept.find(spec => spec.title === BOOK_RULES_TITLE);
+        if (fromBook.style || fromBook.pace) {
+            const value = rules ? parseRules(rules.content) : parseRules('');
+            if (fromBook.style && !value.write.includes(fromBook.style)) value.write = [fromBook.style, value.write].filter(Boolean).join('\n');
+            if (!value.pace && PACES.includes(fromBook.pace)) value.pace = fromBook.pace;
+            if (rules) rules.content = formatRules(value);
+            else kept.push({ title: BOOK_RULES_TITLE, content: formatRules(value), keys: [], constant: false, disable: true });
+        }
+        const dropped = specs.length - kept.length;
+        if (dropped) status.dataset.dropped = String(dropped);
+        return kept;
+    }
+
+    const secretsBox = $('[data-secrets]');
+    function renderSecrets() {
+        secretsBox.replaceChildren();
+        secretsBox.hidden = !fromBook || !rows.length;
+        if (secretsBox.hidden) return;
+        secretsBox.append(el('h4', '', '原书条目里的秘密'));
+        secretsBox.append(el('p', 'novel-workflow-hint', '原书条目里写了隐藏真相（隐情、真实身份……）的，人物一出场整条就发给模型，容易被提前写出来。'
+            + '拆分后条目里只留表面设定，真相写进全书总纲的信息差，标明什么时候揭开。按上面的全书总纲判断揭开时间，所以先核对好总纲再拆。'));
+        const row = el('div', 'novel-workflow-actions');
+        const run = el('button', 'menu_button', splitItems.length ? '重新拆分' : '拆分秘密');
+        run.type = 'button';
+        // 生成条目时就画出来了，那时还在忙；按钮的可用状态交给 refresh 管
+        const runStatus = el('span', 'novel-workflow-hint');
+        row.append(run, runStatus);
+        secretsBox.append(row);
+        run.addEventListener('click', () => void splitSecrets(runStatus));
+        for (const item of splitItems) {
+            const box = el('div', 'novel-workflow-change');
+            const head = el('label', 'novel-workflow-change-head');
+            const check = el('input');
+            check.type = 'checkbox';
+            check.checked = item.accepted !== false;
+            check.addEventListener('change', () => {
+                item.accepted = check.checked;
+                scheduleSave();
+            });
+            head.append(check, el('b', '', item.title), el('span', 'novel-workflow-hint', `拆出 ${item.secrets.length} 条：${item.secrets.map(secret => `${secret.text}（${/读者/.test(secret.kind) ? '读者未知' : '角色未知'}${secret.reveal ? `，${secret.reveal}揭开` : ''}）`).join('；')}`));
+            const details = el('details');
+            details.append(el('summary', '', item.shrunk ? '改写后比原来短了一半以上，可能被压缩了，请核对' : '条目改写前后对比'));
+            const diff = el('pre', 'novel-workflow-diff');
+            for (const part of diffSentences(item.before, item.surface)) {
+                diff.append(part.type === 'same' ? document.createTextNode(part.text) : el(part.type === 'added' ? 'ins' : 'del', '', part.text));
+            }
+            details.append(diff);
+            if (item.shrunk) details.querySelector('summary').dataset.tone = 'warn';
+            box.append(head, details);
+            secretsBox.append(box);
+        }
+    }
+
+    async function splitSecrets(runStatus) {
+        if (busy) return;
+        busy = true;
+        refresh();
+        const context = getContext();
+        try {
+            assertWritingChat(chat, context);
+            const copy = await sourceCopy();
+            const candidates = secretCandidates(Object.values(copy.entries), fromBook.plan);
+            if (!candidates.length) {
+                runStatus.textContent = '原书条目里没找到写了隐藏真相的。';
+                return;
+            }
+            runStatus.textContent = `正在用${routeLabel(context, 'buildBook')}拆分 ${candidates.length} 条…`;
+            const outline = rows.find(item => item.spec.keys.includes(OUTLINE_KEY))?.field.value ?? '';
+            const response = await runTask(context, 'buildBook', {
+                system: SECRET_SPLIT_INSTRUCTIONS,
+                user: JSON.stringify({ 全书总纲: outline, 条目: candidates.map(entry => ({ title: entry.comment, content: entry.content })) }),
+                json: true,
+                format: '只输出一个 JSON 对象：{"items":[…]}，不要任何其他文字。',
+            });
+            assertWritingChat(chat, getContext());
+            splitItems = parseSecretSplit(response, candidates).map(item => ({ ...item, accepted: !item.shrunk }));
+            busy = false;
+            renderSecrets();
+            secretsBox.querySelector('.novel-workflow-actions .novel-workflow-hint').textContent = splitItems.length
+                ? `拆了 ${splitItems.length} 条，勾上的建书时生效；短了一半以上的默认不勾。`
+                : '模型认为这些条目里的内容不需要隐藏，没有拆。';
+            await saveState();
+        } catch (error) {
+            runStatus.textContent = error.message || '拆分失败，请重试。';
+        } finally {
+            busy = false;
+            refresh();
+        }
     }
 
     function renderRows(specs) {
@@ -466,8 +603,17 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         status.textContent = '正在保存世界书和对话绑定…';
         try {
             if (!savedName) {
-                const entries = rows.map(({ spec, field }) => ({ ...spec, content: field.value.trim() })).filter(entry => entry.content);
-                savedName = await createNovelBook(getContext, chat, requestedName, entries);
+                let entries = rows.map(({ spec, field }) => ({ ...spec, content: field.value.trim() })).filter(entry => entry.content);
+                let base = null;
+                if (fromBook) {
+                    // 原书按体检结果复制成底子；勾上的秘密拆分：条目换成表面设定，真相并进总纲的信息差
+                    base = await sourceCopy();
+                    const accepted = splitItems.filter(item => item.accepted !== false && base.entries[item.uid]);
+                    for (const item of accepted) base.entries[item.uid].content = item.surface;
+                    const block = secretsBlock(accepted.flatMap(item => item.secrets));
+                    if (block) entries = entries.map(entry => (entry.keys.includes(OUTLINE_KEY) ? { ...entry, content: insertSecrets(entry.content, block) } : entry));
+                }
+                savedName = await createNovelBook(getContext, chat, requestedName, entries, { base });
             }
             await bindBook(getContext, chat, savedName);
             // 标记这是讨论对话：面板的下一步会变成「开第一卷」，而不是在讨论对话里直接排纲。
@@ -476,7 +622,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             saveTimer = null;
             const done = readVolume(getContext());
             const { revised: _revised, ...original } = done.draft ?? {};
-            await writeVolume(getContext(), { ...done, role: 'discussion', newBook: null, draft: done.draft ? original : null });
+            await writeVolume(getContext(), { ...done, role: 'discussion', newBook: null, fromBook: null, draft: done.draft ? original : null });
             const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'discussion' });
             notice(`已创建「${savedName}」并绑定当前对话。${renameNote}`, renameNote ? 'warning' : 'success');
             status.textContent = '已创建并绑定。点「开第一卷」新开第一卷的写作对话；也可以关闭弹窗留在这里继续讨论。';
@@ -506,6 +652,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         renderRows(restored.specs);
         if (draft && restored.map) renderMap(splitDraft(restored.source).sections, new Map(restored.map));
         lastMap = restored.map;
+        if (fromBook && saved.split?.source === restored.source.trim()) splitItems = saved.split.items;
+        renderSecrets();
         status.textContent = `已恢复上次生成的 ${rows.length} 条（改过的内容也在）。核对后点「创建并绑定」；资料改了的话重新生成。`;
     } else if (saved.build) {
         status.textContent = '上次生成的条目是按改之前的资料生成的，已作废，请重新生成。';

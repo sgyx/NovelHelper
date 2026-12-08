@@ -32,6 +32,7 @@ import { showDraftDialog } from './draft-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
 import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
 import { showWorldbookCheckDialog } from './wb-check-dialog.js';
+import { discussionContext, readFromBook } from './wb-check.js';
 import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
@@ -51,6 +52,30 @@ import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
 const PLAN_INJECT_KEY = 'novel-writing-workflow-plan';
 // 导入大纲的讨论对话：底稿每次请求都带上（draft.js 的 draftInjection）
 const DRAFT_INJECT_KEY = 'novel-writing-workflow-draft';
+// 用现成世界书开书（剧情模式）的讨论对话：原书设定按需带上，见 wb-check.js 的 discussionContext
+const WB_INJECT_KEY = 'novel-writing-workflow-worldbook';
+let fromBookCache = { name: '', data: null };
+
+/** 最近几条讨论消息（找讨论里提到了哪些条目用） */
+function recentDiscussion(context, count = 6) {
+    const texts = [];
+    for (let i = context.chat.length - 1; i >= 0 && texts.length < count; i--) {
+        const message = context.chat[i];
+        if (message.is_system) continue;
+        const text = messageText(context, message);
+        if (text) texts.push(text);
+    }
+    // 输入框里还没发出去的那句也算：MESSAGE_SENT 之前点重新生成时它不在聊天记录里
+    texts.push(String(document.getElementById('send_textarea')?.value ?? ''));
+    return texts.join('\n');
+}
+
+/** 设定资料只在建书之前带：建好之后条目都进了作品世界书，酒馆自己会按关键词调出 */
+function applyFromBookInjection(context, volume) {
+    const state = readFromBook(volume.fromBook);
+    const live = state && !context.chatMetadata?.[METADATA_KEY] && volume.role !== 'discussion' && fromBookCache.name === state.source && fromBookCache.data;
+    context.setExtensionPrompt(WB_INJECT_KEY, live ? discussionContext(fromBookCache.data, state, recentDiscussion(context)) : '', 0, 0, false, 0);
+}
 
 // 章与章的交接：模型写新章开头习惯先「铺一下」，上一章停在动作中间（手已经搭上去）时，
 // 新章就会回退重写或先插几句寒暄、拿杯子这类小动作再接上，读着像镜头被打断。
@@ -183,6 +208,9 @@ function describeVolume(context, book, volume) {
         const from = `借《${volume.borrowed.title || '原作'}》的设定`;
         return { volume: volume.role === 'discussion' ? `开书讨论对话（${from}，各卷在新对话里写）` : `借设定开新书的讨论（${from}，定下来后点「新建小说世界书」）`, volumeTone: 'muted' };
     }
+    if (volume.fromBook && volume.role !== 'discussion') {
+        return { volume: `在《${volume.fromBook.source}》的设定上开书：在这里聊故事，聊定了点「新建小说世界书」`, volumeTone: 'muted' };
+    }
     if (volume.draft && volume.role !== 'discussion') {
         return { volume: `导入了大纲底稿${volume.draft.title ? `《${volume.draft.title}》` : ''}（约 ${[...volume.draft.text].length} 字）：要改的地方在这里讨论，定了点「新建小说世界书」`, volumeTone: 'muted' };
     }
@@ -231,6 +259,9 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
     // 只有角色主世界书、本对话又没有任何进度时，多半是新开的讨论对话：
     // 写作角色的主世界书通常是跨书共用的写作规范，不该把人引去直接排纲。
     const onlyCharacterBook = book && !context.chatMetadata?.[METADATA_KEY] && !volume.cards.length && !volume.role;
+    if ((!book || onlyCharacterBook) && volume.fromBook) {
+        return { label: '新建小说世界书', desc: `原书《${volume.fromBook.source}》的设定已经接上：先在对话里聊这本书讲什么故事（输入框上方「规划提示词」有专门的几步），聊定了点这里，只补总纲、本书设置、故事线和新人物，原书设定原样复制`, icon: 'fa-book-medical', action: openNewBook };
+    }
     if ((!book || onlyCharacterBook) && volume.draft) {
         return { label: '新建小说世界书', desc: '大纲已经导入：要改的地方先在对话里说（输入框上方「规划提示词」里有导入大纲专用的几步），定了点这里，按底稿建世界书', icon: 'fa-book-medical', action: openNewBook };
     }
@@ -438,6 +469,7 @@ async function refreshStatus({ readState = true } = {}) {
         getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);
+        getContext().setExtensionPrompt(WB_INJECT_KEY, '', 0, 0);
         chips?.setMode({ relevant: false });
         chips?.setPromptSet(null);
         showStatus({ book: '未打开单人写作对话', bookTone: 'muted', state: '—', stateTone: 'muted' });
@@ -448,7 +480,7 @@ async function refreshStatus({ readState = true } = {}) {
     // 「下一步」等快捷按钮只在小说相关的对话里出现：和别的角色普通聊天时不该冒出「新建小说世界书」
     chips?.setMode({
         enabled: getSettings(context).showChips !== false,
-        relevant: Boolean(context.chatMetadata?.[METADATA_KEY]) || Boolean(volume.role) || Boolean(volume.borrowed) || Boolean(volume.draft) || volume.cards.length > 0,
+        relevant: Boolean(context.chatMetadata?.[METADATA_KEY]) || Boolean(volume.role) || Boolean(volume.borrowed) || Boolean(volume.draft) || Boolean(volume.fromBook) || volume.cards.length > 0,
     });
     // 规划提示词不跟 relevant 走：开书讨论在建世界书之前，那时对话还不算「小说相关」，却正是要用的时候
     chips?.setPromptSet(PLAN_PROMPT_SETS[promptSetFor(volume)] ?? null);
@@ -470,6 +502,16 @@ async function refreshStatus({ readState = true } = {}) {
     // 底稿只在建书之前带：建好之后内容都进了世界书，再带就是重复发一万多字。
     // 放在提示词里（IN_PROMPT）而不是聊天末尾：它是背景资料，不是最新的一句话
     context.setExtensionPrompt(DRAFT_INJECT_KEY, volume.draft && !context.chatMetadata?.[METADATA_KEY] ? draftInjection(volume.draft) : '', 0, 0, false, 0);
+    const fromBook = readFromBook(volume.fromBook);
+    if (fromBook && !context.chatMetadata?.[METADATA_KEY] && fromBookCache.name !== fromBook.source) {
+        try {
+            fromBookCache = { name: fromBook.source, data: await loadWorldInfo(fromBook.source) };
+        } catch (error) {
+            fromBookCache = { name: '', data: null };
+            console.warn('[novel-writing-workflow] 读取原书失败', error);
+        }
+    }
+    applyFromBookInjection(context, volume);
     const isPlanChat = volume.role === 'discussion' && volume.continuation?.kind === 'plan';
     if (!isPlanChat) context.setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
     const sameChat = stateCache.chatId === context.chatId;
@@ -706,8 +748,18 @@ async function openLightBook() {
 async function openFromWorldbook() {
     try {
         assertFreshChat(getContext());
+        const chat = activeChat(getContext());
         const result = await showWorldbookCheckDialog({ getContext });
         if (!result) return;
+        if (result.mode === 'plot') {
+            // 剧情模式：体检结果先存在这个对话里，聊定故事后「新建小说世界书」时才按它复制原书
+            const live = getContext();
+            assertWritingChat(chat, live);
+            await writeVolume(live, { ...readVolume(live), fromBook: result.state, newBook: null });
+            notice(`已在这个对话里接上《${result.state.source}》的设定。和 AI 聊这本书讲什么故事（输入框上方「规划提示词」有专门的几步），聊定了点「新建小说世界书」。`, 'success');
+            await refreshStatus();
+            return;
+        }
         await showLightBookDialog({ getContext, notice, onCreated: () => void refreshStatus(), base: result.data, prefill: result.prefill });
     } catch (error) {
         notice(error.message || '无法用现成世界书开书。', 'error');
@@ -1351,6 +1403,17 @@ function mount() {
         const connectionEvents = [eventTypes.CHATCOMPLETION_MODEL_CHANGED, eventTypes.ONLINE_STATUS_CHANGED, eventTypes.CONNECTION_PROFILE_LOADED, eventTypes.MAIN_API_CHANGED];
         for (const type of connectionEvents) {
             if (type) eventSource.on(type, () => void refreshStatus({ readState: false }));
+        }
+        // 现成世界书开书的讨论：发出新消息、重新生成之前按最新的讨论重算要带哪些条目（同步算，原书已经缓存好）
+        for (const type of [eventTypes.MESSAGE_SENT, eventTypes.GENERATION_STARTED]) {
+            if (type) eventSource.on(type, () => {
+                try {
+                    const live = getContext();
+                    if (live.chat && readVolume(live).fromBook) applyFromBookInjection(live, readVolume(live));
+                } catch (error) {
+                    console.warn('[novel-writing-workflow] 更新原书设定注入失败', error);
+                }
+            });
         }
         const messageEvents = [eventTypes.MESSAGE_RECEIVED, eventTypes.MESSAGE_EDITED, eventTypes.MESSAGE_DELETED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED];
         for (const type of messageEvents) {

@@ -4,6 +4,7 @@ import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache } from './
 import { RECAP_TITLE } from './constants.js';
 import { assertSameChat, findState, readBook, worldRequest } from './world-state.js';
 import { diffSentences } from './lore.js';
+import { importedUids } from './wb-check.js';
 import { findProfile, runTask } from './llm.js';
 import { END_RULE, lastSection, takeEnd } from './endmark.js';
 import { buildRoutePicker } from './route-picker.js';
@@ -152,7 +153,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
         });
     }
 
-    function renderRetire(items, ignored) {
+    function renderRetire(items, ignored, imported = new Set()) {
         retireRows = [];
         retireList.replaceChildren();
         retireStatus.textContent = items.length
@@ -168,6 +169,8 @@ export async function showClosingDialog({ getContext, notice, target }) {
             action.value = item.action;
             action.style.width = 'auto';
             head.append(box, el('b', '', item.title), action);
+            // 原书条目（用现成世界书开的书）：退役前多看一眼，原书作者写的设定停用或缩写了，回归时要从原文恢复
+            if (imported.has(item.uid)) head.append(el('span', 'novel-workflow-badge', '原书条目'));
             if (item.reason) head.append(el('span', 'novel-workflow-hint', item.reason));
             const field = el('textarea', 'text_pole');
             field.rows = 2;
@@ -355,7 +358,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
             if (retireResult.status === 'fulfilled') {
                 try {
                     const { items, ignored } = parseRetire(retireResult.value, retireRequest.candidates);
-                    renderRetire(items, ignored);
+                    renderRetire(items, ignored, importedUids(book));
                     if (items.length) ready = true;
                 } catch (error) {
                     retireStatus.textContent = error.message;

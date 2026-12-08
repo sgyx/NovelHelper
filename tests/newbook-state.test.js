@@ -4,8 +4,8 @@ import { buildFor, digestStatus, readNewBook } from '../newbook-state.js';
 
 describe('新建世界书弹窗的中间结果', () => {
     test('没存过、类型不对时给空值', () => {
-        assert.deepEqual(readNewBook(null), { name: '', material: '', open: '', count: 0, build: null });
-        assert.deepEqual(readNewBook({ name: 3, material: [], build: { source: '资料', specs: [] } }), { name: '', material: '', open: '', count: 0, build: null });
+        assert.deepEqual(readNewBook(null), { split: null, name: '', material: '', open: '', count: 0, build: null });
+        assert.deepEqual(readNewBook({ name: 3, material: [], build: { source: '资料', specs: [] } }), { split: null, name: '', material: '', open: '', count: 0, build: null });
     });
 
     test('条目里坏掉的项丢掉，缺的字段补上', () => {

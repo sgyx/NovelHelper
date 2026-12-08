@@ -86,7 +86,7 @@ function popupOf(context, root, options = {}) {
 /** 轻量开书（包括用现成世界书开书）只能在还不属于任何作品的对话里做：建好的书就绑在这个对话上 */
 export function assertFreshChat(context) {
     const volume = readVolume(context);
-    if (context.chatMetadata?.[METADATA_KEY] || volume.volume != null || volume.cards.length || volume.continuation || volume.borrowed || volume.draft || volume.role) {
+    if (context.chatMetadata?.[METADATA_KEY] || volume.volume != null || volume.cards.length || volume.continuation || volume.borrowed || volume.draft || volume.fromBook || volume.role) {
         throw new Error('这个对话已经属于某部作品了。新开一个对话再开书，建好后就在那个对话里写。');
     }
 }

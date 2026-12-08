@@ -11,7 +11,8 @@ import { buildRoutePicker } from './route-picker.js';
 import { readJson } from './draft.js';
 import { PACES } from './book-rules.js';
 import {
-    ACTIONS, CATEGORIES, CATEGORY_ORDER, STYLE_MIGRATE_INSTRUCTIONS, buildCopy, canTrigger, defaultPlan, estimateLoad, keywordIssues, summarize, worldBudget,
+    ACTIONS, CATEGORIES, CATEGORY_ORDER, STYLE_MIGRATE_INSTRUCTIONS, buildCopy, canTrigger, defaultPlan, estimateLoad, fromBookForSave, keywordIssues, summarize,
+    worldBudget,
 } from './wb-check.js';
 
 function el(tag, className, text) {
@@ -78,9 +79,14 @@ export async function showWorldbookCheckDialog({ getContext }) {
     const actions = el('div', 'novel-workflow-actions');
     const next = button('下一步：轻量开书');
     next.disabled = true;
+    next.title = '马上开写：填想看的，写几章排几章，不要总纲和分卷';
+    const plot = button('下一步：剧情模式');
+    plot.disabled = true;
+    plot.title = '先在这个对话里聊这本书讲什么故事（设定会自动附上），聊定了再建书、分卷来写';
     const status = el('span', 'novel-workflow-hint');
     status.setAttribute('role', 'status');
-    actions.append(next, status);
+    actions.append(next, plot, status);
+    root.append(el('p', 'novel-workflow-hint', '轻量开书：填好想看的马上开写，写几章排几章。剧情模式：先在这个对话里和 AI 聊故事（原书设定会自动附上），聊定了点「新建小说世界书」，只补总纲、本书设置、故事线和新人物，再一卷一卷写。'));
     root.append(actions);
 
     let source = null;
@@ -100,7 +106,7 @@ export async function showWorldbookCheckDialog({ getContext }) {
 
     function refreshAll() {
         for (const refresh of refreshers) refresh();
-        next.disabled = busy || !source || !heroInput.value.trim();
+        next.disabled = plot.disabled = busy || !source || !heroInput.value.trim();
         status.textContent = source && !heroInput.value.trim() ? '先填主角的名字。' : '';
     }
 
@@ -328,12 +334,26 @@ export async function showWorldbookCheckDialog({ getContext }) {
         });
     }
 
+    plot.addEventListener('click', async () => {
+        if (!source || !heroInput.value.trim() || busy) return;
+        result = {
+            mode: 'plot',
+            state: fromBookForSave({
+                source: source.name, protagonist: heroInput.value.trim(), plan: { ...plan },
+                removedKeys: Object.fromEntries(Object.entries(removedKeys).map(([uid, set]) => [uid, new Set(set)])),
+                style: styleArea?.value.trim() ?? '', pace,
+            }),
+        };
+        await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+    });
+
     next.addEventListener('click', async () => {
         if (!source || !heroInput.value.trim() || busy) return;
         const hero = heroInput.value.trim();
         const fromBook = heroPick.value === hero;
         const keys = Object.fromEntries(Object.entries(removedKeys).map(([uid, set]) => [uid, new Set(set)]));
         result = {
+            mode: 'light',
             data: buildCopy(source.data, plan, { protagonist: hero, removedKeys: keys, sourceName: source.name }),
             prefill: {
                 source: source.name,

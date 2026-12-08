@@ -14,7 +14,12 @@ export function readNewBook(saved) {
     const value = saved && typeof saved === 'object' ? saved : {};
     const build = value.build && typeof value.build === 'object' && typeof value.build.source === 'string'
         && Array.isArray(value.build.specs) && value.build.specs.length ? value.build : null;
+    // 用现成世界书开书时的秘密拆分结果（见 wb-check.js 的 parseSecretSplit），和条目一样只对生成它的那份资料有效
+    const split = value.split && typeof value.split === 'object' && typeof value.split.source === 'string' && Array.isArray(value.split.items)
+        ? { source: value.split.source, items: value.split.items.filter(item => item && Number.isInteger(item.uid) && typeof item.surface === 'string' && Array.isArray(item.secrets)) }
+        : null;
     return {
+        split,
         name: typeof value.name === 'string' ? value.name : '',
         material: typeof value.material === 'string' ? value.material : '',
         open: typeof value.open === 'string' ? value.open : '',

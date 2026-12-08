@@ -4,9 +4,12 @@
 // 写到第五、六卷时世界书会有一两百条，全发既贵又会让模型乱改不相干的条目。
 import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { evidenceList } from './evidence.js';
+import { RECENT_MARK, importedUids, splitRecent, withRecent } from './wb-check.js';
 
 export const MAX_CANDIDATES = 30;
 export const ENTRY_LIMIT = 300;
+// 原书条目（用现成世界书开的书，见 wb-check.js）的近况段上限
+export const RECENT_LIMIT = 200;
 
 // 第 3 条的变化清单和末尾「逐条检查过……才返回空数组」是 0.11.13 加的：原来的规则几乎全是「不要写」，
 // 结尾又是「没有就返回空数组」，Gemini 常常整章都走这个出口，明显的结仇、突破、得失物品也不改。
@@ -26,7 +29,8 @@ export const LORE_INSTRUCTIONS = `你负责维护长篇小说世界书里的人�
 4. 正文中首次出现、后文很可能再出现的专名才新建条目；路人和一次性事物不建。新建前核对全部条目名单，已有的不要重复建。
 5. keywords 只用全名和独特的别名，不用单字，不用「师父」「长老」「少年」这类泛称。
 6. 每个条目正文控制在 ${ENTRY_LIMIT} 字以内。
-7. 每处改动和新建都在 evidence 里给出 1～3 句定稿正文的原句作依据：逐字照抄，每句不超过 40 字，不要改写、概括或把几句拼成一句。在定稿正文里找不到依据的改动不要输出。
+7. 标了「原书条目」的是原书作者写的设定，只给了「原书设定」和「近况」：原书设定一个字都不能改。它有上面那些长期变化时，updates 里这一项的 content 只写新的近况：这个条目现在和原书设定不一样的长期状态，替换掉旧近况（旧近况里仍然成立的要保留），${RECENT_LIMIT} 字以内。
+8. 每处改动和新建都在 evidence 里给出 1～3 句定稿正文的原句作依据：逐字照抄，每句不超过 40 字，不要改写、概括或把几句拼成一句。在定稿正文里找不到依据的改动不要输出。
 只返回 JSON：{"updates":[{"title":"现有条目名","content":"完整新正文","reason":"一句话说明改了什么","evidence":["定稿正文原句"]}],"created":[{"title":"","keywords":[""],"content":"","reason":"","evidence":["定稿正文原句"]}]}。逐条检查过、确实没有长期变化也没有要新建的，才返回空数组。`;
 
 function keyMatcher(key) {
@@ -76,13 +80,19 @@ export function findCandidates(book, text) {
 
 export function buildLoreRequest(book, manuscript, chapterName) {
     const candidates = findCandidates(book, manuscript);
+    const imported = importedUids(book);
+    const describe = entry => {
+        if (!imported.has(entry.uid)) return { title: entry.comment, keywords: entry.key, content: entry.content };
+        const { base, recent } = splitRecent(entry.content);
+        return { title: entry.comment, keywords: entry.key, 原书条目: true, 原书设定: base, 近况: recent || '（还没有）' };
+    };
     const roster = Object.values(book.entries).filter(isLoreEntry)
         .map(entry => `${entry.comment || '（无名）'}：${(entry.key ?? []).join('、')}`);
     return {
         candidates,
         user: JSON.stringify({
             定稿章节: chapterName,
-            本章涉及的现有条目: candidates.map(entry => ({ title: entry.comment, keywords: entry.key, content: entry.content })),
+            本章涉及的现有条目: candidates.map(describe),
             全部条目名单: roster,
             定稿正文: manuscript,
         }),
@@ -112,6 +122,7 @@ export function parseLoreResponse(response, candidates, book) {
         throw new Error('模型没有返回可读取的条目更新，请重新生成。');
     }
     const byTitle = new Map(candidates.map(entry => [String(entry.comment ?? '').trim(), entry]));
+    const imported = importedUids(book);
     const existingTitles = new Set(Object.values(book.entries).map(entry => String(entry?.comment ?? '').trim()).filter(Boolean));
     const changes = [];
     const ignored = [];
@@ -122,6 +133,12 @@ export function parseLoreResponse(response, candidates, book) {
         const entry = byTitle.get(title);
         if (!entry) {
             if (title) ignored.push(`${title}（不在本章涉及的条目里）`);
+            continue;
+        }
+        if (imported.has(entry.uid)) {
+            const change = recentChange(entry, content, item);
+            if (change.ignored) ignored.push(change.ignored);
+            else if (change.update) changes.push(change.update);
             continue;
         }
         if (!content || content === String(entry.content ?? '').trim()) continue;
@@ -139,6 +156,22 @@ export function parseLoreResponse(response, candidates, book) {
         changes.push({ type: 'create', title, before: '', content, keys: cleanKeywords(item?.keywords, title), reason: String(item?.reason ?? '').trim(), evidence: evidenceList(item?.evidence) });
     }
     return { changes, ignored };
+}
+
+/**
+ * 原书条目的改动只认近况：模型照规则只写近况最好；它要是带上了「【近况】」标记或整条重写了，
+ * 取标记之后的部分；没有标记又明显比近况上限长，多半是把原书设定重写了一遍，不采用。
+ */
+function recentChange(entry, content, item) {
+    const title = String(entry.comment ?? '').trim();
+    const before = String(entry.content ?? '');
+    const { base, recent: oldRecent } = splitRecent(before);
+    const marked = content.includes(RECENT_MARK) ? splitRecent(content).recent : content;
+    const recent = marked.trim();
+    if ([...recent].length > RECENT_LIMIT * 1.5) return { ignored: `${title}（原书条目只能改近况，模型重写了整条，没有采用）` };
+    if (!recent || recent === oldRecent) return {};
+    const next = withRecent(base, recent);
+    return { update: { type: 'update', uid: entry.uid, title, before, content: next, keys: entry.key, reason: String(item?.reason ?? '').trim(), evidence: evidenceList(item?.evidence), recentOnly: true } };
 }
 
 /** 按句子做最长公共子序列对比。条目一般只有一两段，按行比会整段标红，看不出改了哪句。 */

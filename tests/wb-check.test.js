@@ -166,3 +166,119 @@ describe('复制成新书', () => {
         assert.ok(flagged.longConstant.includes('世界观总览'));
     });
 });
+
+import {
+    RECENT_MARK, discussionContext, fromBookForSave, importedUids, insertSecrets, parseSecretSplit, readFromBook, secretCandidates, splitRecent, withRecent,
+} from '../wb-check.js';
+import { buildLoreRequest, parseLoreResponse, RECENT_LIMIT } from '../lore.js';
+import { promptSetFor, PLAN_PROMPT_SETS } from '../plan-prompts.js';
+import { secretsBlock } from '../draft.js';
+
+describe('原书条目的近况段', () => {
+    test('拆开和拼回；没有近况不留标记', () => {
+        const content = withRecent('沈清：大师姐。\n', '已结丹，和林远结盟');
+        assert.equal(content, `沈清：大师姐。\n\n${RECENT_MARK}\n已结丹，和林远结盟`);
+        assert.deepEqual(splitRecent(content), { base: '沈清：大师姐。', recent: '已结丹，和林远结盟' });
+        assert.equal(withRecent('设定', ''), '设定');
+        assert.deepEqual(splitRecent('只有设定'), { base: '只有设定', recent: '' });
+    });
+
+    const book = (() => {
+        const imported = { uid: 0, comment: '沈清', key: ['沈清'], content: '沈清：天衍宗大师姐，剑修，冷面心软。'.repeat(8) };
+        const own = { uid: 1, comment: '林远', key: ['林远'], content: '林远：主角。' };
+        const source = { uid: 2, comment: SOURCE_TITLE, key: [], disable: true, content: formatSource({ name: '东洲志', at: 'T', imported: [0] }) };
+        return { entries: { 0: imported, 1: own, 2: source } };
+    })();
+
+    test('〔来源〕读出原书条目编号；没有这条就是空的', () => {
+        assert.deepEqual([...importedUids(book)], [0]);
+        assert.equal(importedUids({ entries: {} }).size, 0);
+    });
+
+    test('定稿请求里原书条目只给原书设定和近况，自己的条目照旧', () => {
+        const { user } = buildLoreRequest(book, '沈清和林远并肩下山。', '第1章');
+        const items = JSON.parse(user).本章涉及的现有条目;
+        const shen = items.find(item => item.title === '沈清');
+        assert.equal(shen.原书条目, true);
+        assert.equal(shen.近况, '（还没有）');
+        assert.equal(shen.content, undefined);
+        assert.ok(items.find(item => item.title === '林远').content);
+    });
+
+    test('模型给的近况拼回原书设定；带了标记取标记之后；整条重写的不采用', () => {
+        const candidates = [book.entries[0], book.entries[1]];
+        const base = book.entries[0].content;
+        const ok = parseLoreResponse(JSON.stringify({ updates: [{ title: '沈清', content: '已结丹', reason: '突破', evidence: ['结丹'] }] }), candidates, book);
+        assert.equal(ok.changes[0].content, withRecent(base, '已结丹'));
+        assert.equal(ok.changes[0].recentOnly, true);
+        const marked = parseLoreResponse(JSON.stringify({ updates: [{ title: '沈清', content: `${base}\n${RECENT_MARK}\n与林远结盟` }] }), candidates, book);
+        assert.equal(marked.changes[0].content, withRecent(base, '与林远结盟'));
+        const rewritten = parseLoreResponse(JSON.stringify({ updates: [{ title: '沈清', content: '改写'.repeat(RECENT_LIMIT) }] }), candidates, book);
+        assert.equal(rewritten.changes.length, 0);
+        assert.match(rewritten.ignored[0], /只能改近况/);
+    });
+});
+
+describe('剧情模式：在现成世界书上开书讨论', () => {
+    const src = {
+        entries: {
+            0: { uid: 0, comment: '世界总述', constant: true, key: [], content: '东洲五宗并立，{{user}}出身寒门。' },
+            1: { uid: 1, comment: '沈清', key: ['沈清'], content: '沈清：大师姐。隐情：她是魔尊之女。' },
+            2: { uid: 2, comment: '天衍宗', key: ['天衍宗'], content: '东洲第一剑宗。' },
+            3: { uid: 3, comment: '变量', constant: true, key: [], content: 'stat_data' },
+            4: { uid: 4, comment: '红', key: ['红', '剑灵'], content: '残损剑灵。' },
+        },
+    };
+    const state = readFromBook(fromBookForSave({ source: '东洲志', protagonist: '林远', plan: { 3: 'disable' }, removedKeys: { 4: new Set(['红']) }, style: '', pace: '' }));
+
+    test('体检结果存成 JSON 再读回，删掉的关键词转回集合', () => {
+        assert.equal(state.source, '东洲志');
+        assert.ok(state.removedKeys[4].has('红'));
+        assert.equal(readFromBook({ source: '' }), null);
+        assert.equal(readFromBook(null), null);
+    });
+
+    test('讨论时带：常驻全文（主角名换好）、全部条目名、最近提到的条目全文；停用的、删掉的关键词不算', () => {
+        const text = discussionContext(src, state, '沈清什么时候出场？红色的旗子');
+        assert.match(text, /东洲五宗并立，林远出身寒门/);
+        assert.doesNotMatch(text, /stat_data/);
+        assert.match(text, /【全部条目】沈清、天衍宗、红/);
+        assert.match(text, /【讨论里提到的条目】\n【沈清】/);
+        assert.doesNotMatch(text, /残损剑灵/, '「红」已经删掉，不该因为「红色」带上');
+        const capped = discussionContext(src, state, '沈清 天衍宗', { cap: 20 });
+        assert.match(capped, /【沈清】/);
+        assert.doesNotMatch(capped, /东洲第一剑宗/);
+    });
+
+    test('秘密拆分：只拆要保留、按关键词触发的；解析时对上条目名，压缩过的标出来', () => {
+        const entries = Object.values(src.entries);
+        assert.deepEqual(secretCandidates(entries, state.plan).map(entry => entry.comment), ['沈清']);
+        const items = parseSecretSplit(JSON.stringify({ items: [
+            { title: '沈清', surface: '沈清：大师姐。另有隐情，见总纲。', secrets: [{ text: '沈清是魔尊之女', kind: '读者未知', reveal: '第三卷' }] },
+            { title: '不存在', surface: 'x', secrets: [{ text: 'y' }] },
+            { title: '天衍宗', surface: '东洲第一剑宗。', secrets: [] },
+            { title: '天衍宗', surface: '东洲第一剑宗。', secrets: [{ text: '没改条目的不算' }] },
+        ] }), [src.entries[1], src.entries[2]]);
+        assert.equal(items.length, 1);
+        assert.equal(items[0].uid, 1);
+        assert.equal(items[0].shrunk, false);
+        assert.throws(() => parseSecretSplit('不是 JSON', []), /没有返回可读取/);
+    });
+
+    test('信息差插在第一卷之前；已有标注就接在后面', () => {
+        const block = secretsBlock([{ text: '沈清是魔尊之女', kind: '读者未知', reveal: '第三卷' }]);
+        const outline = '【未来剧情规划】以下为作者确认的大纲。\n全书主线：……\n\n## 第一卷：入门\n……';
+        const merged = insertSecrets(outline, block);
+        assert.ok(merged.indexOf('【信息差标注】') < merged.indexOf('## 第一卷'));
+        const again = insertSecrets(merged, secretsBlock([{ text: '林远身世', kind: '角色未知' }]));
+        assert.equal(again.match(/【信息差标注】/g).length, 1);
+        assert.match(again, /- 沈清是魔尊之女｜读者未知｜第三卷揭开\n- 林远身世｜角色未知/);
+        assert.match(insertSecrets('没有分卷的总纲', block), /没有分卷的总纲\n\n【信息差标注】/);
+    });
+
+    test('建书前用「现成世界书开书」那套规划提示词，建好后回到普通开书讨论', () => {
+        assert.equal(promptSetFor({ fromBook: { source: 'a' }, cards: [] }), 'worldbook');
+        assert.equal(promptSetFor({ fromBook: { source: 'a' }, role: 'discussion', cards: [] }), 'newbook');
+        assert.deepEqual(PLAN_PROMPT_SETS.worldbook.items.map(item => item.key), ['wbPitch', 'wbCast', 'skeleton', 'critique', 'digest']);
+    });
+});
