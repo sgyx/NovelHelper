@@ -5,6 +5,7 @@
 import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE, supersededBy } from './history.js';
 import { isRulesTitle } from './book-rules.js';
+import { isThreadsTitle } from './threads.js';
 import { cardWords } from './wordcount.js';
 import { nextCard, readVolume, volumeNumberIn, VOLUME_KEY } from './volume.js';
 import { stripOutlinePrefix } from './volume-close.js';
@@ -55,7 +56,7 @@ export function bookParts(book) {
     const lore = entries
         .filter(entry => {
             const title = titleOf(entry);
-            if (!title || skip.has(title) || isRulesTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
+            if (!title || skip.has(title) || isRulesTitle(title) || isThreadsTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
             return !(Array.isArray(entry.key) && entry.key.includes(OUTLINE_KEY));
         })
         .map(entry => ({

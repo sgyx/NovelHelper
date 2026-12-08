@@ -99,7 +99,7 @@ describe('parseOutline', () => {
     test('Markdown、加粗、全角冒号、「必达事件」都认', () => {
         assert.deepEqual(cards[0], {
             number: 13, title: '大比开幕', carry: '上一卷末林远突破炼气四层', must: '林远抽中与赵乾同组',
-            scene: '抽签现场的冷嘲热讽，约2000字；赵乾挑衅，约1500字', words: 5000, end: '赵乾放话要废了林远',
+            scene: '抽签现场的冷嘲热讽，约2000字；赵乾挑衅，约1500字', words: 5000, end: '赵乾放话要废了林远', thread: '',
         });
     });
 
@@ -220,7 +220,8 @@ describe('nextCard / chapterLabel / formatCard / outlineText', () => {
         assert.ok(text.startsWith('【本卷目标】进入内门\n\n第13章｜大比开幕\n'));
         const back = parseOutline(text);
         assert.equal(back.goal, '进入内门');
-        assert.deepEqual(back.cards, [volume.cards[0], { ...volume.cards[1], words: 3000 }]);
+        // 存着的旧卡没有 thread 字段，读回来是空串
+        assert.deepEqual(back.cards, [{ ...volume.cards[0], thread: '' }, { ...volume.cards[1], words: 3000, thread: '' }]);
     });
 
     test('没有目标时不输出目标行', () => {

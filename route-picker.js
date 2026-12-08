@@ -14,6 +14,7 @@ const SHORT_LABELS = {
     lore: '人物条目',
     closeVolume: '收卷整理',
     retire: '退役条目',
+    threads: '故事线',
     review: '审稿',
     lookup: '查原文',
     continueChunk: '逐段整理',

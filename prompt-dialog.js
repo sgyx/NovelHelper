@@ -13,6 +13,7 @@ import { LOOKUP_INSTRUCTIONS } from './recall.js';
 import { planExtendInstructions } from './planning.js';
 import { CHUNK_INSTRUCTIONS, PLAN_INSTRUCTIONS, borrowInstructions, continueBuildInstructions } from './chunking.js';
 import { recapInstructions, rewindInstructions } from './rewind.js';
+import { CLOSE_THREADS_INSTRUCTIONS, EXTRACT_THREADS_INSTRUCTIONS } from './threads.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -36,6 +37,7 @@ function defaultText(context, id) {
         review: () => REVIEW_INSTRUCTIONS,
         closeVolume: () => closeInstructions(limit('reviewLimit'), limit('recapLimit'), { patchOutline: true }),
         retire: () => RETIRE_INSTRUCTIONS,
+        threads: () => `（整理故事线）\n${EXTRACT_THREADS_INSTRUCTIONS}\n\n（收卷时更新进度）\n${CLOSE_THREADS_INSTRUCTIONS}`,
         lookup: () => LOOKUP_INSTRUCTIONS,
         plan: () => `（以已写完 2 卷为例）\n${planExtendInstructions(2, { earlier: true, patch: true })}`,
         continueChunk: () => CHUNK_INSTRUCTIONS,

@@ -14,6 +14,7 @@ import { fillOutlineEntry } from './continuation.js';
 import { applyRestore, buildPlanRequest, parsePlan, planExtendInstructions } from './planning.js';
 import { saveBookData } from './snapshot.js';
 import { lostVolumes, mergePlanOutline, splitOutline } from './outline-patch.js';
+import { applyThreads, findThreadsEntry, formatThreads, mergeThreads, parseThreads, readThreads } from './threads.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -143,6 +144,8 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     let outlineRow = null;
     let createRows = [];
     let restoreRows = [];
+    let threadsRow = null;
+    let threadsBefore = null;
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭', onClosing: () => !saving });
 
@@ -185,7 +188,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             box.append(diff);
         }
         const field = el('textarea', 'text_pole');
-        field.rows = badge === '总纲' ? 10 : 3;
+        field.rows = badge === '总纲' || badge === '故事线' ? 10 : 3;
         field.value = after;
         if (diff) field.addEventListener('input', () => renderDiff(diff, before, field.value));
         box.append(field);
@@ -210,8 +213,8 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                 user: buildPlanRequest(book, transcript.text, written, earlier.text, { patch }),
                 json: true,
                 format: patch
-                    ? '只输出一个 JSON 对象：{"outline":{"head":"","volumes":[…],"remove":[…]},"created":[…],"restore":[…],"conflicts":[…]}，不要任何其他文字。'
-                    : '只输出一个 JSON 对象：{"outline":"","created":[…],"restore":[…],"conflicts":[…]}，不要任何其他文字。',
+                    ? '只输出一个 JSON 对象：{"outline":{"head":"","volumes":[…],"remove":[…]},"created":[…],"restore":[…],"conflicts":[…],"threads":[…]}，不要任何其他文字。'
+                    : '只输出一个 JSON 对象：{"outline":"","created":[…],"restore":[…],"conflicts":[…],"threads":[…]}，不要任何其他文字。',
             });
             assertSameChat(target, getContext());
             const plan = parsePlan(response, book);
@@ -257,6 +260,16 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                 }
             }
             outlineRow = row({ title: '全书总纲', badge: '总纲', before: oldOutline, after, checked: !warn, note: notes.join('；'), tone: warn ? 'warn' : '' });
+            // 故事线：只在模型给了变化时出一行。表还没有的书，讨论里定下的线照样可以建出来
+            threadsBefore = findThreadsEntry(book)?.content ?? null;
+            const oldThreads = readThreads(book);
+            const threadChange = mergeThreads(oldThreads, plan.threads);
+            threadsRow = threadChange.changed.length || threadChange.added.length
+                ? row({
+                    title: '故事线', badge: '故事线', before: formatThreads(oldThreads), after: formatThreads(threadChange.threads), checked: true,
+                    note: [threadChange.added.length ? `新增 ${threadChange.added.join('、')}` : '', threadChange.changed.length ? `改了 ${threadChange.changed.join('、')}` : ''].filter(Boolean).join('；'),
+                })
+                : null;
             createRows = plan.created.map(change => ({ change, ...row({ title: change.title, badge: '新建', before: '', after: change.content, checked: true, note: change.reason, keys: change.keys }) }));
             restoreRows = plan.restore.map(item => ({ item, ...row({
                 title: item.title, badge: '恢复', before: item.before, after: item.full || item.before, checked: true,
@@ -301,6 +314,17 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             const restored = applyRestore(book, restoreRows.filter(item => item.toggle.checked).map(item => ({ ...item.item, content: item.field.value.trim() })), { syncOriginal: setWIOriginalDataValue });
             report.push(...created.applied, ...restored.applied);
             const skipped = [...created.skipped, ...restored.skipped];
+            if (threadsRow?.toggle.checked && threadsRow.field.value.trim()) {
+                if ((findThreadsEntry(book)?.content ?? null) !== threadsBefore) {
+                    skipped.push('故事线（整理之后被改过）');
+                } else {
+                    const threads = parseThreads(threadsRow.field.value);
+                    if (threads.length) {
+                        applyThreads(book, threads, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
+                        report.push('故事线');
+                    }
+                }
+            }
             if (!report.length) throw new Error(skipped.length ? `没有写入任何内容：${skipped.join('、')}` : '没有勾选要写入的内容。');
             assertSameChat(target, getContext());
             await saveBookData(live, target.name, book);

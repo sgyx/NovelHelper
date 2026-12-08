@@ -17,6 +17,9 @@ import {
 import { saveSnapshot } from './snapshot.js';
 import { lostVolumes, mergeOutline, segmentedOutline, splitOutline } from './outline-patch.js';
 import { volumeEndLabel } from './history.js';
+import {
+    CLOSE_THREADS_INSTRUCTIONS, advanceFromCards, applyThreads, findThreadsEntry, formatThreads, jsonList, mergeThreads, parseThreads, readThreads,
+} from './threads.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -91,7 +94,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
     const results = $('[data-results]');
     const generateButton = $('[data-generate]');
     // 在弹窗里直接换整理 / 退役两个任务的模型，不用去顶部 API 连接切
-    const picker = buildRoutePicker(getContext, ['closeVolume', 'retire'], { busy: () => busy });
+    const picker = buildRoutePicker(getContext, ['closeVolume', 'retire', 'threads'], { busy: () => busy });
     generateButton.parentElement.before(picker.root);
     const saveButton = $('[data-save]');
     const genStatus = $('[data-gen-status]');
@@ -110,6 +113,10 @@ export async function showClosingDialog({ getContext, notice, target }) {
     const review = section('卷回顾', '新建或更新本卷的回顾条目，用卷名触发，不常驻。', true);
     const recap = section(RECAP_TITLE, '常驻条目，整体替换旧的前情提要。', true);
     const outline = section('全书总纲修订', '作者确认的计划，默认不改；核对对比后勾选才写入。', false);
+    // 故事线：进度由模型按本卷摘要写，「最后推进」由插件按章节卡的线索栏算（见 threads.js 开头为什么在收卷时更新）
+    const threadsPart = section('故事线', '各条线截至本卷结束走到了哪一步；「最后推进」按本卷章节卡的「线索」栏算。', true);
+    threadsPart.field.rows = 10;
+    let threadsBefore = null;
     const retireBox = el('div', 'novel-workflow-section');
     const retireStatus = el('span', 'novel-workflow-hint');
     const retireList = el('div');
@@ -138,7 +145,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
         recap.count.dataset.tone = ready && charCount(recap.field.value) > recapLimit ? 'warn' : '';
     }
 
-    for (const part of [review, recap, outline]) {
+    for (const part of [review, recap, outline, threadsPart]) {
         part.field.addEventListener('input', () => {
             if (!part.diff.hidden) renderDiff(part.diff, part.diffBefore, part.field.value);
             refresh();
@@ -218,7 +225,11 @@ export async function showClosingDialog({ getContext, notice, target }) {
             const oldOutline = stripOutlinePrefix(before.outline);
             const patchOutline = Boolean(splitOutline(oldOutline));
             const retireRequest = buildRetireRequest(book, live.chat, state, summaryField.value, message => messageText(live, message));
-            const [closeResult, retireResult] = await Promise.allSettled([
+            const oldThreads = readThreads(book);
+            threadsBefore = findThreadsEntry(book)?.content ?? null;
+            const cardThreads = volume.cards.filter(card => card.number <= volume.archivedThrough && card.thread)
+                .map(card => `第${card.number}章${card.title ? ` ${card.title}` : ''}：${card.thread}`);
+            const [closeResult, retireResult, threadsResult] = await Promise.allSettled([
                 runTask(live, 'closeVolume', {
                     system: closeInstructions(reviewLimit, recapLimit, { patchOutline }),
                     user: JSON.stringify({
@@ -235,10 +246,25 @@ export async function showClosingDialog({ getContext, notice, target }) {
                 retireRequest.candidates.length
                     ? runTask(live, 'retire', { system: RETIRE_INSTRUCTIONS, user: retireRequest.user, json: true, format: '只输出一个 JSON 对象：{"retire":[…]}，不要任何其他文字。' })
                     : Promise.resolve('{"retire":[]}'),
+                // 还没有故事线表的书不发：表要先在「故事线」弹窗里整理，收卷不替作者凭空建一份
+                oldThreads.length
+                    ? runTask(live, 'threads', {
+                        system: CLOSE_THREADS_INSTRUCTIONS,
+                        user: JSON.stringify({
+                            卷号: `第${number}卷`,
+                            故事线表: formatThreads(oldThreads),
+                            本卷安排: volume.arrange || '（没有）',
+                            本卷各章摘要: summaryField.value,
+                            本卷章节卡上的线索: cardThreads.length ? cardThreads : '（章节卡上没有写线索）',
+                        }),
+                        json: true,
+                        format: '只输出一个 JSON 对象：{"threads":[…],"added":[…]}，不要任何其他文字。',
+                    })
+                    : Promise.resolve(null),
             ]);
             assertSameChat(target, getContext());
 
-            results.replaceChildren(review.box, recap.box, outline.box, retireBox);
+            results.replaceChildren(review.box, recap.box, outline.box, ...(oldThreads.length ? [threadsPart.box] : []), retireBox);
             const problems = [];
             if (closeResult.status === 'fulfilled') {
                 const end = takeEnd(closeResult.value);
@@ -294,6 +320,38 @@ export async function showClosingDialog({ getContext, notice, target }) {
             } else {
                 problems.push(`整理生成失败：${closeResult.reason?.message ?? closeResult.reason}`);
             }
+            if (oldThreads.length) {
+                // 模型失败也照样按章节卡记最后推进：这一步不靠模型，进度文字留着旧的
+                let base = oldThreads;
+                let modelNote = '';
+                let modelFailed = false;
+                if (threadsResult.status === 'fulfilled') {
+                    try {
+                        const [updates, added] = jsonList(threadsResult.value, 'threads', 'added');
+                        const updated = mergeThreads(oldThreads, updates, { allowNew: false });
+                        const grown = mergeThreads(updated.threads, added);
+                        base = grown.threads;
+                        modelNote = [
+                            updated.changed.length ? `更新了 ${updated.changed.join('、')}` : '模型没有更新任何一条的进度',
+                            grown.added.length ? `新增 ${grown.added.join('、')}` : '',
+                            updated.ignored.length ? `模型写了表里没有的线名 ${updated.ignored.join('、')}，没有采用` : '',
+                        ].filter(Boolean).join('；');
+                    } catch (error) {
+                        modelNote = error.message;
+                        modelFailed = true;
+                    }
+                } else {
+                    modelNote = `故事线进度生成失败：${threadsResult.reason?.message ?? threadsResult.reason}；进度文字保留原样`;
+                    modelFailed = true;
+                }
+                const advanced = advanceFromCards(base, number, volume.cards, volume.archivedThrough);
+                fill(threadsPart, formatThreads(advanced.threads), formatThreads(oldThreads));
+                threadsPart.note.textContent = `${modelNote}。${advanced.advanced.length
+                    ? `按章节卡记了 ${advanced.advanced.join('、')} 的最后推进。`
+                    : '本卷章节卡上没有写线索，最后推进没有变化。'}`;
+                if (modelFailed) threadsPart.note.dataset.tone = 'warn';
+                if (threadsPart.field.value) ready = true;
+            }
             if (retireResult.status === 'fulfilled') {
                 try {
                     const { items, ignored } = parseRetire(retireResult.value, retireRequest.candidates);
@@ -339,6 +397,18 @@ export async function showClosingDialog({ getContext, notice, target }) {
                 })).filter(item => item.action === 'disable' || item.content),
             };
             const { applied, skipped } = applyClose(current, plan, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
+            if (threadsBefore !== null && threadsPart.toggle.checked && threadsPart.field.value.trim()) {
+                // 和其他几项一样：生成之后被手动改过就不覆盖
+                if ((findThreadsEntry(current)?.content ?? null) !== threadsBefore) {
+                    skipped.push('故事线（生成之后被改过）');
+                } else {
+                    const threads = parseThreads(threadsPart.field.value);
+                    if (threads.length) {
+                        applyThreads(current, threads, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
+                        applied.push('故事线');
+                    }
+                }
+            }
             if (!applied.length) throw new Error(skipped.length ? `没有写入任何内容：${skipped.join('、')}` : '没有勾选要写入的内容。');
             assertSameChat(target, getContext());
             await worldRequest(live, 'edit', { name: target.name, data: current });

@@ -6,6 +6,7 @@ import { OUTLINE_KEY } from './constants.js';
 import { getLimit, getSettings } from './settings.js';
 import { tailRule } from './archive-tail.js';
 import { writeRulesBlock } from './book-rules.js';
+import { writeThreadsBlock } from './threads.js';
 
 export const VOLUME_KEY = 'novel_writing_workflow';
 export const INJECT_KEY = 'novel-writing-workflow-outline';
@@ -16,6 +17,8 @@ const FIELDS = [
     ['重场', 'scene'],
     ['字数', 'words'],
     ['收章', 'end'],
+    // 本章推进哪几条故事线（threads.js）。可空：没有故事线表的书、只推主线的章都不写
+    ['线索', 'thread'],
 ];
 const DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 const UNITS = { 十: 10, 百: 100, 千: 1000 };
@@ -124,7 +127,7 @@ export function parseOutline(text) {
         }
         const cardHead = line.match(headRe);
         if (cardHead && parseNumber(cardHead[1]) !== null && (current || !headField || isCardHead(index))) {
-            current = { number: parseNumber(cardHead[1]), title: (cardHead[2] ?? '').trim(), carry: '', must: '', scene: '', words: '', end: '' };
+            current = { number: parseNumber(cardHead[1]), title: (cardHead[2] ?? '').trim(), carry: '', must: '', scene: '', words: '', end: '', thread: '' };
             cards.push(current);
             lastField = null;
             headField = null;
@@ -150,7 +153,10 @@ export function parseOutline(text) {
         }
     });
     // 字数栏解析成数字；没有字数栏的旧格式从重场描述里认，认不出就是 null（不限制篇幅）。
-    for (const card of cards) card.words = parseWords(card.words) ?? cardWords({ scene: card.scene });
+    for (const card of cards) {
+        card.words = parseWords(card.words) ?? cardWords({ scene: card.scene });
+        if (EMPTY_HEAD.test(card.thread.trim())) card.thread = '';
+    }
     const seen = new Set();
     const block = items => {
         const value = items.join('\n').trim();
@@ -235,6 +241,7 @@ function cardFields(card) {
         `重场｜${card.scene}`,
         ...(words ? [`字数｜约${words}字`] : []),
         `收章｜${card.end}`,
+        ...(card.thread ? [`线索｜${card.thread}`] : []),
     ];
 }
 
@@ -320,11 +327,19 @@ export function setWriteRules(text) {
     writeRules = String(text ?? '').trim();
 }
 
+// 故事线表（threads.js），和正文要求一样由面板刷新读到后放这里。跟着对话绑的书走（重写时是工作副本：进度属于剧情）
+let threads = [];
+
+export function setThreads(list) {
+    threads = Array.isArray(list) ? list : [];
+}
+
 export function applyInjection(context, volume) {
     // getContext() 没有暴露这两个枚举，只能写数值：IN_CHAT = 1，SYSTEM = 0（见酒馆 script.js）。
     // 放在聊天记录倒数第 1 条之前（深度 1），离生成点近、模型最看得见；文本为空时等于撤掉注入。
     // 定稿资料的规则要放最后：它管的是回复末尾怎么写
     const extra = [
+        writeThreadsBlock(threads, nextCard(volume)),
         writeRulesBlock(writeRules),
         getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '',
     ].filter(Boolean).join('\n\n');
@@ -351,6 +366,7 @@ export function replanPrompt(volume, from) {
 重场｜
 字数｜
 收章｜
+线索｜
 
 【原本卷目标】${volume.goal || '（没有）'}
 

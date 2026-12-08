@@ -37,6 +37,7 @@ export const PROMPT_GROUPS = [
             { id: 'review', label: '独立审稿', where: '独立审稿（含自动写本卷里的审稿）。', placeholder: '例：特别留意战斗场面有没有交代清楚空间位置。' },
             { id: 'closeVolume', label: '收卷整理', where: '收卷时生成卷回顾、重写前情提要、修订总纲。', placeholder: '例：卷回顾里列出本卷埋下、还没回收的伏笔。' },
             { id: 'retire', label: '退役条目', where: '收卷时挑出可以缩成一行或停用的条目。', placeholder: '例：反派阵营的人物一律先缩成一行，不要停用。' },
+            { id: 'threads', label: '故事线', where: '「故事线」弹窗里的 AI 整理，以及收卷时按本卷摘要更新各线进度。', placeholder: '例：每个配角的感情线单独算一条，不要合并。' },
             { id: 'lookup', label: '查原文', where: '查原文：按问题从勾选章节的原文里查证。', placeholder: '例：引用原文时带上前后各一句。' },
         ],
     },

@@ -5,6 +5,8 @@ import {
 import { BORROW_DIGEST_NOTE, DIGEST_INSTRUCTIONS, discussionTranscript, splitDigest } from './discussion.js';
 import { leakedNames } from './chunking.js';
 import { STYLE_TITLE } from './constants.js';
+import { BOOK_RULES_TITLE } from './book-rules.js';
+import { THREADS_TITLE } from './threads.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
@@ -17,6 +19,12 @@ function routeLabel(context, taskId) {
 }
 
 const charCount = text => [...String(text ?? '')].length;
+
+// 停用条目在预览里说明用途：它们不按关键词触发，只写「停用」作者会以为生成错了
+const DISABLED_NOTES = {
+    [BOOK_RULES_TITLE]: '本书定位和写作要求，插件在排纲、写正文时取用',
+    [THREADS_TITLE]: '各条线走到了哪一步，插件在排纲时带上、收卷时更新',
+};
 
 export async function showNewBookDialog({ getContext, notice, chat, latestReply, onOpenFirstVolume }) {
     const transcriptOf = context => discussionTranscript(context.chat, message => messageText(context, message));
@@ -172,7 +180,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
                 user: JSON.stringify({ 书名: requestedName, 定案资料: source }),
                 json: true,
-                format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":""}，不要任何其他文字。',
+                format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
             });
             assertWritingChat(chat, getContext());
             const specs = proposedEntries(generated);
@@ -182,7 +190,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             }
             rows = specs.map(spec => {
                 const label = document.createElement('label');
-                label.textContent = `${spec.title}｜${spec.constant ? '常驻' : spec.disable ? '本书定位和写作要求，插件在排纲、写正文时取用' : spec.keys.join('、')}`;
+                label.textContent = `${spec.title}｜${spec.constant ? '常驻' : spec.disable ? DISABLED_NOTES[spec.title] ?? '插件自己取用' : spec.keys.join('、')}`;
                 const field = document.createElement('textarea');
                 field.className = 'text_pole';
                 field.rows = spec.title === STYLE_TITLE || spec.disable ? 6 : 3;

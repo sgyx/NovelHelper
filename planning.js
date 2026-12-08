@@ -7,6 +7,7 @@
 import { OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE } from './history.js';
 import { isRulesTitle } from './book-rules.js';
+import { formatThreads, isThreadsTitle, readThreads } from './threads.js';
 import { isLoreEntry } from './lore.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { segmentedOutline } from './outline-patch.js';
@@ -17,8 +18,8 @@ const titleOf = entry => String(entry?.comment ?? '').trim();
 export function isRetired(entry) {
     if (!entry || entry.constant) return false;
     const title = titleOf(entry);
-    // 本书设置是停用条目，但它是插件自己的设置，不是退役的人物，不能出现在「恢复退役条目」里
-    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE].includes(title) || isRulesTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
+    // 本书设置、故事线是停用条目，但它们是插件自己的数据，不是退役的人物，不能出现在「恢复退役条目」里
+    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE].includes(title) || isRulesTitle(title) || isThreadsTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
     return Boolean(entry.disable || entry[FULL_CONTENT_FIELD]);
 }
 
@@ -54,7 +55,8 @@ ${patch ? `1. outline：不要输出整份总纲。现有总纲已由插件按�
 `}2. created：讨论里定下的新人物、新地点、新组织等，只写登场前就成立的静态设定（身份、外貌、能力、立场、和已有人物的关系）；他们之后会遇到什么写进总纲，不写进条目。暗线和未揭示的真相也不写进条目（条目在写正文时会被调出，写进去会提前泄底）。title 不能和条目名单里已有的重名；keywords 只用全名和独特的别名，不用单字和泛称；每条 300 字以内。
 3. restore：讨论里决定回归的已退役条目（名单里标了「已停用」或「已缩成一行」的），写条目名。
 4. conflicts：新计划和已写事实冲突的地方（比如安排已经死去的人物再出场却没交代怎么回来），以及讨论推翻了旧安排、却没定下替代方案的地方（总纲里那里写成「待定」），每条一句话；没有就返回空数组。
-只返回 JSON：{"outline":${patch ? '{"head":"","volumes":[{"volume":0,"content":""}],"remove":[]}' : '""'},"created":[{"title":"","keywords":[""],"content":"","reason":""}],"restore":[{"title":"","reason":""}],"conflicts":[""]}。`;
+5. threads：故事线表要跟着变的地方（请求里有现有的故事线表）：讨论定下的新线（新的感情线、配角线、单元故事）、走向改了的线、决定暂停或了结的线。每项写 name（已有的线用原来的线名）、type、people、arc（改后的全书走向）、status（进行中 / 暂停至第N卷 / 已了结），没变的字段留空。不写进度（进度在收卷时按实际写出来的内容更新）。没有变化就返回空数组。
+只返回 JSON：{"outline":${patch ? '{"head":"","volumes":[{"volume":0,"content":""}],"remove":[]}' : '""'},"created":[{"title":"","keywords":[""],"content":"","reason":""}],"restore":[{"title":"","reason":""}],"conflicts":[""],"threads":[{"name":"","type":"","people":"","arc":"","status":""}]}。`;
 }
 
 /** 条目名单带状态和一句摘录：模型要知道谁已退役、谁的名字已经被占用。 */
@@ -69,6 +71,7 @@ export function buildPlanRequest(book, transcript, written, earlier = '', { patc
         现有总纲: (patch ? segmentedOutline(stripOutlinePrefix(findOutlineEntry(book)?.content ?? '')) : stripOutlinePrefix(findOutlineEntry(book)?.content ?? '')) || '（没有）',
         前情提要: recap || '（没有）',
         当前剧情状态: state || '（没有）',
+        故事线表: formatThreads(readThreads(book)) || '（没有）',
         条目名单: entries.map(entry => ({
             title: titleOf(entry),
             状态: isRetired(entry) ? retiredLabel(entry) : '在用',
@@ -131,6 +134,8 @@ export function parsePlan(response, book) {
         created,
         restore,
         conflicts: (Array.isArray(data.conflicts) ? data.conflicts : []).map(item => String(item ?? '').trim()).filter(Boolean),
+        // 规划不写进度：模型给了也去掉，进度只认收卷时按实际写出来的内容
+        threads: (Array.isArray(data.threads) ? data.threads : []).filter(item => item && typeof item === 'object').map(({ progress: _progress, last: _last, ...rest }) => rest),
         ignored,
     };
 }
@@ -170,11 +175,14 @@ export function applyRestore(book, items, { syncOriginal }) {
 export function planInjection(book, written, { reused = false } = {}) {
     const outline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
     const retired = Object.values(book.entries).filter(isRetired).map(entry => `${titleOf(entry)}（${retiredLabel(entry)}）`);
+    const threads = formatThreads(readThreads(book));
     return [
         `【规划后续卷】这是规划讨论：作者想在已经写完的第${written}卷之后接着写，和你讨论后面几卷怎么安排。世界书里的剧情状态、前情提要和人物条目是写到现在的事实，下面的全书总纲是原来的计划。讨论时以已写的事实为准；要推翻已写事实的想法，指出它和哪里冲突。`,
         // 在开书讨论对话里接着规划：前面那些消息是开书时的设想，有的在写作中改掉了，模型容易照着旧设想往下聊
         ...(reused ? ['【注意】这个对话前面是开书时（或上一次规划时）的讨论，那时的设想有些在写作中改过；以世界书和下面的总纲为准，作者提到当时的想法时，先对照已写的事实。'] : []),
         `【全书总纲（原计划）】\n${outline || '（还没有总纲）'}`,
+        // 故事线一并给：规划时最容易漏的就是没走完的支线和配角线
+        ...(threads ? [`【故事线（各条线走到了哪一步）】\n${threads}`] : []),
         ...(retired.length ? [`【已退役的条目】${retired.join('、')}（可以讨论让其中的人物回归）`] : []),
     ].join('\n\n');
 }

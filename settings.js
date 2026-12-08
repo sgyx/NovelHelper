@@ -76,6 +76,13 @@ export const TASKS = [
         maxTokens: 8192,
     },
     {
+        id: 'threads',
+        kind: 'side',
+        label: '故事线：整理与收卷更新',
+        hint: '整理故事线时一次；收卷时和收卷整理同时发出，按本卷摘要更新各线进度。Sonnet 这一档通常够用。',
+        maxTokens: 8192,
+    },
+    {
         id: 'plan',
         kind: 'side',
         label: '规划后续卷：整理进总纲',
