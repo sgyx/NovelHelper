@@ -387,6 +387,12 @@
     gap: 0.5rem;
 }
 
+/* 勾选框后面的说明文字长了会被 wrap 挤到下一行，和勾选框分家；让它占满剩下的宽度、在自己里面换行 */
+.novel-workflow-archive .novel-workflow-history-row > input[type="checkbox"] + span {
+    flex: 1 1 0;
+    min-width: 10rem;
+}
+
 /* 原文依据：定稿条目、剧情状态的变化依据、审稿引用、查原文的回答共用 */
 .novel-workflow-evidence {
     display: grid;

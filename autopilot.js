@@ -24,6 +24,7 @@ import { finalizeEvery, getLimit, getSettings } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { ABORT_NAME } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
+import { keepAliveState, onKeepAliveChange, startKeepAlive, stopKeepAlive } from './keepalive.js';
 import {
     MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, RUN_KEY, VERDICT_LABELS, appendLog, clampMaxErrors, classifyError, dropEchoLines,
     hasIssues, parseVerdict, quotaDelay, readRun, retryDelay,
@@ -489,6 +490,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         target = validate(context, until, card);
         run = { ...readRun(context.chatMetadata?.[RUN_KEY]), until, review, maxErrors: clampMaxErrors(maxErrors) };
         running = true;
+        // 后台保活要在第一个 await 之前开始：浏览器只认点击「开始」这一下触发的播放，等过一个 await 就不算了
+        const keepAlive = getSettings(context).autopilotKeepAlive !== false;
+        if (keepAlive) startKeepAlive();
         stopReason = '';
         finalizeCache = null;
         controller = new AbortController();
@@ -500,6 +504,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         } catch (error) {
             stopReason = `出错停止：${error?.message || error}`;
         } finally {
+            if (keepAlive) stopKeepAlive();
             running = false;
             mainBusy = false;
             controller = null;
@@ -564,6 +569,8 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
             <span class="novel-workflow-hint">${MAX_ERRORS_RANGE[0]}～${MAX_ERRORS_RANGE[1]}，默认 ${MAX_ERRORS}</span>
         </div>
         <label class="novel-workflow-history-row"><input data-review type="checkbox"> <span>每章定稿前先独立审稿，按意见让写作模型改一轮</span></label>
+        <label class="novel-workflow-history-row"><input data-keepalive type="checkbox"> <span>后台保活：运行期间播放无声音频，切到别的应用或锁屏时网页不会被冻结</span></label>
+        <p class="novel-workflow-hint" data-keepalive-note hidden></p>
         <p class="novel-workflow-hint">正文在聊天里写：「写正文」选了配置的，每章发出前会把酒馆的连接切过去，不切换就用当前连接。审稿和定稿单独发请求，各用自己选的模型。跑的时候也能换，从下一章起生效。</p>
         <div class="novel-workflow-actions">
             <button data-start type="button" class="menu_button">开始</button>
@@ -575,6 +582,8 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     const untilInput = $('[data-until]');
     const reviewBox = $('[data-review]');
     const maxErrorsInput = $('[data-max-errors]');
+    const keepAliveBox = $('[data-keepalive]');
+    const keepAliveNote = $('[data-keepalive-note]');
     const startButton = $('[data-start]');
     const stopButton = $('[data-stop]');
     const status = $('[data-status]');
@@ -590,6 +599,11 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     untilInput.value = String(saved.until && card && saved.until >= card.number && saved.until <= (last ?? saved.until) ? saved.until : last ?? '');
     $('[data-until-hint]').textContent = card ? `下一章是第 ${card.number} 章，本卷大纲到第 ${last} 章` : '本卷章节卡都已定稿';
     reviewBox.checked = getSettings(context).autoReview !== false;
+    keepAliveBox.checked = getSettings(context).autopilotKeepAlive !== false;
+    keepAliveBox.addEventListener('change', () => {
+        getSettings(getContext()).autopilotKeepAlive = keepAliveBox.checked;
+        getContext().saveSettingsDebounced();
+    });
     // 存在设置里：换一个对话、换一本书都沿用上次填的
     maxErrorsInput.value = String(clampMaxErrors(getSettings(context).autopilotMaxErrors));
     maxErrorsInput.addEventListener('change', () => {
@@ -625,7 +639,12 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         const running = autopilot.isRunning();
         startButton.hidden = running;
         stopButton.hidden = !running;
-        untilInput.disabled = reviewBox.disabled = maxErrorsInput.disabled = running;
+        untilInput.disabled = reviewBox.disabled = maxErrorsInput.disabled = keepAliveBox.disabled = running;
+        // 保活出了问题（被别的 app 抢了音频、浏览器不让播）才显示，平时不占地方
+        const keepAlive = keepAliveState();
+        keepAliveNote.hidden = !(running && keepAlive.on && keepAlive.problem);
+        keepAliveNote.textContent = keepAlive.problem;
+        keepAliveNote.dataset.tone = 'warn';
         picker.refresh();
         if (running) status.textContent = `运行中：${autopilot.phase() || '准备中'}`;
         else {
@@ -650,6 +669,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     });
 
     const unsubscribe = autopilot.subscribe(render);
+    const unsubscribeKeepAlive = onKeepAliveChange(render);
     render();
     const { Popup, POPUP_TYPE } = getContext();
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
@@ -657,5 +677,6 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         await popup.show();
     } finally {
         unsubscribe();
+        unsubscribeKeepAlive();
     }
 }
