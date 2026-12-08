@@ -129,12 +129,64 @@ describe('归位与拼总纲', () => {
         assert.equal(map.get(2).note, '写作规范');
     });
 
-    test('总纲用原文按原顺序拼：outline 的节加上没归位的节', () => {
+    test('总纲用原文拼：outline 的节加上没归位的节；卷后面的附录挪到第一卷之前', () => {
         const outline = assembleOutline(sections, map);
-        // 节与节之间保留原文本来的换行，不另加空行
-        assert.equal(outline, '## 二、人物\n## 三、分卷大纲\n### 第一卷：同学\n从互相看不顺眼到说得上话。\n\n### 第二卷：最好的三年\n只差一层窗户纸。\n\n## 四、给写作AI的使用建议\n先按卷生成细纲。');
-        // 拼出来的总纲收卷、规划时还能按卷切开
-        assert.deepEqual(splitOutline(outline).sections.map(section => section.number), [1, 2]);
+        assert.equal(outline, [
+            '## 二、人物', '## 三、分卷大纲', '## 四、给写作AI的使用建议\n先按卷生成细纲。',
+            '### 第一卷：同学\n从互相看不顺眼到说得上话。', '### 第二卷：最好的三年\n只差一层窗户纸。',
+        ].join('\n\n'));
+        // 拼出来的总纲收卷、规划时还能按卷切开，最后一卷不再带着附录
+        const split = splitOutline(outline);
+        assert.deepEqual(split.sections.map(section => section.number), [1, 2]);
+        assert.doesNotMatch(split.sections.at(-1).lines.join('\n'), /使用建议/);
+        assert.match(split.head.join('\n'), /使用建议/);
+    });
+
+    test('卷后面没有附录时保持原文的排版', () => {
+        const only = splitDraft('# 书\n设定\n\n## 第一卷：甲\n一\n\n## 第二卷：乙\n二').sections;
+        assert.equal(assembleOutline(only, new Map()), '# 书\n设定\n\n## 第一卷：甲\n一\n\n## 第二卷：乙\n二');
+    });
+
+    const volumesOf = outline => splitOutline(outline).sections.map(section => [section.number, section.lines.join('\n')]);
+
+    test('附录夹在两卷中间也挪到开头，它下面的小节一起挪', () => {
+        const text = [
+            '# 书', '设定', '', '## 五、分卷', '### 第一卷：甲', '一', '',
+            '## 六、配角支线', '### 支线一：唐棠', '斗嘴', '#### 第一阶段', '室友', '',
+            '### 第二卷：乙', '二',
+        ].join('\n');
+        const { sections: all } = splitDraft(text);
+        const outline = assembleOutline(all, new Map());
+        const [[, first], [, second]] = volumesOf(outline);
+        assert.doesNotMatch(first, /配角支线|唐棠|第一阶段/);
+        assert.match(second, /^### 第二卷：乙\n二$/);
+        assert.match(splitOutline(outline).head.join('\n'), /## 六、配角支线[\s\S]*### 支线一：唐棠[\s\S]*#### 第一阶段/);
+    });
+
+    test('比卷标题低一级的小节是这一卷自己的，留在原处（最后一卷也一样）', () => {
+        const text = ['### 第一卷：甲', '一', '#### 一二年级', '同桌', '', '### 第二卷：乙', '二', '#### 尾声', '收尾', '', '## 七、篇幅比例', '各卷比例'].join('\n');
+        const { sections: all } = splitDraft(text);
+        const outline = assembleOutline(all, new Map());
+        const [[, first], [, second]] = volumesOf(outline);
+        assert.match(first, /#### 一二年级/);
+        assert.match(second, /#### 尾声\n收尾$/);
+        assert.match(splitOutline(outline).head.join('\n'), /七、篇幅比例/);
+    });
+
+    test('纯文本大纲：「一、」比「第N卷」高一级，「【】」比它低一级', () => {
+        const text = ['一、设定', '现代都市', '', '第一卷 同学', '小学', '【本卷看点】', '班费', '', '二、配角', '唐棠', '', '第二卷 初中', '三年'].join('\n');
+        const { mode, sections: all } = splitDraft(text);
+        assert.equal(mode, 'plain');
+        const outline = assembleOutline(all, new Map());
+        const [[, first]] = volumesOf(outline);
+        assert.match(first, /【本卷看点】/);
+        assert.doesNotMatch(first, /二、配角/);
+        assert.match(splitOutline(outline).head.join('\n'), /二、配角\n唐棠/);
+    });
+
+    test('附录本来就在第一卷之前的不动', () => {
+        const text = ['## 一、人物', '唐棠', '', '## 二、分卷', '### 第一卷：甲', '一', '', '### 第二卷：乙', '二'].join('\n');
+        assert.equal(assembleOutline(splitDraft(text).sections, new Map()), text);
     });
 
     test('信息差标注插在第一个卷标题之前，不会被当成最后一卷的内容', () => {

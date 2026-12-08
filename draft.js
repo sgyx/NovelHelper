@@ -160,18 +160,70 @@ export function parseDraftMap(list, sections) {
 }
 
 /**
- * 用原文拼全书总纲：去处里有 outline 的节，加上没归位的节，按原来的顺序接起来。
- * 信息差标注插在第一个卷标题之前（总纲开头那部分）：放在最后会被收卷、规划当成最后一卷的内容。
+ * 一节的标题层级，数字越小越高。Markdown 看「#」的个数；纯文本大纲里「一、」比「第N卷」高一级、「【人物】」比「第N卷」低一级。
+ * 不是标题（按段落凑的节、开头的引言）返回 null。
+ */
+export function headingLevel(section) {
+    const first = String(section?.text ?? '').split('\n').find(line => line.trim()) ?? '';
+    const markdown = first.match(/^\s{0,3}(#{1,6})\s+\S/);
+    if (markdown) return markdown[1].length;
+    if (/^\s*[一二三四五六七八九十]+[、.．]/.test(first)) return 1;
+    if (/^\s*第\s*[\d零〇一二三四五六七八九十百两]+\s*[卷部篇]/.test(first)) return 2;
+    if (/^\s*【[^】]{1,20}】\s*$/.test(first)) return 3;
+    return null;
+}
+
+/** 这一节本身是不是卷标题（「### 第三卷：十年」「第三卷 十年」），不算正文里顺带提到某一卷的 */
+function isVolumeSection(section) {
+    const first = String(section?.text ?? '').split('\n').find(line => line.trim()) ?? '';
+    return headingNumber(first) !== null;
+}
+
+/**
+ * 用原文拼全书总纲：去处里有 outline 的节，加上没归位的节。
+ *
+ * 顺序基本照原文，只挪一种节：全书性的附录（配角支线、篇幅比例、番外备选这类）挪到第一卷之前、和总纲开头放在一起。
+ * 总纲是按「第N卷」标题切卷的（outline-patch.js），附录夹在某一卷后面的话就被算进那一卷：
+ * 收卷、规划时模型改写那一卷，就得把这一大段原样带上，容易被压缩丢掉。
+ *
+ * 怎么认附录：看标题层级。第一卷之后，层级和卷标题一样或更高的非卷标题（「## 六、配角支线」「### 支线一」）是附录，
+ * 它下面更低层级的小节跟着一起挪；比卷标题低的（「#### 尾声」）是那一卷自己的小节，留在原处。
+ * 不管附录在两卷中间还是在最后一卷后面都一样处理；第一卷之前的本来就在开头，不用动。
+ * 信息差标注也放在第一卷之前，理由相同。
  */
 export function assembleOutline(sections, map, secrets = []) {
     const picked = sections.filter(section => !map.has(section.id) || map.get(section.id).to.includes('outline'));
     const block = secretsBlock(secrets);
-    if (!block) return joinDraft(picked).trim();
-    const at = picked.findIndex(section => section.text.split('\n').some(line => headingNumber(line) !== null));
-    const parts = picked.map(section => section.text.trim());
-    if (at < 0) parts.push(block);
-    else parts.splice(at, 0, block);
-    return parts.filter(Boolean).join('\n\n');
+    const first = picked.findIndex(isVolumeSection);
+    if (first < 0) {
+        // 没有单独成节的卷标题（纯段落的大纲）：分不出层级，不挪，信息差标注放在第一处提到卷的地方之前
+        const at = picked.findIndex(section => section.text.split('\n').some(line => headingNumber(line) !== null));
+        if (!block) return joinDraft(picked).trim();
+        const parts = picked.map(section => section.text.trim());
+        if (at < 0) parts.push(block);
+        else parts.splice(at, 0, block);
+        return parts.filter(Boolean).join('\n\n');
+    }
+    const volumeLevels = picked.filter(isVolumeSection).map(headingLevel).filter(level => level !== null);
+    const volumeLevel = volumeLevels.length ? Math.min(...volumeLevels) : null;
+    const head = picked.slice(0, first);
+    const volumes = [];
+    const appendix = [];
+    let inAppendix = false;
+    for (const section of picked.slice(first)) {
+        if (isVolumeSection(section)) {
+            inAppendix = false;
+            volumes.push(section);
+            continue;
+        }
+        const level = headingLevel(section);
+        if (volumeLevel !== null && level !== null && level <= volumeLevel) inAppendix = true;
+        (inAppendix ? appendix : volumes).push(section);
+    }
+    if (!block && !appendix.length) return joinDraft(picked).trim();
+    return [...head, ...appendix].map(section => section.text.trim())
+        .concat(block ? [block] : [], volumes.map(section => section.text.trim()))
+        .filter(Boolean).join('\n\n');
 }
 
 /** 模型标出来的信息差：「读者未知 / 角色未知」两种，审稿查泄露按这个分（见 discussion.js 的审稿规则） */
