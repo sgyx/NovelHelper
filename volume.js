@@ -185,7 +185,7 @@ export const STATE_HISTORY = 5;
 export function emptyVolume() {
     return {
         volume: null, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
-        role: '', continuation: null, borrowed: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
+        role: '', continuation: null, borrowed: null, draft: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
     };
 }
 
@@ -210,6 +210,8 @@ export function readVolume(context) {
         // 只借设定开新书的讨论对话才有：{ title, names, style, styleSample }。names 是原作人物名单，
         // 新建世界书时拿来查条目里有没有混进原作人物；style / styleSample 用来加「原作文风样本」条目（没勾就是空）
         borrowed: saved.borrowed && typeof saved.borrowed === 'object' ? saved.borrowed : null,
+        // 导入已有大纲的讨论对话才有：{ title, text, source, importedAt }，见 draft.js
+        draft: saved.draft && typeof saved.draft === 'object' && typeof saved.draft.text === 'string' ? saved.draft : null,
         startedThrough: Number.isInteger(saved.startedThrough) ? saved.startedThrough : 0,
         journal: Array.isArray(saved.journal) ? saved.journal : [],
         rolledBack: saved.rolledBack && typeof saved.rolledBack === 'object' ? saved.rolledBack : null,

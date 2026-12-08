@@ -26,6 +26,8 @@ import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { readRules, withPlanRules } from './book-rules.js';
 import { showBookRulesDialog } from './book-rules-dialog.js';
 import { readThreads, withPlanThreads } from './threads.js';
+import { draftInjection } from './draft.js';
+import { showDraftDialog } from './draft-dialog.js';
 import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
@@ -43,6 +45,8 @@ import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
 
 // 规划讨论对话专用的注入：总纲和退役名单。和本卷大纲分开一个键，互不覆盖。
 const PLAN_INJECT_KEY = 'novel-writing-workflow-plan';
+// 导入大纲的讨论对话：底稿每次请求都带上（draft.js 的 draftInjection）
+const DRAFT_INJECT_KEY = 'novel-writing-workflow-draft';
 
 // 章与章的交接：模型写新章开头习惯先「铺一下」，上一章停在动作中间（手已经搭上去）时，
 // 新章就会回退重写或先插几句寒暄、拿杯子这类小动作再接上，读着像镜头被打断。
@@ -173,6 +177,9 @@ function describeVolume(context, book, volume) {
         const from = `借《${volume.borrowed.title || '原作'}》的设定`;
         return { volume: volume.role === 'discussion' ? `开书讨论对话（${from}，各卷在新对话里写）` : `借设定开新书的讨论（${from}，定下来后点「新建小说世界书」）`, volumeTone: 'muted' };
     }
+    if (volume.draft && volume.role !== 'discussion') {
+        return { volume: `导入了大纲底稿${volume.draft.title ? `《${volume.draft.title}》` : ''}（约 ${[...volume.draft.text].length} 字）：要改的地方在这里讨论，定了点「新建小说世界书」`, volumeTone: 'muted' };
+    }
     if (volume.role === 'discussion') return { volume: '开书讨论对话（各卷在新对话里写）', volumeTone: 'muted' };
     if (!volume.cards.length) return { volume: '未保存本卷大纲', volumeTone: 'muted' };
     const card = nextCard(volume);
@@ -214,8 +221,11 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
     // 只有角色主世界书、本对话又没有任何进度时，多半是新开的讨论对话：
     // 写作角色的主世界书通常是跨书共用的写作规范，不该把人引去直接排纲。
     const onlyCharacterBook = book && !context.chatMetadata?.[METADATA_KEY] && !volume.cards.length && !volume.role;
+    if ((!book || onlyCharacterBook) && volume.draft) {
+        return { label: '新建小说世界书', desc: '大纲已经导入：要改的地方先在对话里说（输入框上方「规划提示词」里有导入大纲专用的几步），定了点这里，按底稿建世界书', icon: 'fa-book-medical', action: openNewBook };
+    }
     if (!book || onlyCharacterBook) {
-        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；续写别人的书用「续写已有小说」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
+        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；已经写好了整份大纲用「导入已有大纲」；续写别人的书用「续写已有小说」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
     }
     const blocked = blockedReason(context, book, volume);
     if (blocked) return { label: '这个对话只留作参考', desc: blocked, icon: 'fa-lock' };
@@ -354,6 +364,7 @@ async function refreshStatus({ readState = true } = {}) {
         threadsBook = '';
         getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
+        getContext().setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);
         chips?.setMode({ relevant: false });
         chips?.setPromptSet(null);
         showStatus({ book: '未打开单人写作对话', bookTone: 'muted', state: '—', stateTone: 'muted' });
@@ -364,7 +375,7 @@ async function refreshStatus({ readState = true } = {}) {
     // 「下一步」等快捷按钮只在小说相关的对话里出现：和别的角色普通聊天时不该冒出「新建小说世界书」
     chips?.setMode({
         enabled: getSettings(context).showChips !== false,
-        relevant: Boolean(context.chatMetadata?.[METADATA_KEY]) || Boolean(volume.role) || Boolean(volume.borrowed) || volume.cards.length > 0,
+        relevant: Boolean(context.chatMetadata?.[METADATA_KEY]) || Boolean(volume.role) || Boolean(volume.borrowed) || Boolean(volume.draft) || volume.cards.length > 0,
     });
     // 规划提示词不跟 relevant 走：开书讨论在建世界书之前，那时对话还不算「小说相关」，却正是要用的时候
     chips?.setPromptSet(PLAN_PROMPT_SETS[promptSetFor(volume)] ?? null);
@@ -381,6 +392,9 @@ async function refreshStatus({ readState = true } = {}) {
         threadsBook = '';
     }
     applyInjection(context, volume);
+    // 底稿只在建书之前带：建好之后内容都进了世界书，再带就是重复发一万多字。
+    // 放在提示词里（IN_PROMPT）而不是聊天末尾：它是背景资料，不是最新的一句话
+    context.setExtensionPrompt(DRAFT_INJECT_KEY, volume.draft && !context.chatMetadata?.[METADATA_KEY] ? draftInjection(volume.draft) : '', 0, 0, false, 0);
     const isPlanChat = volume.role === 'discussion' && volume.continuation?.kind === 'plan';
     if (!isPlanChat) context.setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
     const sameChat = stateCache.chatId === context.chatId;
@@ -560,6 +574,14 @@ async function planRules() {
     } catch (error) {
         notice(`读取本书设置失败，这次的排纲指令里没带上：${error.message || error}`, 'warning');
         return {};
+    }
+}
+
+async function openImportDraft() {
+    try {
+        await showDraftDialog({ getContext, notice, onImported: () => void refreshStatus() });
+    } catch (error) {
+        notice(error.message || '无法导入大纲。', 'error');
     }
 }
 
@@ -1037,6 +1059,7 @@ function mount() {
             '开卷排纲': async () => insertMain(await outlineTemplate(readVolume(getContext()))),
             bookRules: openBookRules,
             threads: openThreads,
+            importDraft: openImportDraft,
             continueBook: openContinuation,
             '写本章': writeChapter,
             '独立审稿': openReview,

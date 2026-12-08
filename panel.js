@@ -23,6 +23,12 @@ export const GROUPS = [
                 desc: '导入原作 txt，全书逐段整理或用现成大纲补最后几章，生成续写用的世界书，再开续写卷；也可以只借原作的设定开一本新书',
             },
             {
+                id: 'importDraft',
+                icon: 'fa-file-lines',
+                label: '导入已有大纲',
+                desc: '已经写好了整份大纲（比如用别的模型写的）：导入后在对话里改几处，再按底稿建世界书，分卷大纲原文不重写、不压缩',
+            },
+            {
                 id: 'chooseBook',
                 icon: 'fa-link',
                 label: '本卷世界书',

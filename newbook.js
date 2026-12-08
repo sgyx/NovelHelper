@@ -4,7 +4,7 @@ import {
 } from './book-workflow.js';
 import { BORROW_DIGEST_NOTE, DIGEST_INSTRUCTIONS, discussionTranscript, splitDigest } from './discussion.js';
 import { leakedNames } from './chunking.js';
-import { STYLE_TITLE } from './constants.js';
+import { OUTLINE_KEY, STYLE_TITLE } from './constants.js';
 import { BOOK_RULES_TITLE } from './book-rules.js';
 import { THREADS_TITLE } from './threads.js';
 import { findProfile, runTask } from './llm.js';
@@ -12,6 +12,10 @@ import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { readVolume, writeVolume } from './volume.js';
 import { messageText } from './textfilter.js';
+import { diffSentences } from './lore.js';
+import {
+    DESTINATIONS, DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, joinDraft, mergeDraft, parseDraftMap, readJson, splitDraft,
+} from './draft.js';
 
 function routeLabel(context, taskId) {
     const { profileId } = getRoute(context, taskId);
@@ -28,6 +32,7 @@ const DISABLED_NOTES = {
 
 export async function showNewBookDialog({ getContext, notice, chat, latestReply, onOpenFirstVolume }) {
     const transcriptOf = context => discussionTranscript(context.chat, message => messageText(context, message));
+    const draft = readVolume(getContext()).draft;
     const transcript = transcriptOf(getContext());
     // 借设定开新书的对话（续写弹窗里「只借设定」填进来的）：整理定案、拆条目都要补一句说明，见 BORROW_DIGEST_NOTE
     const borrowed = readVolume(getContext()).borrowed;
@@ -38,8 +43,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         <label>书名<input data-name class="text_pole"></label>
         <p data-borrowed class="novel-workflow-hint" hidden></p>
         <div class="novel-workflow-section">
-            <h4>第一步：整理定案 <span data-transcript class="novel-workflow-hint"></span></h4>
-            <span class="novel-workflow-hint">让 AI 通读本对话，只挑出确认过的方案，废案和没定论的事项分开列。也可以跳过这步，直接把定案资料贴到下面。</span>
+            <h4><span data-step1>第一步：整理定案</span> <span data-transcript class="novel-workflow-hint"></span></h4>
+            <span data-step1-hint class="novel-workflow-hint">让 AI 通读本对话，只挑出确认过的方案，废案和没定论的事项分开列。也可以跳过这步，直接把定案资料贴到下面。</span>
             <div class="novel-workflow-actions">
                 <button data-digest type="button" class="menu_button">从整段讨论整理定案</button>
                 <span data-digest-status role="status" aria-live="polite"></span>
@@ -47,8 +52,11 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             <details data-open hidden><summary>讨论中没有定论的事项（未放进定案资料，确认后可手动加进去）</summary>
                 <pre class="novel-workflow-diff" data-open-text></pre>
             </details>
+            <details data-draft-diff hidden><summary>和改之前对比</summary>
+                <pre class="novel-workflow-diff" data-draft-diff-text></pre>
+            </details>
         </div>
-        <label>定案资料 <span class="novel-workflow-hint">只保留定案的总纲、人物和世界设定；这是第二步的唯一依据</span>
+        <label><span data-material-label>定案资料</span> <span data-material-hint class="novel-workflow-hint">只保留定案的总纲、人物和世界设定；这是第二步的唯一依据</span>
             <textarea data-material class="text_pole" rows="8"></textarea>
         </label>
         <div class="novel-workflow-section">
@@ -56,6 +64,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             <div class="novel-workflow-actions">
                 <button data-build type="button" class="menu_button">生成条目</button>
             </div>
+            <div data-map class="novel-workflow-draft-map" hidden></div>
             <div data-book-preview class="novel-workflow-book-preview"></div>
             <span data-leak class="novel-workflow-hint"></span>
         </div>
@@ -84,8 +93,18 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
 
     $('[data-transcript]').textContent = transcript.count ? `本对话 ${transcript.count} 条消息、约 ${charCount(transcript.text)} 字` : '本对话还没有讨论内容';
     digest.disabled = !transcript.count;
-    // 讨论很短时（比如只贴了一条定案）直接用最近一条回复；长讨论留空，引导先做第一步。
-    if (transcript.count <= 2 && latestReply) {
+    // 导入了大纲底稿的对话（draft.js）：第一步把讨论里的修改落到底稿上，第二步按节归位，总纲用原文拼
+    if (draft) {
+        $('[data-step1]').textContent = '第一步：把讨论里的修改落到底稿上';
+        $('[data-step1-hint]').textContent = '让 AI 通读本对话，把定下的修改按节落到导入的底稿上：只改讨论里定下的节，其余逐字保留。没讨论过要改什么就跳过这步。';
+        digest.textContent = '把讨论里的修改落到底稿上';
+        $('[data-material-label]').textContent = '大纲';
+        $('[data-material-hint]').textContent = `导入的底稿${draft.title ? `《${draft.title}》` : ''}，改过的话是改后的版本；第二步按它分节归位，可以直接在这里改`;
+        $('[data-build]').textContent = '归位并生成条目';
+        material.value = draft.text;
+        if (!name.value) name.value = draft.title ?? '';
+        status.textContent = transcript.count ? '先做第一步，把讨论里的修改落到底稿上；没改什么就直接第二步。' : '还没有讨论过要改什么，可以直接第二步。';
+    } else if (transcript.count <= 2 && latestReply) {
         material.value = latestReply;
         status.textContent = '已填入最近一条 AI 回复，可换成完整的定案资料。';
     } else {
@@ -122,6 +141,44 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     function clearPreview() {
         rows = [];
         preview.replaceChildren();
+        mapBox.hidden = true;
+        mapBox.replaceChildren();
+    }
+    const mapBox = $('[data-map]');
+
+    /** 每一节放到了哪里：没归位的已原样进总纲、标成不写进世界书的单独标出来，让作者看得到哪些内容去了哪 */
+    function renderMap(sections, map) {
+        mapBox.replaceChildren();
+        mapBox.hidden = false;
+        const unplaced = sections.filter(section => !map.has(section.id));
+        const skipped = sections.filter(section => map.get(section.id)?.to.includes('skip'));
+        const head = el('h4', '', '每一节放到了哪里');
+        const note = el('p', 'novel-workflow-hint', `共 ${sections.length} 节。放进全书总纲的是原文，没有重写。`
+            + `${unplaced.length ? `模型没归位的 ${unplaced.length} 节已原样放进全书总纲，不需要的话在下面的全书总纲里删掉。` : ''}`
+            + `${skipped.length ? `标成「不写进世界书」的 ${skipped.length} 节没有写进任何条目，要留的话把原文补进全书总纲。` : ''}`);
+        if (unplaced.length || skipped.length) note.dataset.tone = 'warn';
+        const list = el('ol', 'novel-workflow-draft-sections');
+        for (const section of sections) {
+            const entry = map.get(section.id);
+            const item = el('li', '', `${section.title} → `);
+            const where = entry ? entry.to.map(key => DESTINATIONS[key]).join('、') : '模型没归位，已放进全书总纲';
+            const tag = el('b', '', where);
+            if (!entry || entry.to.includes('skip')) tag.dataset.tone = 'warn';
+            item.append(tag);
+            if (entry?.note) item.append(el('span', 'novel-workflow-hint', `　${entry.note}`));
+            list.append(item);
+        }
+        const details = el('details');
+        details.open = Boolean(unplaced.length || skipped.length);
+        details.append(el('summary', '', '逐节去处'), list);
+        mapBox.append(head, note, details);
+    }
+
+    function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
     }
 
     material.addEventListener('input', () => {
@@ -131,6 +188,10 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     });
 
     digest.addEventListener('click', async () => {
+        if (draft) {
+            await reviseDraft();
+            return;
+        }
         busy = true;
         refresh();
         const context = getContext();
@@ -162,6 +223,87 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         }
     });
 
+    /** 导入底稿的第一步：模型只给改了的节，插件合并，没提到的节逐字保留 */
+    async function reviseDraft() {
+        busy = true;
+        refresh();
+        const context = getContext();
+        digestStatus.textContent = `正在用${routeLabel(context, 'buildBook')}把讨论里的修改落到底稿上…`;
+        try {
+            assertWritingChat(chat, context);
+            const before = material.value;
+            const { sections } = splitDraft(before);
+            const result = await runTask(context, 'buildBook', { promptId: 'digest',
+                system: DRAFT_REVISE_INSTRUCTIONS,
+                user: JSON.stringify({ 底稿: draftForModel(sections), 讨论记录: transcriptOf(context).text }),
+                json: true,
+                format: '只输出一个 JSON 对象：{"changes":[…],"added":[…],"removed":[…],"open":[…]}，不要任何其他文字。',
+            });
+            assertWritingChat(chat, getContext());
+            const data = readJson(result);
+            const merged = mergeDraft(sections, data);
+            const open = (Array.isArray(data.open) ? data.open : []).map(item => String(item ?? '').trim()).filter(Boolean);
+            material.value = joinDraft(merged.sections);
+            clearPreview();
+            $('[data-open]').hidden = !open.length;
+            $('[data-open-text]').textContent = open.join('\n');
+            const diffBox = $('[data-draft-diff]');
+            const diffText = $('[data-draft-diff-text]');
+            diffText.replaceChildren();
+            for (const part of diffSentences(before, material.value)) {
+                diffText.append(part.type === 'same' ? document.createTextNode(part.text) : el(part.type === 'added' ? 'ins' : 'del', '', part.text));
+            }
+            const touched = merged.changed.length || merged.added || merged.removed.length;
+            diffBox.hidden = !touched;
+            const notes = touched
+                ? [
+                    merged.changed.length ? `改了第 ${merged.changed.join('、')} 节` : '',
+                    merged.added ? `新增 ${merged.added} 处` : '',
+                    merged.removed.length ? `删了第 ${merged.removed.join('、')} 节` : '',
+                    '其余逐字保留',
+                ]
+                : ['讨论里没有找到定下的修改，底稿原样保留'];
+            if (merged.shrunk.length) notes.push(`第 ${merged.shrunk.join('、')} 节改完比原来短了四成以上，可能被压缩了，请展开对比核对`);
+            if (merged.ignored.length) notes.push(`模型还写了对不上节号的修改（${merged.ignored.join('、')}），没有采用`);
+            if (open.length) notes.push('没定论的事项单独列在上面');
+            digestStatus.textContent = `${notes.filter(Boolean).join('；')}。`;
+            digestStatus.dataset.tone = merged.shrunk.length || merged.ignored.length ? 'warn' : '';
+            status.textContent = '核对下面的大纲后，点「归位并生成条目」。';
+        } catch (error) {
+            digestStatus.textContent = error.message || '修改失败，请重试。';
+        } finally {
+            busy = false;
+            refresh();
+        }
+    }
+
+    /** 导入底稿的第二步：模型给每节的去处和要重新组织的部分，总纲用原文拼 */
+    async function buildFromDraft(requestedName, source) {
+        const context = getContext();
+        assertWritingChat(chat, context);
+        status.textContent = `正在用${routeLabel(context, 'buildBook')}按节归位、生成条目…`;
+        const { sections } = splitDraft(source);
+        const generated = await runTask(context, 'buildBook', {
+            system: DRAFT_BUILD_INSTRUCTIONS,
+            user: JSON.stringify({ 书名: requestedName, 大纲: draftForModel(sections) }),
+            json: true,
+            format: '只输出一个 JSON 对象：{"map":[…],"settings":{…},"foundation":"","lore":[…],"threads":[…],"secrets":[…]}，不要任何其他文字。',
+        });
+        assertWritingChat(chat, getContext());
+        const data = readJson(generated);
+        const map = parseDraftMap(data.map, sections);
+        const outline = assembleOutline(sections, map, data.secrets);
+        const specs = proposedEntries(JSON.stringify({
+            settings: data.settings,
+            foundation: typeof data.foundation === 'string' ? data.foundation : '',
+            lore: Array.isArray(data.lore) ? data.lore : [],
+            outline,
+            threads: data.threads,
+        }));
+        renderMap(sections, map);
+        return specs;
+    }
+
     build.addEventListener('click', async () => {
         const requestedName = name.value.trim();
         const source = material.value.trim();
@@ -175,31 +317,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         try {
             const context = getContext();
             assertWritingChat(chat, context);
-            status.textContent = `正在用${routeLabel(context, 'buildBook')}根据定案资料生成世界书条目…`;
-            const generated = await runTask(context, 'buildBook', {
-                system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
-                user: JSON.stringify({ 书名: requestedName, 定案资料: source }),
-                json: true,
-                format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
-            });
-            assertWritingChat(chat, getContext());
-            const specs = proposedEntries(generated);
-            // 借设定时勾了「带上原作文风」：和续写一样加一条常驻的文风样本，清空就跳过
-            if (borrowed?.styleSample) {
-                specs.push({ title: STYLE_TITLE, keys: [], constant: true, content: `文风要点：${borrowed.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${borrowed.styleSample}` });
-            }
-            rows = specs.map(spec => {
-                const label = document.createElement('label');
-                label.textContent = `${spec.title}｜${spec.constant ? '常驻' : spec.disable ? DISABLED_NOTES[spec.title] ?? '插件自己取用' : spec.keys.join('、')}`;
-                const field = document.createElement('textarea');
-                field.className = 'text_pole';
-                field.rows = spec.title === STYLE_TITLE || spec.disable ? 6 : 3;
-                field.value = spec.content;
-                field.addEventListener('input', refresh);
-                label.append(field);
-                preview.append(label);
-                return { spec, field };
-            });
+            const specs = draft ? await buildFromDraft(requestedName, source) : await buildFromMaterial(context, requestedName, source);
+            renderRows(specs);
             status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。`;
         } catch (error) {
             status.textContent = error.message || '世界书生成失败，请重试。';
@@ -208,6 +327,39 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             refresh();
         }
     });
+
+    async function buildFromMaterial(context, requestedName, source) {
+        status.textContent = `正在用${routeLabel(context, 'buildBook')}根据定案资料生成世界书条目…`;
+        const generated = await runTask(context, 'buildBook', {
+            system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
+            user: JSON.stringify({ 书名: requestedName, 定案资料: source }),
+            json: true,
+            format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
+        });
+        assertWritingChat(chat, getContext());
+        const specs = proposedEntries(generated);
+        // 借设定时勾了「带上原作文风」：和续写一样加一条常驻的文风样本，清空就跳过
+        if (borrowed?.styleSample) {
+            specs.push({ title: STYLE_TITLE, keys: [], constant: true, content: `文风要点：${borrowed.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${borrowed.styleSample}` });
+        }
+        return specs;
+    }
+
+    function renderRows(specs) {
+        rows = specs.map(spec => {
+            const label = document.createElement('label');
+            label.textContent = `${spec.title}｜${spec.constant ? '常驻' : spec.disable ? DISABLED_NOTES[spec.title] ?? '插件自己取用' : spec.keys.join('、')}`;
+            const field = document.createElement('textarea');
+            field.className = 'text_pole';
+            // 导入的底稿拼出来的总纲很长，给大一点的框
+            field.rows = spec.title === STYLE_TITLE || spec.disable ? 6 : draft && spec.keys.includes(OUTLINE_KEY) ? 12 : 3;
+            field.value = spec.content;
+            field.addEventListener('input', refresh);
+            label.append(field);
+            preview.append(label);
+            return { spec, field };
+        });
+    }
 
     create.addEventListener('click', async () => {
         const requestedName = name.value.trim();

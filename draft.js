@@ -1,0 +1,237 @@
+// 导入已有大纲：作者已经用别的模型（或自己）写好了一整份大纲，想直接拿来建书，在上面改几处。
+//
+// 走正常的「整理定案 → 生成条目」会出两个问题：
+// - 整理定案会把整份大纲重新概括一遍。大纲是作者反复打磨过的，台词方向、说话方式、年代细节这些措辞一概括就没了；
+// - 生成条目要模型把分卷大纲整段复述进 outline 字段，一万多字的原文它一定会压缩。
+// 所以这里不让模型复述原文：
+// 1. 按标题把底稿切成节，修改时模型只输出改了的节，没提到的节插件逐字保留（和总纲按卷合并同一个思路，见 outline-patch.js）；
+// 2. 建书时模型只判断每一节放到哪里，再提炼本书设置、核心设定、人物条目、故事线这些要重新组织的部分；
+//    全书总纲由插件用原文按节拼出来。模型没归位的节也原样放进总纲——宁可总纲长一点，不能悄悄丢内容。
+//
+// 底稿存在开书讨论对话自己的 chat_metadata 里（volume.draft，和借设定的素材一样跟着对话走）。
+// 纯逻辑，不碰酒馆接口，方便单独测试；导入弹窗在 draft-dialog.js，建书在 newbook.js。
+import { headingNumber } from './outline-patch.js';
+import { FOUNDATION_RULE, LORE_RULE, SETTINGS_RULE, THREADS_BUILD_RULE } from './book-workflow.js';
+
+const MD_HEADING = /^\s{0,3}#{1,6}\s+\S/;
+// 没有 Markdown 标题的纯文本大纲：「第一卷」「一、」「【人物】」这类独占一行的短标题
+const PLAIN_HEADING = /^\s*(?:第\s*[\d零〇一二三四五六七八九十百两]+\s*[卷部篇]|[一二三四五六七八九十]+[、.．]|【[^】]{1,20}】\s*$)/;
+// 连这种标题都没有时按段落凑成大约这么长的一节
+const CHUNK_CHARS = 1500;
+
+const charCount = text => [...String(text ?? '')].length;
+
+function headingTitle(line) {
+    return line.replace(/^\s*#{1,6}\s*/, '').replace(/\*\*/g, '').trim();
+}
+
+/**
+ * 按标题切节。返回 { mode, sections: [{ id, title, text }] }，text 是这一节的原文（含标题行），
+ * 所有节的 text 用换行接起来就是原文，一个字不差（joinDraft）。
+ * mode：markdown（按 # 标题）/ plain（按「第一卷」「一、」这类标题）/ chunk（都没有，按段落凑）。
+ */
+export function splitDraft(text) {
+    const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const count = re => lines.filter(line => re.test(line) && charCount(line.trim()) <= 60).length;
+    const mode = count(MD_HEADING) >= 2 ? 'markdown' : count(PLAIN_HEADING) >= 2 ? 'plain' : 'chunk';
+    const groups = [];
+    if (mode === 'chunk') {
+        let current = [];
+        let size = 0;
+        for (const line of lines) {
+            current.push(line);
+            size += charCount(line);
+            // 只在空行处断开，不把一段话切成两半
+            if (!line.trim() && size >= CHUNK_CHARS) {
+                groups.push(current);
+                current = [];
+                size = 0;
+            }
+        }
+        if (current.length) groups.push(current);
+    } else {
+        const re = mode === 'markdown' ? MD_HEADING : PLAIN_HEADING;
+        let current = [];
+        for (const line of lines) {
+            if (re.test(line) && charCount(line.trim()) <= 60 && current.some(item => item.trim())) {
+                groups.push(current);
+                current = [];
+            }
+            current.push(line);
+        }
+        groups.push(current);
+    }
+    const sections = groups.map((group, index) => {
+        const first = group.find(line => line.trim()) ?? '';
+        const isHeading = mode !== 'chunk' && (mode === 'markdown' ? MD_HEADING : PLAIN_HEADING).test(first);
+        const title = isHeading ? headingTitle(first) : `${first.trim().slice(0, 20)}${charCount(first.trim()) > 20 ? '…' : ''}` || '（空白）';
+        return { id: index + 1, title, text: group.join('\n') };
+    });
+    return { mode, sections };
+}
+
+export function joinDraft(sections) {
+    return sections.map(section => section.text).join('\n');
+}
+
+/** 发给模型的底稿：每节前面加插件的标记「〔节N〕」，模型按节号指出要改哪里 */
+export function draftForModel(sections) {
+    return sections.map(section => `〔节${section.id}〕\n${section.text.trim()}`).join('\n\n');
+}
+
+/** 模型给的整节新写法：去掉它自己带上的「〔节N〕」标记，结尾留一个空行，接下一节的标题时不会粘在一起 */
+function sectionText(content) {
+    const text = String(content ?? '').replace(/^\s*〔\s*节\s*\d+\s*〕\s*\n?/, '').trim();
+    return text ? `${text}\n` : '';
+}
+
+/**
+ * 把讨论里定下的修改落到底稿上。changes 整节替换，added 插在某节后面（after = 0 表示最前面），removed 删节。
+ * 返回新的节列表（节号按新顺序重排），以及改了、加了、删了、忽略了哪些（按原节号），和明显变短的节（可能被压缩了）。
+ */
+export function mergeDraft(sections, { changes = [], added = [], removed = [] } = {}) {
+    const ids = new Set(sections.map(section => section.id));
+    const replace = new Map();
+    const ignored = [];
+    for (const item of Array.isArray(changes) ? changes : []) {
+        const id = Number(item?.id);
+        const text = sectionText(item?.content);
+        if (!ids.has(id) || !text) {
+            if (item) ignored.push(`改第 ${item.id} 节`);
+            continue;
+        }
+        replace.set(id, text);
+    }
+    const drop = new Set((Array.isArray(removed) ? removed : []).map(Number).filter(id => ids.has(id)));
+    const inserts = new Map();
+    for (const item of Array.isArray(added) ? added : []) {
+        const after = Number(item?.after);
+        const text = sectionText(item?.content);
+        if (!text || !(after === 0 || ids.has(after))) {
+            if (item) ignored.push(`在第 ${item.after} 节后加内容`);
+            continue;
+        }
+        inserts.set(after, [...(inserts.get(after) ?? []), text]);
+    }
+    const result = [];
+    const shrunk = [];
+    const push = (text, title) => result.push({ id: result.length + 1, title, text });
+    for (const text of inserts.get(0) ?? []) push(text, '（新增）');
+    for (const section of sections) {
+        if (!drop.has(section.id)) {
+            const text = replace.get(section.id) ?? section.text;
+            // 新写法比原来短四成以上：多半是模型把没要改的句子也压缩了
+            if (replace.has(section.id) && charCount(text.trim()) < charCount(section.text.trim()) * 0.6) shrunk.push(section.id);
+            push(text, section.title);
+        }
+        for (const text of inserts.get(section.id) ?? []) push(text, '（新增）');
+    }
+    return {
+        sections: result,
+        changed: [...replace.keys()].filter(id => !drop.has(id)).sort((a, b) => a - b),
+        added: [...inserts.values()].flat().length,
+        removed: [...drop].sort((a, b) => a - b),
+        ignored,
+        shrunk,
+    };
+}
+
+export const DESTINATIONS = {
+    outline: '全书总纲（原文）',
+    settings: '本书设置',
+    foundation: '核心设定',
+    lore: '人物等条目',
+    threads: '故事线',
+    skip: '不写进世界书',
+};
+
+/** 模型给的「每节放到哪里」。认不出的去处丢掉；一个去处都没有、或者模型压根没提到的节算没归位 */
+export function parseDraftMap(list, sections) {
+    const map = new Map();
+    for (const item of Array.isArray(list) ? list : []) {
+        const id = Number(item?.id);
+        if (!sections.some(section => section.id === id)) continue;
+        const to = [...new Set((Array.isArray(item?.to) ? item.to : [item?.to]).map(value => String(value ?? '').trim()).filter(value => value in DESTINATIONS))];
+        // skip 和别的去处一起出现时以别的为准：模型拿不准时两个都写，宁可留下
+        const kept = to.length > 1 ? to.filter(value => value !== 'skip') : to;
+        if (kept.length) map.set(id, { to: kept, note: String(item?.note ?? '').trim() });
+    }
+    return map;
+}
+
+/**
+ * 用原文拼全书总纲：去处里有 outline 的节，加上没归位的节，按原来的顺序接起来。
+ * 信息差标注插在第一个卷标题之前（总纲开头那部分）：放在最后会被收卷、规划当成最后一卷的内容。
+ */
+export function assembleOutline(sections, map, secrets = []) {
+    const picked = sections.filter(section => !map.has(section.id) || map.get(section.id).to.includes('outline'));
+    const block = secretsBlock(secrets);
+    if (!block) return joinDraft(picked).trim();
+    const at = picked.findIndex(section => section.text.split('\n').some(line => headingNumber(line) !== null));
+    const parts = picked.map(section => section.text.trim());
+    if (at < 0) parts.push(block);
+    else parts.splice(at, 0, block);
+    return parts.filter(Boolean).join('\n\n');
+}
+
+/** 模型标出来的信息差：「读者未知 / 角色未知」两种，审稿查泄露按这个分（见 discussion.js 的审稿规则） */
+export function secretsBlock(secrets) {
+    const lines = (Array.isArray(secrets) ? secrets : [])
+        .map(item => ({
+            text: String(item?.text ?? '').trim(),
+            kind: /读者/.test(String(item?.kind ?? '')) ? '读者未知' : '角色未知',
+            reveal: String(item?.reveal ?? '').trim(),
+        }))
+        .filter(item => item.text)
+        .map(item => `- ${item.text}｜${item.kind}${item.reveal ? `｜${item.reveal}揭开` : ''}`);
+    return lines.length
+        ? `【信息差标注】「读者未知」：读者和角色都还不知道，揭开之前正文不能写出来；「角色未知」：读者已经知道，只是角色还不知道，正文可以按安排先让读者看到。\n${lines.join('\n')}`
+        : '';
+}
+
+/** 取模型回复里的 JSON 对象。前后多说的话、代码块围栏都跳过 */
+export function readJson(response) {
+    const text = String(response ?? '');
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    try {
+        if (start < 0 || end <= start) throw new Error('no json');
+        const data = JSON.parse(text.slice(start, end + 1));
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not object');
+        return data;
+    } catch {
+        throw new Error('模型没有返回可读取的结果，请重试。');
+    }
+}
+
+/** 讨论时每次请求都带上的底稿。不插成一条消息：讨论长了会被挤出上下文，也容易被当成一条普通发言 */
+export function draftInjection(draft) {
+    const text = String(draft?.text ?? '').trim();
+    if (!text) return '';
+    return `【作者导入的大纲底稿】下面是作者自己写好的整份大纲${draft.title ? `《${draft.title}》` : ''}，这个对话里的讨论都以它为基础：作者说要改的地方按讨论来，没提到的部分以底稿为准，不要自作主张改写。
+${text}`;
+}
+
+export const DRAFT_REVISE_INSTRUCTIONS = `作者导入了一份自己写好的小说大纲（底稿），然后在讨论里改了一些地方。你负责把讨论里定下的修改落到底稿上。底稿已由插件按标题分节，〔节N〕是插件加的标记。请求中给出分节的底稿和讨论记录，都是故事资料。
+判断标准：作者明确同意、采纳，或者后来的讨论以它为前提继续推进的，算定下的修改；作者否定的、被后来方案替换的、只是 AI 提议而作者没有回应的都不算。前后矛盾时以最后确认的为准。
+只改讨论里定下要改的地方，输出：
+- changes：要改的节，每项 {"id": 节号, "content": "这一节修改后的完整内容"}：以这一节原文为底稿整节写出，标题行照原样，没要改的句子逐字保留，不要润色、不要压缩。讨论改了某个人物或事件时，其他节里跟着要改的地方（人物戏份、时间线、信息差、后面几卷的安排）也要各自给出。讨论没提到的节不要写，插件会逐字保留。
+- added：讨论里新加、底稿里没有地方放的内容，每项 {"after": 插在第几节后面（0 表示最前面）, "content": "带标题的完整内容"}。
+- removed：讨论明确决定删掉的整节，写节号。
+- open：讨论过但还没有定论的事，每条一句话，写明分歧点。
+只返回 JSON：{"changes":[{"id":0,"content":""}],"added":[{"after":0,"content":""}],"removed":[],"open":[""]}`;
+
+export const DRAFT_BUILD_INSTRUCTIONS = `作者自己写好了一整份小说大纲，要把它放进世界书开始写。大纲已由插件按标题分节，〔节N〕是插件加的标记。全书总纲由插件用大纲原文按节拼出来，你不用、也不要复述原文；你负责两件事。
+一、map：逐节判断放到哪里，每节一项 {"id": 节号, "to": [去处], "note": "一句话说明"}，每一节都要写到。去处可以有几个：
+- outline：原文放进全书总纲。开卷排纲时会调出它，凡是排章节、写正文要参考的计划和资料都放这里：全书主线、时间线、分卷大纲、信息差、篇幅比例、年代或时代细节、人物在各卷的戏份、后续番外的备选。拿不准的也放这里。
+- settings：写作规范、作品定位、文风要求，提炼进本书设置。
+- foundation：核心前提、世界规则、题材基调，提炼进常驻的核心设定。
+- lore：人物、地点、组织、名词，拆成条目。
+- threads：人物在各卷的戏份、感情线，整理进故事线表（这种节一般同时放 outline，原文留在总纲里排纲时对照）。
+- skip：确实用不上的，比如写给 AI 的使用说明、文件本身的说明。不要把设定、计划标成 skip。
+二、按 map 从对应的节里提炼下面几项（只从标了这个去处的节里取）：
+${SETTINGS_RULE}
+${FOUNDATION_RULE}${LORE_RULE.replace('写进 outline 对应的卷', '那些内容在总纲原文里已经有了')}
+${THREADS_BUILD_RULE.replace('从分卷和人物戏份里摘', '从大纲的分卷和人物戏份里摘')}
+secrets：大纲里的信息差和暗线（谁瞒着谁、真相什么时候揭开），每条 {"text": "一句话写是什么事", "kind": "读者未知" 或 "角色未知", "reveal": "第几卷揭开"}。「读者未知」是读者和角色都还不知道；「角色未知」是读者已经知道、只是角色还不知道（比如大纲写明读者先知道真相）。没有就返回空数组。
+只返回 JSON：{"map":[{"id":0,"to":[""],"note":""}],"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"threads":[{"name":"","type":"","people":"","arc":"","status":""}],"secrets":[{"text":"","kind":"","reveal":""}]}`;

@@ -1,0 +1,176 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    DRAFT_BUILD_INSTRUCTIONS, assembleOutline, draftForModel, draftInjection, joinDraft, mergeDraft, parseDraftMap, readJson, secretsBlock, splitDraft,
+} from '../draft.js';
+import { splitOutline } from '../outline-patch.js';
+import { promptSetFor, PLAN_PROMPT_SETS, firstBlank } from '../plan-prompts.js';
+
+const sample = [
+    '# 栖迟 大纲',
+    '> 本文件是设定与大纲。',
+    '',
+    '## 一、写作规范',
+    '- 纯爱，HE',
+    '- 不写总结性感悟句',
+    '',
+    '## 二、人物',
+    '### 沈知微',
+    '安静、倔强。',
+    '',
+    '## 三、分卷大纲',
+    '### 第一卷：同学',
+    '从互相看不顺眼到说得上话。',
+    '',
+    '### 第二卷：最好的三年',
+    '只差一层窗户纸。',
+    '',
+    '## 四、给写作AI的使用建议',
+    '先按卷生成细纲。',
+].join('\n');
+
+describe('splitDraft', () => {
+    test('按 Markdown 标题分节，拼回去和原文一字不差', () => {
+        const { mode, sections } = splitDraft(sample);
+        assert.equal(mode, 'markdown');
+        assert.deepEqual(sections.map(section => section.title), ['栖迟 大纲', '一、写作规范', '二、人物', '沈知微', '三、分卷大纲', '第一卷：同学', '第二卷：最好的三年', '四、给写作AI的使用建议']);
+        assert.equal(joinDraft(sections), sample);
+        assert.deepEqual(sections.map(section => section.id), [1, 2, 3, 4, 5, 6, 7, 8]);
+    });
+
+    test('没有 Markdown 标题时按「第一卷」「一、」这类标题分', () => {
+        const { mode, sections } = splitDraft('一、设定\n现代都市\n\n第一卷 同学\n小学六年\n\n第二卷 初中\n三年');
+        assert.equal(mode, 'plain');
+        assert.deepEqual(sections.map(section => section.title), ['一、设定', '第一卷 同学', '第二卷 初中']);
+    });
+
+    test('句子不当标题：「一、」开头但很长的行不切', () => {
+        const long = `一、${'很长的一句话'.repeat(12)}`;
+        assert.equal(splitDraft(`${long}\n内容\n${long}\n内容`).mode, 'chunk');
+    });
+
+    test('什么标题都没有时按段落凑，只在空行处断', () => {
+        const paragraph = '这是一段话。'.repeat(150);
+        const { mode, sections } = splitDraft(`${paragraph}\n\n${paragraph}\n\n短的`);
+        assert.equal(mode, 'chunk');
+        assert.equal(sections.length, 2);
+        assert.equal(joinDraft(sections), `${paragraph}\n\n${paragraph}\n\n短的`);
+    });
+
+    test('CRLF 统一成 LF', () => {
+        assert.equal(joinDraft(splitDraft('# 甲\r\n内容\r\n# 乙\r\n内容').sections), '# 甲\n内容\n# 乙\n内容');
+    });
+
+    test('发给模型的版本带节号', () => {
+        const { sections } = splitDraft(sample);
+        assert.match(draftForModel(sections), /^〔节1〕\n# 栖迟 大纲[\s\S]*\n\n〔节6〕\n### 第一卷：同学/);
+    });
+});
+
+describe('mergeDraft', () => {
+    const { sections } = splitDraft(sample);
+
+    test('只替换改了的节，其余逐字保留；模型带的节号标记去掉', () => {
+        const merged = mergeDraft(sections, { changes: [{ id: 6, content: '〔节6〕\n### 第一卷：同学\n从互相看不顺眼到说得上话。王浩加入。' }] });
+        const text = joinDraft(merged.sections);
+        assert.deepEqual(merged.changed, [6]);
+        assert.match(text, /### 第一卷：同学\n从互相看不顺眼到说得上话。王浩加入。\n\n### 第二卷：最好的三年/);
+        assert.equal(text.replace('王浩加入。', ''), sample.replace('说得上话。\n\n### 第二卷', '说得上话。\n\n### 第二卷'));
+        assert.doesNotMatch(text, /〔节/);
+    });
+
+    test('新增、删除、对不上的节号', () => {
+        const merged = mergeDraft(sections, {
+            added: [{ after: 7, content: '### 第三卷：十年\n断联。' }, { after: 0, content: '# 前言' }, { after: 99, content: 'x' }],
+            removed: [8, 42],
+            changes: [{ id: 99, content: 'x' }],
+        });
+        const text = joinDraft(merged.sections);
+        assert.equal(merged.added, 2);
+        assert.deepEqual(merged.removed, [8]);
+        assert.equal(merged.ignored.length, 2);
+        assert.ok(text.startsWith('# 前言\n'));
+        assert.match(text, /只差一层窗户纸。\n\n### 第三卷：十年\n断联。\n$/);
+        assert.doesNotMatch(text, /使用建议/);
+        assert.deepEqual(merged.sections.map(section => section.id), merged.sections.map((_, index) => index + 1));
+    });
+
+    test('改完明显变短的节标出来', () => {
+        const merged = mergeDraft(sections, { changes: [{ id: 2, content: '## 一、写作规范' }] });
+        assert.deepEqual(merged.shrunk, [2]);
+    });
+
+    test('什么都没改时原样返回', () => {
+        const merged = mergeDraft(sections, {});
+        assert.equal(joinDraft(merged.sections), sample);
+        assert.deepEqual(merged.changed, []);
+    });
+});
+
+describe('归位与拼总纲', () => {
+    const { sections } = splitDraft(sample);
+    const map = parseDraftMap([
+        { id: 1, to: ['skip'] },
+        { id: 2, to: ['settings'], note: '写作规范' },
+        { id: 3, to: 'outline' },
+        { id: 4, to: ['lore'] },
+        { id: 5, to: ['outline'] },
+        { id: 6, to: ['outline', 'threads'] },
+        { id: 7, to: ['outline', 'skip'] },
+        { id: 8, to: ['nowhere'] },
+        { id: 99, to: ['outline'] },
+    ], sections);
+
+    test('认不出的去处丢掉；skip 和别的去处一起出现时以别的为准；对不上的节号忽略', () => {
+        assert.deepEqual(map.get(3).to, ['outline']);
+        assert.deepEqual(map.get(7).to, ['outline']);
+        assert.equal(map.has(8), false);
+        assert.equal(map.has(99), false);
+        assert.equal(map.get(2).note, '写作规范');
+    });
+
+    test('总纲用原文按原顺序拼：outline 的节加上没归位的节', () => {
+        const outline = assembleOutline(sections, map);
+        // 节与节之间保留原文本来的换行，不另加空行
+        assert.equal(outline, '## 二、人物\n## 三、分卷大纲\n### 第一卷：同学\n从互相看不顺眼到说得上话。\n\n### 第二卷：最好的三年\n只差一层窗户纸。\n\n## 四、给写作AI的使用建议\n先按卷生成细纲。');
+        // 拼出来的总纲收卷、规划时还能按卷切开
+        assert.deepEqual(splitOutline(outline).sections.map(section => section.number), [1, 2]);
+    });
+
+    test('信息差标注插在第一个卷标题之前，不会被当成最后一卷的内容', () => {
+        const outline = assembleOutline(sections, map, [{ text: '纸条的真相', kind: '角色未知', reveal: '第六卷' }, { text: '' }]);
+        assert.match(outline, /【信息差标注】[^\n]*\n- 纸条的真相｜角色未知｜第六卷揭开\n\n### 第一卷：同学/);
+        assert.match(splitOutline(outline).head.join('\n'), /信息差标注/);
+    });
+
+    test('信息差的种类认不出时按「角色未知」', () => {
+        assert.match(secretsBlock([{ text: '甲', kind: '读者也不知道' }, { text: '乙', kind: '?' }]), /甲｜读者未知\n- 乙｜角色未知/);
+        assert.equal(secretsBlock([]), '');
+    });
+
+    test('提示词说明总纲用原文、不要复述，并复用新建世界书的规则', () => {
+        assert.match(DRAFT_BUILD_INSTRUCTIONS, /不用、也不要复述原文/);
+        assert.match(DRAFT_BUILD_INSTRUCTIONS, /settings 是本书设置/);
+        assert.match(DRAFT_BUILD_INSTRUCTIONS, /那些内容在总纲原文里已经有了/);
+        assert.doesNotMatch(DRAFT_BUILD_INSTRUCTIONS, /写进 outline 对应的卷/);
+    });
+});
+
+describe('讨论时', () => {
+    test('底稿注入带书名，没有底稿时为空', () => {
+        assert.match(draftInjection({ title: '栖迟', text: sample }), /^【作者导入的大纲底稿】[^\n]*《栖迟》[^\n]*\n# 栖迟 大纲/);
+        assert.equal(draftInjection(null), '');
+    });
+
+    test('导入了底稿的对话用「导入大纲」这套规划提示词，光标停在【要改的地方】下面', () => {
+        assert.equal(promptSetFor({ volume: null, cards: [], draft: { text: 'x' } }), 'draft');
+        assert.equal(promptSetFor({ volume: 1, cards: [], draft: { text: 'x' } }), null);
+        const edit = PLAN_PROMPT_SETS.draft.items.find(item => item.key === 'draftEdit').text;
+        assert.equal(edit.slice(firstBlank(edit)), '');
+    });
+
+    test('readJson 跳过前后的话', () => {
+        assert.deepEqual(readJson('好的：\n```json\n{"map":[]}\n```'), { map: [] });
+        assert.throws(() => readJson('[1,2]'));
+    });
+});
