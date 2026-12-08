@@ -12,7 +12,7 @@ import {
 } from './lore.js';
 import { runTask, findProfile } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
-import { STATE_HISTORY, chapterNumberIn, leadingChapter, readVolume, writeVolume } from './volume.js';
+import { STATE_HISTORY, batchSummaries, chapterNumberIn, leadingChapter, readVolume, writeVolume } from './volume.js';
 import { messageText } from './textfilter.js';
 import { cardWords, countChars, lengthCheck } from './wordcount.js';
 import { journalRecord } from './history.js';
@@ -103,14 +103,22 @@ function renderDiff(target, before, after) {
 /**
  * 剧情状态 + 本章摘要的请求。定稿弹窗和自动写作共用，提示词只在这里一份。
  */
-export function requestState(context, { chapterName, manuscript, oldState, signal = null }) {
+export function requestState(context, { chapterName, manuscript, oldState, signal = null, batch = null }) {
     return runTask(context, 'archive', {
-        system: archiveInstructions(getLimit(context, 'stateLimit')),
-        user: JSON.stringify({ 定稿章节: chapterName, 旧状态: oldState, 定稿正文: manuscript }),
+        system: batch ? `${archiveInstructions(getLimit(context, 'stateLimit'))}\n${batchNote(batch)}` : archiveInstructions(getLimit(context, 'stateLimit')),
+        user: JSON.stringify({ 定稿章节: batch ? `第${batch.from}～${batch.to}章` : chapterName, 旧状态: oldState, 定稿正文: manuscript }),
         format: `先写一行「【剧情状态】」，下面是简短条目；再写一行「【本章摘要】」，下面是 100 字左右的摘要；最后写一行「【变化依据】」，下面每行「变化｜定稿正文原句」。${END_RULE}`,
         markers: ['【剧情状态】', '【本章摘要】'],
         signal,
     });
+}
+
+/**
+ * 一次定稿多章（设置里的定稿频率）时补在剧情状态任务后面的说明：状态写到最后一章为止，摘要按章分开写。
+ * 摘要要分章：收卷写卷回顾按章取摘要，合成一段的话其余几章都会被当成「没有摘要」。
+ */
+export function batchNote({ from, to }) {
+    return `这次一起定稿第${from}～${to}章，定稿正文是这几章按顺序接在一起的。剧情状态写到第${to}章结束时为止；【本章摘要】按章分别写，每章一行，格式是「第N章：摘要」，每章 100 字左右；【变化依据】照常写，原句从任意一章里照抄。`;
 }
 
 /** 人物与设定条目的请求。user 由 buildLoreRequest 生成（只带本章提到的条目）。 */
@@ -135,7 +143,7 @@ export function parseStateReply(raw, chapterName) {
  * 定稿弹窗的「写回世界书」和自动写作走的是同一个函数：两边各写一份的话，撤销记录、隐藏范围迟早会对不上，
  * 卷内回退就会退错。返回给用户看的报告（字符串数组）和跳过的条目。
  */
-export async function writeFinalize(getContext, { target, original, oldState, chapterName, content, summary, picked, hide, keepChapters }) {
+export async function writeFinalize(getContext, { target, original, oldState, chapterName, content, summary, picked, hide, keepChapters, batchFrom = null }) {
     const context = getContext();
     assertSameChat(target, context);
     const current = await readBook(context, target.name);
@@ -153,6 +161,10 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
     const live = getContext();
     assertSameChat(target, live);
     const volume = readVolume(live);
+    // 一次定稿多章：摘要按章拆开存；撤销记录照常记在最后一章上，archivedBefore 就是这一批之前的进度，
+    // 回退到这一批中间某章时按它退到这一批的起点（见 rollback.js）
+    const batch = batchFrom !== null && number !== null && batchFrom < number ? { from: batchFrom, to: number } : null;
+    const summaries = batch ? batchSummaries(summary, batch.from, batch.to) : number !== null && summary.trim() ? { [number]: summary.trim() } : {};
     // 撤销记录：卷内「回退到第 N 章」靠它把条目和剧情状态精确退回去。认不出章号的定稿不记（回退按章号切）。
     const record = number === null ? null : journalRecord({
         chapter: number,
@@ -165,7 +177,8 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
     const next = {
         ...volume,
         archivedThrough: number !== null && number > volume.archivedThrough ? number : volume.archivedThrough,
-        summaries: number !== null && summary.trim() ? { ...volume.summaries, [number]: summary.trim() } : volume.summaries,
+        writtenThrough: Math.max(volume.writtenThrough ?? 0, number ?? 0),
+        summaries: { ...volume.summaries, ...summaries },
         stateHistory: oldState ? [...volume.stateHistory, { content: oldState, at: new Date().toISOString() }].slice(-STATE_HISTORY) : volume.stateHistory,
         journal: record ? [...volume.journal, record] : volume.journal,
     };
@@ -177,10 +190,13 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
 
     // 只在大纲已保存时隐藏：否则排纲那条回复也会被藏掉，而它此时还没有被注入。
     if (hide && number !== null) {
-        const drafts = draftRangeFor(live.chat, number, message => messageText(live, message));
-        if (drafts) {
-            await hideChatMessageRange(drafts[0], drafts[1], false);
-            report.push(`已隐藏第 ${number} 章的旧版本`);
+        // 隐藏只是给消息打标记、不删，下标不变，几章挨个处理不会互相错位
+        for (let chapter = batch ? batch.from : number; chapter <= number; chapter++) {
+            const drafts = draftRangeFor(live.chat, chapter, message => messageText(live, message));
+            if (drafts) {
+                await hideChatMessageRange(drafts[0], drafts[1], false);
+                report.push(`已隐藏第 ${chapter} 章的旧版本`);
+            }
         }
         if (!next.cards.length) {
             report.push('本卷大纲未保存，暂不隐藏旧章节');
@@ -202,7 +218,8 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
     return { report, skipped: lore.skipped, applied: lore.applied };
 }
 
-export async function showFinalizeDialog({ getContext, notice, target, original, initialText, initialTail = null, stateInReply = false, defaultChapter }) {
+/** batch：{ from, to } 时一次定稿多章（设置里的定稿频率），initialText 是这几章接在一起的正文 */
+export async function showFinalizeDialog({ getContext, notice, target, original, initialText, initialTail = null, stateInReply = false, defaultChapter, batch = null }) {
     const oldState = original?.content ?? '';
     const targetDescription = `${target.name} / ${STATE_TITLE}`;
     const stateLimit = getLimit(getContext(), 'stateLimit');
@@ -270,7 +287,13 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
     const basisList = $('[data-basis]');
     const basisCount = $('[data-basis-count]');
 
-    $('[data-target]').textContent = original ? `更新 ${targetDescription}` : `首次写入时创建 ${targetDescription}（常驻）`;
+    $('[data-target]').textContent = `${original ? `更新 ${targetDescription}` : `首次写入时创建 ${targetDescription}（常驻）`}${batch ? `。这次一起定稿第 ${batch.from}～${batch.to} 章` : ''}`;
+    if (batch) {
+        // 摘要按章分开：收卷写卷回顾按章取
+        summary.rows = Math.min(8, batch.to - batch.from + 2);
+        summary.parentElement.firstChild.textContent = '各章摘要 ';
+        summary.previousElementSibling.textContent = '每章一行「第N章：…」，存进本卷，收卷写回顾时用';
+    }
     $('[data-old]').textContent = oldState || '暂无旧状态。';
     $('[data-hide-label]').textContent = `写回后隐藏本章的旧版本和更早的章节，只留最近 ${keepChapters} 章发给 AI（可在面板底部「设置」里改）`;
     // 定稿前最后看一眼字数：超太多就先回去压缩，定稿以后再改正文，剧情状态和摘要就得跟着重来。
@@ -279,6 +302,11 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
         const count = countChars(source.value);
         if (!count) {
             lengthNote.textContent = '';
+            return;
+        }
+        if (batch) {
+            lengthNote.textContent = `· 第 ${batch.from}～${batch.to} 章共约 ${count} 字`;
+            delete lengthNote.dataset.tone;
             return;
         }
         const card = readVolume(getContext()).cards.find(item => item.number === leadingChapter(source.value));
@@ -291,7 +319,8 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
     source.value = initialText;
     refreshLength();
     chapter.value = defaultChapter;
-    genStatus.textContent = initialText ? '已填入最近一章 AI 回复，请确认它是定稿。' : '粘贴本章定稿后生成更新。';
+    genStatus.textContent = batch ? `已填入第 ${batch.from}～${batch.to} 章的正文（每章取最后一版），请确认它们是定稿。`
+        : initialText ? '已填入最近一章 AI 回复，请确认它是定稿。' : '粘贴本章定稿后生成更新。';
     loreStatus.textContent = '生成后在这里逐条确认。';
 
     let busy = false;
@@ -590,7 +619,7 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
             baseConstant = constantChars(book) - charCount(original?.content);
             if (fresh) generatedFor = { chapterName, manuscript };
             const requests = {
-                state: () => requestState(context, { chapterName, manuscript, oldState }),
+                state: () => requestState(context, { chapterName, manuscript, oldState, batch }),
                 lore: () => requestLore(context, user),
             };
             // 两个请求并行：定稿时等待的就是这两次调用，串行要等两倍时间。
@@ -637,7 +666,7 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
                 keys: row.keys ? row.keys.value.split(/[、,，\s]+/).map(key => key.trim()).filter(Boolean) : row.change.keys,
             })).filter(change => change.content);
             const { report, skipped } = await writeFinalize(getContext, {
-                target, original, oldState, chapterName: chapter.value, content, summary: summary.value, picked, hide: hideBox.checked, keepChapters,
+                target, original, oldState, chapterName: chapter.value, content, summary: summary.value, picked, hide: hideBox.checked, keepChapters, batchFrom: batch?.from ?? null,
             });
             finished = true;
             notice(report.join('；'), skipped.length ? 'warning' : 'success');

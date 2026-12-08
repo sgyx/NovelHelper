@@ -1,5 +1,5 @@
 // 「本卷大纲」和「设置」两个弹窗。只依赖 getContext()，不碰世界书。
-import { LIMITS, getLimit, getSettings, saveLimit } from './settings.js';
+import { FINALIZE_EVERY, LIMITS, finalizeEvery, getLimit, getSettings, saveLimit } from './settings.js';
 import { buildRoutePicker, describeMainModel } from './route-picker.js';
 import { buildPromptPage } from './prompt-dialog.js';
 import {
@@ -154,6 +154,8 @@ export async function showOutlineDialog(getContext, notice) {
             // 合并而不是整体替换：摘要和剧情状态历史也存在这里，改大纲不能把它们抹掉。
             const before = readVolume(live);
             const merged = { ...before, ...volume, cards: mergeCards(before.cards, volume.cards, volume.archivedThrough) };
+            // 手动改了「已定稿至第几章」：写完没定稿的进度跟着它走，不然改小了以后下一章还停在原来写到的地方
+            if (volume.archivedThrough !== before.archivedThrough) merged.writtenThrough = volume.archivedThrough;
             // 重排的大纲存进来了，「下一步」不再提示重排
             if (merged.replanFrom && merged.cards.some(card => card.number === merged.replanFrom)) merged.replanFrom = null;
             await writeVolume(live, merged);
@@ -256,6 +258,18 @@ export async function showSettingsDialog(getContext) {
     // 正文结尾附带剧情状态：写正文的同一条回复里顺带写好剧情状态和摘要，定稿时不用再为剧情状态单独请求
     const tail = el('div', 'novel-workflow-route');
     tail.append(el('b', '', '定稿'));
+    // 定稿频率：有成本考虑的人可以攒几章一起定稿，请求数降到 1/N
+    const everyRow = el('label', 'novel-workflow-limit');
+    const everySelect = el('select', 'text_pole');
+    for (const value of FINALIZE_EVERY) everySelect.append(new Option(value === 1 ? '每章定稿' : `每 ${value} 章一起定稿`, String(value)));
+    everySelect.value = String(finalizeEvery(context));
+    everySelect.addEventListener('change', () => {
+        getSettings(getContext()).finalizeEvery = Number(everySelect.value);
+        getContext().saveSettingsDebounced();
+    });
+    everyRow.append(el('span', '', '定稿频率（剧情模式）'), everySelect,
+        el('span', 'novel-workflow-hint', '每章定稿最稳。想省请求可以攒几章一起定稿：剧情状态、人物条目各请求一次，摘要按章分开写；攒着的那几章里剧情状态停在上一次定稿时。自动写本卷也按这个来。'));
+    tail.append(everyRow);
     const tailRow = el('label', 'novel-workflow-change-head');
     const tailBox = el('input');
     tailBox.type = 'checkbox';
@@ -346,7 +360,7 @@ export async function showGuideDialog(getContext) {
                 <li><b>开书讨论</b>：和 AI 聊。不知道怎么聊，点输入框上方「规划提示词」，按阶段一个个填进输入框再发送。</li>
                 <li><b>新建小说世界书</b>：整理定案 → 生成条目 → 创建并绑定 → 开第一卷。本书设置（核心看点、节奏、结构、写作要求）和故事线会按讨论自动填好，之后在面板第 1 组随时改。</li>
                 <li><b>开卷排纲</b> → 发送 →<b>「本卷大纲」</b>保存。可以填本卷章数；模型会先写本卷安排（主线节点和各条支线落在哪几章）再排章节卡。</li>
-                <li>每一章：<b>写本章</b> → 发送 →（可选）独立审稿 →<b>定稿归档</b>。</li>
+                <li>每一章：<b>写本章</b> → 发送 →（可选）独立审稿 →<b>定稿归档</b>。想省请求，可以在「设置」里改成每 2～5 章一起定稿。</li>
                 <li>一卷写完：<b>收卷</b> →<b>开下一卷</b>。总纲里没有下一卷时，先「规划后续卷」。</li>
             </ol>
         </details>
@@ -361,7 +375,7 @@ export async function showGuideDialog(getContext) {
             </ol>
         </details>
         <h4>自动写本卷</h4>
-        <p>一章接一章地写（可选审稿并改一轮）：剧情模式每章定稿，写到指定章停；轻量模式写完这一批就停。偶发的报错自动重试，连续出错几次停止可以在弹窗里设；key 无效、提示词被拦截、额度用完这类重试也没用的直接停，并说明怎么改。</p>
+        <p>一章接一章地写（可选审稿并改一轮）：剧情模式按设置里的定稿频率定稿，写到指定章停；轻量模式写完这一批就停。偶发的报错自动重试，连续出错几次停止可以在弹窗里设；key 无效、提示词被拦截、额度用完这类重试也没用的直接停，并说明怎么改。</p>
         <h4>备份</h4>
         <p>写了一段时间之后，在这本书的任意对话里点面板底部<b>「备份」→「导出整本书」</b>，存一个备份文件：换电脑、换酒馆、误删世界书时，用「从备份恢复」整本找回来。</p>
         <details>

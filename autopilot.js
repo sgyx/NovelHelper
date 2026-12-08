@@ -12,15 +12,15 @@
 // 中途停下、刷新页面、甚至手动补写了一章，再点开始都能接着跑。
 import { isSendPress } from './st-api.js';
 import { assertSameChat, chapterFromHeading, findState, readBook, activeBook } from './world-state.js';
-import { chapterLabel, formatCard, nextCard, readVolume, writeVolume } from './volume.js';
-import { latestChapterReply } from './textfilter.js';
+import { chapterLabel, chapterTexts, formatCard, nextCard, readVolume, unfinalized, writeVolume } from './volume.js';
+import { latestChapterReply, messageText } from './textfilter.js';
 import { buildLoreRequest, parseLoreResponse } from './lore.js';
 import { parseStateReply, requestLore, requestState, writeFinalize } from './finalize.js';
 import { runReview } from './review.js';
 import { revisionPrompt } from './discussion.js';
 import { checkEvidence, futureEchoes } from './evidence.js';
 import { cardWords, countChars } from './wordcount.js';
-import { getLimit, getSettings } from './settings.js';
+import { finalizeEvery, getLimit, getSettings } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { ABORT_NAME } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
@@ -287,13 +287,14 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         await log(`已按审稿意见改完（约 ${count} 字）`, '', card.number);
     }
 
-    async function finalizeStep(volume, card, reply) {
-        setPhase(card, '定稿');
+    /** batch：{ from, to } 时一次定稿多章（设置里的定稿频率），reply.text 是这几章接在一起的正文，card 是最后一章 */
+    async function finalizeStep(volume, card, reply, batch = null) {
+        setPhase(card, batch ? `定稿第${batch.from}～${batch.to}章` : '定稿');
         const context = getContext();
         const book = await readBook(context, target.name);
         const original = findState(book);
         const oldState = original?.content ?? '';
-        const chapterName = chapterFromHeading(reply.text) || chapterLabel(volume, { ...card, title: '' });
+        const chapterName = batch ? chapterLabel(volume, { ...card, title: '' }) : chapterFromHeading(reply.text) || chapterLabel(volume, { ...card, title: '' });
         const manuscript = reply.text.trim();
         // 正文或旧状态变了（比如手动改过正文），缓存的半份结果就不能用了
         const key = JSON.stringify([card.number, manuscript, oldState]);
@@ -301,7 +302,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const cache = finalizeCache;
 
         // 开了「正文结尾附带剧情状态」：先用回复里附的那段，拆不出来或不完整才单独请求
-        if (!cache.state && getSettings(context).stateInReply && reply.tail) {
+        // 一起定稿几章时不用：结尾那段是逐章写的，拿最后一章的当整批的剧情状态会漏掉前面几章的摘要
+        if (!cache.state && !batch && getSettings(context).stateInReply && reply.tail) {
             try {
                 const parsed = parseStateReply(reply.tail, chapterName);
                 if (parsed.complete) cache.state = { ...parsed, fromTail: true };
@@ -312,7 +314,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const { candidates, user } = buildLoreRequest(book, manuscript, chapterName);
         const jobs = [];
         if (!cache.state) {
-            jobs.push(model(() => requestState(context, { chapterName, manuscript, oldState, signal: signal() })).then(raw => {
+            jobs.push(model(() => requestState(context, { chapterName, manuscript, oldState, signal: signal(), batch })).then(raw => {
                 let parsed;
                 try {
                     parsed = parseStateReply(raw, chapterName);
@@ -347,18 +349,42 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             picked: changes,
             hide: true,
             keepChapters: getLimit(context, 'keepChapters'),
+            batchFrom: batch?.from ?? null,
         });
         finalizeCache = null;
-        // 定稿了就清掉这章的审稿记录：以后回退到这章重写，新写的那版要重新审，不能被「审过了」跳过
-        const chapterKey = String(card.number);
-        const { [chapterKey]: _review, ...reviews } = run.reviews;
-        const { [chapterKey]: _revised, ...revised } = run.revised;
+        // 定稿了就清掉这几章的审稿记录：以后回退到这章重写，新写的那版要重新审，不能被「审过了」跳过
+        const reviews = { ...run.reviews };
+        const revised = { ...run.revised };
+        for (let number = batch ? batch.from : card.number; number <= card.number; number++) {
+            delete reviews[String(number)];
+            delete revised[String(number)];
+        }
         await saveRun({ reviews, revised });
         const notes = [...result.report];
         if (cache.state.fromTail) notes.unshift('剧情状态取自正文结尾的定稿资料');
         if (!changes.length) notes.push(`条目没有改动（本章涉及 ${candidates.length} 个现有条目）`);
         if (doubtful.length) notes.push(`依据对不上正文、照样写入的条目：${doubtful.join('、')}`);
-        await log(`定稿：${notes.join('；')}`, doubtful.length || result.skipped.length ? 'warn' : '', card.number);
+        await log(`${batch ? `一起定稿第 ${batch.from}～${batch.to} 章` : '定稿'}：${notes.join('；')}`, doubtful.length || result.skipped.length ? 'warn' : '', card.number);
+        onChange();
+    }
+
+    /** 写完还没定稿的几章一起定稿：正文从聊天里按章取（每章最后一版） */
+    async function finalizeWaiting(volume, waiting) {
+        const context = getContext();
+        const chapters = chapterTexts(context.chat, waiting.from, waiting.to, message => messageText(context, message));
+        if (!chapters.length) throw new Error(`聊天里找不到第 ${waiting.from}～${waiting.to} 章的正文，没法定稿。在「本卷大纲」里把进度改对再开始。`);
+        const last = chapters.at(-1).number;
+        const card = volume.cards.find(item => item.number === last) ?? { number: last, title: '' };
+        const batch = chapters.length > 1 ? { from: chapters[0].number, to: last } : null;
+        await finalizeStep(volume, card, { text: chapters.map(item => item.text.trim()).join('\n\n'), tail: null }, batch);
+    }
+
+    /** 攒章定稿：写完（审完改完）先记为写完，攒够了在下一轮一起定稿 */
+    async function markWrittenStep(volume, card, every) {
+        const context = getContext();
+        const current = readVolume(context);
+        if (card.number > (current.writtenThrough ?? 0)) await writeVolume(context, { ...current, writtenThrough: card.number });
+        await log(`记为写完，每 ${every} 章一起定稿`, '', card.number);
         onChange();
     }
 
@@ -383,6 +409,11 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const volume = readVolume(context);
         const card = nextCard(volume);
         const light = isLight();
+        const every = light ? 1 : finalizeEvery(context);
+        // 攒着没定稿的章：攒够了、本卷写完了、或者要停在指定章了，先一起定稿再说
+        const waiting = light ? null : unfinalized(volume);
+        const stopping = !card || card.number > run.until;
+        if (waiting && (stopping || waiting.to - waiting.from + 1 >= every)) return void await finalizeWaiting(volume, waiting);
         if (!card) return light ? '这一批写完了，停在「整理并排下一批」之前' : '本卷章节卡都已定稿，停在收卷之前，请手动收卷';
         if (card.number > run.until) return `已写到第 ${run.until} 章`;
         await recoverPending(context);
@@ -390,6 +421,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         if (!reply) return void await writeStep(volume, card);
         if (run.review && !run.revised[String(card.number)]) return void await reviewStep(volume, card, reply);
         if (light) return void await markStep(volume, card);
+        if (every > 1) return void await markWrittenStep(volume, card, every);
         await finalizeStep(volume, card, reply);
     }
 
@@ -443,8 +475,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         if (volume.role === 'discussion') throw new Error('这是讨论对话，请在卷对话里自动写作。');
         if (!volume.cards.length) throw new Error('还没有保存本卷大纲，先排纲并保存。');
         if (volume.replanFrom) throw new Error(`回退时选了从第 ${volume.replanFrom} 章起重排大纲，先保存重排的大纲。`);
-        if (!card) throw new Error('本卷章节卡都已定稿，没有可以自动写的章了。');
-        if (!Number.isInteger(until) || until < card.number) throw new Error(`「写到第几章」不能小于下一章（第 ${card.number} 章）。`);
+        // 章都写完了、只剩攒着没定稿的几章：也可以开始，跑一轮把它们定稿就停
+        if (!card && !unfinalized(volume)) throw new Error('本卷章节卡都已定稿，没有可以自动写的章了。');
+        if (card && (!Number.isInteger(until) || until < card.number)) throw new Error(`「写到第几章」不能小于下一章（第 ${card.number} 章）。`);
         if (isSendPress()) throw new Error('酒馆正在生成，等它结束再开始。');
         return book;
     }
@@ -459,7 +492,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         stopReason = '';
         finalizeCache = null;
         controller = new AbortController();
-        await log(`开始：从第 ${card.number} 章写到第 ${until} 章，${review ? '每章先审稿再定稿' : '不审稿'}，连续出错 ${run.maxErrors} 次停`);
+        const every = isLight() ? 1 : finalizeEvery(context);
+        await log(`开始：${card ? `从第 ${card.number} 章写到第 ${until} 章` : '把写完还没定稿的几章定稿'}，${review ? '每章先审稿' : '不审稿'}${every > 1 ? `，每 ${every} 章一起定稿` : ''}，连续出错 ${run.maxErrors} 次停`);
         let finished = '';
         try {
             finished = await loop();

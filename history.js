@@ -128,7 +128,9 @@ export function applyUndo(book, plan, { picked, restoreState, stateOverride = nu
 export function legacyRange(volume, from) {
     const archived = volume.archivedThrough;
     if (from > archived) return null;
-    const logged = (volume.journal ?? []).filter(record => record.chapter >= from).map(record => record.chapter);
+    // 一条记录管的是「定稿前的进度之后」到它的章号：一次定稿多章时，前面几章也在这条记录里
+    const logged = (volume.journal ?? []).filter(record => record.chapter >= from)
+        .map(record => (Number.isInteger(record.archivedBefore) ? Math.min(record.chapter, record.archivedBefore + 1) : record.chapter));
     const firstLogged = logged.length ? Math.min(...logged) : archived + 1;
     // 日志从 from 往后连续覆盖 → 没有要倒推的
     if (firstLogged <= from) return null;

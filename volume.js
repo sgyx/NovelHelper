@@ -184,7 +184,7 @@ export const STATE_HISTORY = 5;
 // rewrite：重写某一卷的对话才有，见 rewrite.js。epoch：开卷时这本书的合并次数，见 history.js 的 supersededBy。
 export function emptyVolume() {
     return {
-        volume: null, light: false, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, tidiedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
+        volume: null, light: false, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, writtenThrough: 0, tidiedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
         role: '', continuation: null, borrowed: null, draft: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
     };
 }
@@ -201,6 +201,8 @@ export function readVolume(context) {
         arrange: typeof saved.arrange === 'string' ? saved.arrange : '',
         cards: Array.isArray(saved.cards) ? saved.cards : [],
         archivedThrough: Number.isInteger(saved.archivedThrough) ? saved.archivedThrough : 0,
+        // 剧情模式攒几章一起定稿时（设置里的定稿频率）：写完、记为写完但还没定稿到第几章。永远 ≥ archivedThrough 才有意义
+        writtenThrough: Number.isInteger(saved.writtenThrough) ? saved.writtenThrough : 0,
         // 轻量模式：整理到第几章（light.js）。剧情模式不用
         tidiedThrough: Number.isInteger(saved.tidiedThrough) ? saved.tidiedThrough : 0,
         summaries: saved.summaries && typeof saved.summaries === 'object' && !Array.isArray(saved.summaries) ? saved.summaries : {},
@@ -230,8 +232,56 @@ export async function writeVolume(context, volume) {
     await context.saveMetadata();
 }
 
+/**
+ * 写到第几章了：定稿到的和「写完还没定稿」的取大。
+ * 攒几章一起定稿时，写完的章还没定稿，下一张卡要从写完的后面算，不然会一直停在同一章
+ */
+export function progressThrough(volume) {
+    return Math.max(volume.archivedThrough ?? 0, volume.writtenThrough ?? 0);
+}
+
 export function nextCard(volume) {
-    return volume.cards.find(card => card.number > volume.archivedThrough) ?? null;
+    const through = progressThrough(volume);
+    return volume.cards.find(card => card.number > through) ?? null;
+}
+
+/** 写完了还没定稿的那几章 { from, to }，没有返回 null */
+export function unfinalized(volume) {
+    const written = volume.writtenThrough ?? 0;
+    return written > volume.archivedThrough ? { from: volume.archivedThrough + 1, to: written } : null;
+}
+
+/**
+ * 一次定稿多章时模型按章分开写的摘要：每行「第N章：…」。
+ * 认不出按章分的写法时，整段算在最后一章上（总比丢了好，收卷时其余几章会提示没有摘要）
+ */
+export function batchSummaries(text, from, to) {
+    const result = {};
+    let current = null;
+    for (const line of String(text ?? '').split('\n')) {
+        const match = line.match(new RegExp(`^\\s*[-*•]?\\s*(?:第\\s*(${NUMBER})\\s*章)\\s*[｜|:：]?\\s*(.*)$`));
+        const number = match ? parseNumber(match[1]) : null;
+        if (number !== null && number >= from && number <= to) {
+            current = number;
+            result[current] = match[2].trim();
+        } else if (current !== null && line.trim()) {
+            result[current] = `${result[current]}\n${line.trim()}`.trim();
+        }
+    }
+    if (!Object.keys(result).length && String(text ?? '').trim()) result[to] = String(text).trim();
+    return result;
+}
+
+/** 聊天里第 from～to 章的正文，同一章取最后一版。已隐藏的消息也算（定稿前可能被别的插件或手动藏了） */
+export function chapterTexts(chat, from, to, textOf = message => message.mes) {
+    const chapters = new Map();
+    for (const message of chat ?? []) {
+        if (message.is_user) continue;
+        const text = String(textOf(message) ?? '');
+        const number = leadingChapter(text);
+        if (number !== null && number >= from && number <= to && !parseOutline(text).cards.length) chapters.set(number, text);
+    }
+    return [...chapters.entries()].sort((a, b) => a[0] - b[0]).map(([number, text]) => ({ number, text }));
 }
 
 export function chapterLabel(volume, card) {
@@ -271,7 +321,7 @@ export function outlineText(volume) {
 /** 上一卷结尾只在本卷还没定稿任何章节时注入：排纲和写第一章需要衔接，之后就是浪费上下文。 */
 function endingBlock(volume) {
     // 比的是「开卷时的进度」而不是 0：续写卷一开始进度就是原作最后一章
-    if (!volume.previousEnding || volume.archivedThrough > volume.startedThrough) return '';
+    if (!volume.previousEnding || progressThrough(volume) > volume.startedThrough) return '';
     return `【上一卷结尾原文节选】（仅用于衔接文风和情节，不要复述）\n${volume.previousEnding}`;
 }
 
@@ -307,7 +357,10 @@ export function injectionText(volume, extra = '') {
         // 轻量模式不定稿，写完一章就记为写完
         volume.light
             ? volume.archivedThrough ? `已写到第${volume.archivedThrough}章。` : '还没有写完的章节。'
-            : volume.archivedThrough ? `已定稿至第${volume.archivedThrough}章。` : '本卷尚未定稿任何章节。',
+            : [
+                volume.archivedThrough ? `已定稿至第${volume.archivedThrough}章。` : '本卷尚未定稿任何章节。',
+                unfinalized(volume) ? `第${unfinalized(volume).from}～${unfinalized(volume).to}章已写完、还没定稿（剧情状态停在定稿那一章，这几章的事以上文为准）。` : '',
+            ].join(''),
         '当前章节卡：',
         formatCard(volume, card),
         ...(cardWords(card) ? [lengthRule(cardWords(card))] : []),

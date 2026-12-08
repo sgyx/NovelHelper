@@ -21,7 +21,7 @@ import { createAutopilot, showAutopilotDialog } from './autopilot.js';
 import { showExportDialog } from './export-dialog.js';
 import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
-import { bookRegistry, getLimit, getSettings } from './settings.js';
+import { bookRegistry, finalizeEvery, getLimit, getSettings } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { isLight, positionText, readRules, withPlanRules } from './book-rules.js';
 import { showBookRulesDialog } from './book-rules-dialog.js';
@@ -34,7 +34,7 @@ import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    INJECT_KEY, applyInjection, chapterLabel, emptyVolume, nextCard, readVolume, replanPrompt, setThreads, setWriteRules, writeVolume,
+    INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, writeVolume,
 } from './volume.js';
 import { strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
 import { bookNames, findVolumeEnd, saveSnapshot } from './snapshot.js';
@@ -192,8 +192,11 @@ function describeVolume(context, book, volume) {
     // 按本卷大纲里的章数算进度：续写卷的章号接着原作（比如 321～340），不能拿章号当分母
     const done = volume.cards.filter(item => item.number <= volume.archivedThrough).length;
     const prefix = `${volume.rewrite ? '重写 · ' : ''}${volume.volume ? `第${volume.volume}${volume.light ? '段' : '卷'} · ` : ''}`;
-    if (!card) return { volume: `${prefix}${total} 章已全部定稿${volume.closed ? ' · 已收卷' : ' · 待收卷'}`, volumeTone: 'ok' };
-    return { volume: `${prefix}已定稿 ${done}/${total} 章 · 下一章：第${card.number}章${card.title ? ` ${card.title}` : ''}`, volumeTone: 'ok' };
+    const waiting = !volume.light && unfinalized(volume);
+    const waitingNote = waiting ? ` · 第${rangeLabel(waiting.from, waiting.to)}章写完待定稿` : '';
+    if (!card && !waiting) return { volume: `${prefix}${total} 章已全部定稿${volume.closed ? ' · 已收卷' : ' · 待收卷'}`, volumeTone: 'ok' };
+    if (!card) return { volume: `${prefix}已定稿 ${done}/${total} 章${waitingNote}`, volumeTone: 'ok' };
+    return { volume: `${prefix}已定稿 ${done}/${total} 章${waitingNote} · 下一章：第${card.number}章${card.title ? ` ${card.title}` : ''}`, volumeTone: 'ok' };
 }
 
 /**
@@ -270,6 +273,12 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
         return { label: `重排第${volume.replanFrom}章起的大纲`, desc: '回退时选了重新排纲：插入重排指令，在【调整】里写想怎么改后发送', icon: 'fa-list-ol', action: async () => insertMain(await replanTemplate(volume, volume.replanFrom)) };
     }
     const card = nextCard(volume);
+    // 攒着没定稿的章：本卷写完了，或者攒够了设置里的章数，先定稿（收卷要用定稿时存的摘要和剧情状态）
+    const waiting = unfinalized(volume);
+    const every = finalizeEvery(context);
+    if (waiting && (!card || waiting.to - waiting.from + 1 >= every)) {
+        return { label: `定稿第${rangeLabel(waiting.from, waiting.to)}章`, desc: '写完还没定稿的几章一起定稿：剧情状态、人物条目各请求一次，摘要按章分开写', icon: 'fa-book-bookmark', action: openArchive };
+    }
     if (!card && !volume.closed) {
         return { label: '收卷', desc: '生成卷回顾、重写前情提要、修订总纲、整理退役条目，确认后写回', icon: 'fa-box-archive', action: openCloseVolume };
     }
@@ -285,7 +294,14 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
     if (!card) return { label: '开下一卷', desc: '新开对话并沿用同一本世界书，带上本卷结尾原文用于衔接', icon: 'fa-forward-step', action: openNextVolume };
     const done = latestChapterReply(context);
     if (done?.number === card.number) {
-        return { label: `定稿第${card.number}章`, desc: '确认最近这章是定稿后归档，剧情状态更新、进度前进一章', icon: 'fa-book-bookmark', action: openArchive };
+        const from = volume.archivedThrough + 1;
+        const count = card.number - from + 1;
+        const following = volume.cards.find(item => item.number > card.number);
+        // 定稿频率 > 1：没攒够就先记为写完、接着写下一章；攒够了（或者这是本卷最后一章）一起定稿
+        if (every > 1 && count < every && following) {
+            return { label: `写第${following.number}章`, desc: `第 ${card.number} 章写好了：记为写完、先不定稿（每 ${every} 章定稿一次，还差 ${every - count} 章），插入下一章的指令。想改这一章就先改，改好再点`, icon: 'fa-feather-pointed', action: () => markWrittenAndWrite(card.number) };
+        }
+        return { label: `定稿第${rangeLabel(from, card.number)}章`, desc: count > 1 ? `第 ${from}～${card.number} 章一起定稿：剧情状态、人物条目各请求一次，摘要按章分开写` : '确认最近这章是定稿后归档，剧情状态更新、进度前进一章', icon: 'fa-book-bookmark', action: openArchive };
     }
     const must = card.must.replace(/\s+/g, ' ');
     return { label: `写第${card.number}章${card.title ? ` ${card.title}` : ''}`, desc: `必达：${must.length > 40 ? `${must.slice(0, 40)}…` : must}`, icon: 'fa-feather-pointed', action: writeChapter };
@@ -579,6 +595,27 @@ async function writeChapter() {
         await insertMain(chapterInstruction(volume, card));
     } catch (error) {
         notice(error.message || '无法插入章节卡。', 'error');
+    }
+}
+
+const rangeLabel = (from, to) => (from < to ? `${from}～${to}` : `${to}`);
+
+/** 剧情模式攒章定稿：把刚写好的第 n 章记为写完（不定稿），再插下一章的指令 */
+async function markWrittenAndWrite(number) {
+    if (autopilotBusy()) return;
+    try {
+        const context = getContext();
+        const volume = readVolume(context);
+        if (number > progressThrough(volume)) {
+            const next = { ...volume, writtenThrough: number };
+            await writeVolume(context, next);
+            applyInjection(context, next);
+        }
+        await writeChapter();
+    } catch (error) {
+        notice(error.message || '无法记为写完。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
     }
 }
 
@@ -1177,8 +1214,30 @@ async function openArchive() {
         const initialTail = reply?.tail ?? null;
         const volume = readVolume(context);
         const expected = nextCard(volume);
-        const defaultChapter = chapterFromHeading(initialText) || (expected ? chapterLabel(volume, { ...expected, title: '' }) : '');
         const stateInReply = getSettings(context).stateInReply === true;
+        // 有写完没定稿的章（攒章定稿）：这几章连同刚写好的这一章一起定稿
+        const pending = unfinalized(volume);
+        if (pending) {
+            const to = reply && expected && reply.number === expected.number ? reply.number : pending.to;
+            const chapters = chapterTexts(context.chat, pending.from, to, message => messageText(context, message));
+            const missing = [];
+            for (let number = pending.from; number <= to; number++) if (!chapters.some(item => item.number === number)) missing.push(number);
+            if (missing.length) notice(`聊天里找不到第 ${missing.join('、')} 章的正文（可能被删了），这次只定稿找得到的几章。`, 'warning');
+            const last = chapters.at(-1)?.number ?? to;
+            const batch = chapters.length > 1 ? { from: chapters[0].number, to: last } : null;
+            const card = volume.cards.find(item => item.number === last);
+            await showFinalizeDialog({
+                getContext, notice, target, original,
+                initialText: chapters.map(item => item.text.trim()).join('\n\n') || initialText,
+                // 正文结尾附带的【定稿资料】是逐章写的，一起定稿时不拿某一章的来当整批的剧情状态
+                initialTail: batch ? null : initialTail,
+                stateInReply: batch ? false : stateInReply,
+                defaultChapter: card ? chapterLabel(volume, { ...card, title: '' }) : `第${last}章`,
+                batch,
+            });
+            return;
+        }
+        const defaultChapter = chapterFromHeading(initialText) || (expected ? chapterLabel(volume, { ...expected, title: '' }) : '');
         await showFinalizeDialog({ getContext, notice, target, original, initialText, initialTail, stateInReply, defaultChapter });
     } catch (error) {
         notice(error.message || '无法打开定稿归档。', 'error');

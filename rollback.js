@@ -48,6 +48,12 @@ function chapterDigest(context, volume, number) {
     return `${head}（无摘要，以下为正文开头节选）：${reply ? reply.text.replace(/\s+/g, ' ').slice(0, 300) : '找不到正文'}`;
 }
 
+/** 要撤销的第一条定稿记录是从第几章起定稿的（一次定稿多章时比 n 小）。没有记录就是 n */
+export function batchStartFor(plan, n) {
+    const first = plan?.records?.[0];
+    return first && Number.isInteger(first.archivedBefore) ? Math.min(n, first.archivedBefore + 1) : n;
+}
+
 function range(from, to) {
     return Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => from + index);
 }
@@ -220,7 +226,10 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
         rewindResult = null;
         simulated = null;
         const count = volume.archivedThrough - n + 1;
-        $('[data-summary]').textContent = `作废第 ${n}–${volume.archivedThrough} 章（共 ${count} 章），回退后从第 ${n} 章重新写。`;
+        // 第 n 章是和前面几章一起定稿的：世界书只能整批退回去，那几章回退后变成「写完了还没定稿」，之后和新写的章一起再定稿
+        const batchStart = batchStartFor(plan, n);
+        $('[data-summary]').textContent = `作废第 ${n}–${volume.archivedThrough} 章（共 ${count} 章），回退后从第 ${n} 章重新写。`
+            + (batchStart < n ? `第 ${batchStart < n - 1 ? `${batchStart}～${n - 1}` : batchStart} 章当初和第 ${n} 章是一起定稿的，世界书只能整批退回第 ${batchStart} 章之前；这部分正文留着，回退后算「写完还没定稿」，之后会和新写的章一起再定稿。` : '');
         legacyBox.hidden = !legacy;
         if (legacy) {
             $('[data-legacy-hint]').textContent = `第 ${legacy.from}–${legacy.to} 章是装这个版本之前定稿的，没有留底，条目没法精确撤销。`
@@ -316,9 +325,12 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
             if (skipped.length) report.push(`跳过：${skipped.join('、')}`);
 
             const replan = $('[data-replan]').checked;
+            // 一起定稿的一批里退到中间：定稿进度只能退到这一批的起点，起点到第 n-1 章算写完没定稿
+            const batchStart = batchStartFor(fresh, n);
             const next = {
                 ...volume,
-                archivedThrough: n - 1,
+                archivedThrough: Math.min(n - 1, batchStart - 1),
+                writtenThrough: n - 1,
                 summaries: Object.fromEntries(Object.entries(volume.summaries).filter(([key]) => Number(key) < n)),
                 journal: fresh.first >= 0 ? volume.journal.slice(0, fresh.first) : volume.journal.filter(record => record.chapter < n),
                 stateHistory: trimHistory(volume.stateHistory, n - 1),

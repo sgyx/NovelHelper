@@ -163,6 +163,18 @@ export function recordMerge(context, name, from, to) {
     return epoch;
 }
 
+/**
+ * 剧情模式的定稿频率：每 N 章定稿一次。1 = 每章定稿（默认）。
+ * 给有成本考虑的人用：攒几章一起定稿，剧情状态和人物条目各只请求一次，请求数降到 1/N。
+ * 代价是攒着的那几章里剧情状态停在上一次定稿时（上文里有正文，短期影响不大）。
+ */
+export const FINALIZE_EVERY = [1, 2, 3, 5];
+
+export function finalizeEvery(context) {
+    const value = Number(getSettings(context).finalizeEvery);
+    return FINALIZE_EVERY.includes(value) ? value : 1;
+}
+
 export function getLimit(context, id) {
     const spec = LIMITS.find(item => item.id === id);
     const value = Number(getSettings(context).limits[id]);
