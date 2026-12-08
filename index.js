@@ -1,5 +1,5 @@
 import { installWheelPassThrough } from './wheel.js';
-import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, loadWorldInfo, selectedWorldInfo } from './st-api.js';
+import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, loadWorldInfo, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
 import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
 } from './world-state.js';
@@ -24,15 +24,15 @@ import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
 import { bookRegistry, finalizeEvery, getLimit, getSettings } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
-import { isLight, positionText, readRules, withPlanRules } from './book-rules.js';
+import { PACES, applyRules, isLight, positionText, readRules, withPlanRules } from './book-rules.js';
 import { showBookRulesDialog } from './book-rules-dialog.js';
 import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection } from './draft.js';
 import { showDraftDialog } from './draft-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
 import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
-import { showWorldbookCheckDialog } from './wb-check-dialog.js';
-import { discussionContext, readFromBook } from './wb-check.js';
+import { showSourceUpdateDialog, showWorldbookCheckDialog } from './wb-check-dialog.js';
+import { applyInPlace, applySourceUpdate, discussionContext, protectKeyEntries, readFromBook } from './wb-check.js';
 import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
@@ -40,7 +40,7 @@ import {
     INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, writeVolume,
 } from './volume.js';
 import { strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
-import { bookNames, findVolumeEnd, saveSnapshot } from './snapshot.js';
+import { bookNames, findVolumeEnd, saveBookData, saveSnapshot } from './snapshot.js';
 import { volumeReviews } from './rewind.js';
 import { showRollbackDialog } from './rollback.js';
 import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
@@ -856,6 +856,68 @@ async function openThreads() {
     }
 }
 
+/**
+ * 世界书体检（已经绑定的书）：同一套分类和检查，确认后直接改这本书；改之前存一份快照。
+ * 用现成世界书开的书还能对比合并原书新版本。重写副本里不做：改了副本，合并回主书时会被整本覆盖。
+ */
+async function openCheckBook() {
+    try {
+        const context = getContext();
+        const target = activeBook(context);
+        if (!target || !context.chatMetadata?.[METADATA_KEY]) throw new Error('这个对话还没绑定作品世界书。');
+        if (readVolume(context).rewrite) throw new Error('重写本卷的对话里改的是工作副本，体检请回到这本书平时写作的对话里做。');
+        const data = await readBook(context, target.name);
+        const result = await showWorldbookCheckDialog({ getContext, target: { name: target.name, data } });
+        if (!result) return;
+        if (result.mode === 'source') {
+            const picked = await showSourceUpdateDialog({ getContext, target: { name: target.name, data } });
+            if (!picked) return;
+            await writeChecked(target, '合并原书新版本前', book => {
+                const done = applySourceUpdate(book, picked.source, picked, { createEntry: createWorldInfoEntry, sourceName: picked.sourceName });
+                return `新加 ${done.added} 条，换成新版 ${done.changed} 条`;
+            });
+            return;
+        }
+        await writeChecked(target, '体检前', book => {
+            const counts = applyInPlace(book, result.plan, { protagonist: result.protagonist, removedKeys: result.removedKeys });
+            if (result.style || result.pace) {
+                const rules = readRules(book);
+                if (result.style && !rules.write.includes(result.style)) rules.write = [rules.write, result.style].filter(Boolean).join('\n');
+                if (!rules.pace && PACES.includes(result.pace)) rules.pace = result.pace;
+                applyRules(book, rules, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
+            }
+            const protectedCount = result.protect ? protectKeyEntries(book) : 0;
+            return [
+                counts.disable + counts.migrate ? `停用 ${counts.disable + counts.migrate} 条` : '',
+                counts.trigger ? `${counts.trigger} 条改成按关键词触发` : '',
+                counts.drop ? `删掉 ${counts.drop} 条` : '',
+                counts.keys ? `${counts.keys} 条删了关键词` : '',
+                result.style ? '写作要求并进了本书设置' : '',
+                protectedCount ? `${protectedCount} 条关键条目设成不受预算限制` : '',
+            ].filter(Boolean).join('，') || '没有要改的';
+        });
+    } catch (error) {
+        notice(error.message || '无法体检这本书。', 'error');
+    }
+}
+
+/** 改作品世界书之前存一份带时间的快照，改完写回；change 返回一句改了什么 */
+async function writeChecked(target, label, change) {
+    const live = getContext();
+    assertSameChat(target, live);
+    const book = await readBook(live, target.name);
+    // 快照名带上时间（月日-时分），体检几次就留几份；不用冒号，有的系统文件名里不能有
+    const now = new Date();
+    const pad = value => String(value).padStart(2, '0');
+    const stamp = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+    const snapshot = await saveSnapshot(live, target.name, `${label}${stamp}`, { kind: 'check' }, book);
+    const summary = change(book);
+    assertSameChat(target, getContext());
+    await saveBookData(live, target.name, book);
+    notice(`已改好「${target.name}」：${summary}。改之前的版本存在「${snapshot}」。`, 'success');
+    await refreshStatus();
+}
+
 async function openBookRules() {
     try {
         await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus() });
@@ -1361,6 +1423,7 @@ function mount() {
             importDraft: openImportDraft,
             lightBook: openLightBook,
             fromWorldbook: openFromWorldbook,
+            checkBook: openCheckBook,
             looks: openLooks,
             upgrade: openUpgrade,
             arrangeBatch,

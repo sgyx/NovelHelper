@@ -153,7 +153,8 @@ describe('复制成新书', () => {
         assert.equal(info.at, '2026-12-08');
         assert.ok(info.imported.includes(person.uid));
         assert.ok(!info.imported.includes(divider.uid));
-        assert.deepEqual(readSource(formatSource({ name: 'a', at: 'b', imported: [1, 2] })), { name: 'a', at: 'b', imported: [1, 2] });
+        assert.deepEqual(readSource(formatSource({ name: 'a', at: 'b', imported: [1, 2] })), { name: 'a', at: 'b', protagonist: '', imported: [1, 2] });
+        assert.deepEqual(readSource(formatSource({ name: 'a', at: 'b', imported: [], protagonist: '林远' })), { name: 'a', at: 'b', protagonist: '林远', imported: [] }, '空名单不能读成第 0 条');
     });
 
     test('汇总：各类条数和提醒名单，分隔条目不进提醒', () => {
@@ -280,5 +281,120 @@ describe('剧情模式：在现成世界书上开书讨论', () => {
         assert.equal(promptSetFor({ fromBook: { source: 'a' }, cards: [] }), 'worldbook');
         assert.equal(promptSetFor({ fromBook: { source: 'a' }, role: 'discussion', cards: [] }), 'newbook');
         assert.deepEqual(PLAN_PROMPT_SETS.worldbook.items.map(item => item.key), ['wbPitch', 'wbCast', 'skeleton', 'critique', 'digest']);
+    });
+});
+
+import { applyInPlace, applySourceUpdate, compareSource, inferProtagonist, isPluginEntry, protectKeyEntries } from '../wb-check.js';
+
+describe('体检已经绑定的书', () => {
+    const book = () => ({
+        entries: {
+            0: { uid: 0, comment: '当前剧情状态', constant: true, key: [], content: '截至第3章' },
+            1: { uid: 1, comment: '全书总纲', key: ['【全书总纲】'], content: '总纲' },
+            2: { uid: 2, comment: '〔本书设置〕', disable: true, key: [], content: '【正文要求】\n对白多' },
+            3: { uid: 3, comment: '状态栏', constant: true, position: 4, key: [], content: '每次回复末尾必须输出状态栏：时间、地点、好感度。按以下格式输出。' },
+            4: { uid: 4, comment: '红', key: ['红', '剑灵'], content: '剑灵，常和{{user}}斗嘴。' },
+            5: { uid: 5, comment: '====', key: [], content: '' },
+            6: { uid: 6, comment: '核心设定', constant: true, key: [], content: '东洲' },
+            7: { uid: 7, comment: '第一卷回顾', constant: true, key: [], content: '回顾' },
+        },
+    });
+
+    test('插件自己的条目认得出来，不参与体检', () => {
+        const data = book();
+        assert.deepEqual(Object.values(data.entries).filter(isPluginEntry).map(entry => entry.uid), [0, 1, 2, 6, 7]);
+    });
+
+    test('就地应用：停用、删关键词、删分隔条目、换 {{user}}；插件条目不动', () => {
+        const data = book();
+        const plan = { 3: 'disable', 4: 'keep', 5: 'drop', 0: 'drop' };
+        const counts = applyInPlace(data, plan, { protagonist: '林远', removedKeys: { 4: new Set(['红']) } });
+        assert.equal(data.entries[3].disable, true);
+        assert.deepEqual(data.entries[4].key, ['剑灵']);
+        assert.match(data.entries[4].content, /和林远斗嘴/);
+        assert.equal(data.entries[5], undefined);
+        assert.ok(data.entries[0], '插件条目即使方案里写了删也不动');
+        assert.deepEqual(counts, { disable: 1, migrate: 0, trigger: 0, drop: 1, keys: 1 });
+    });
+
+    test('主角名不填就不替换 {{user}}', () => {
+        const data = book();
+        applyInPlace(data, {}, {});
+        assert.match(data.entries[4].content, /\{\{user\}\}/);
+    });
+
+    test('老书补上关键条目不受预算限制；停用的、已经设过的不算', () => {
+        const data = book();
+        data.entries[6].ignoreBudget = true;
+        assert.equal(protectKeyEntries(data), 2);
+        assert.equal(data.entries[0].ignoreBudget, true);
+        assert.equal(data.entries[1].ignoreBudget, true);
+        assert.equal(data.entries[3].ignoreBudget, undefined);
+        assert.equal(protectKeyEntries(data), 0);
+    });
+});
+
+describe('原书出了新版本', () => {
+    const work = () => ({
+        entries: {
+            0: { uid: 0, comment: '沈清', key: ['沈清'], content: withRecent('沈清：大师姐，常和林远斗嘴。', '已结丹') },
+            1: { uid: 1, comment: '天衍宗', key: ['天衍宗'], content: '东洲第一剑宗。' },
+            2: { uid: 2, comment: '旧地名', key: ['旧地名'], content: '已经被作者删了的地方。' },
+            3: { uid: 3, comment: '林远', key: ['林远'], content: '主角，自己加的。' },
+            9: { uid: 9, comment: SOURCE_TITLE, disable: true, key: [], content: formatSource({ name: '东洲志', at: 'T', imported: [0, 1, 2], protagonist: '林远' }) },
+        },
+    });
+    const newer = {
+        entries: {
+            10: { uid: 10, comment: '沈清', key: ['沈清'], content: '沈清：大师姐，剑修，常和{{user}}斗嘴。' },
+            11: { uid: 11, comment: '天衍宗', key: ['天衍宗'], content: '东洲第一剑宗。' },
+            12: { uid: 12, comment: '新秘境', key: ['新秘境'], content: '新加的秘境。' },
+            13: { uid: 13, comment: '变量', constant: true, key: [], content: 'stat_data 更新规则' },
+            14: { uid: 14, comment: '====', key: [], content: '' },
+        },
+    };
+
+    test('对比：新加的、内容不同的（{{user}} 按主角名换好再比，近况不算）、新版没有了的', () => {
+        const diff = compareSource(work(), newer);
+        assert.deepEqual(diff.added.map(item => [item.title, item.category, item.action]), [['新秘境', 'setting', 'keep'], ['变量', 'engine', 'disable']]);
+        assert.deepEqual(diff.changed.map(item => item.title), ['沈清']);
+        assert.equal(diff.changed[0].after, '沈清：大师姐，剑修，常和林远斗嘴。');
+        assert.equal(diff.changed[0].imported, true);
+        assert.deepEqual(diff.removed, ['旧地名']);
+    });
+
+    test('合并：新条目编号往后排、按分类停用、记进〔来源〕；换成新版时近况保留', () => {
+        const data = work();
+        const diff = compareSource(data, newer);
+        const done = applySourceUpdate(data, newer, { added: diff.added, changed: diff.changed }, { sourceName: '东洲志 v2' });
+        assert.deepEqual(done, { added: 2, changed: 1 });
+        assert.equal(data.entries[0].content, withRecent('沈清：大师姐，剑修，常和林远斗嘴。', '已结丹'));
+        const added = Object.values(data.entries).filter(entry => ['新秘境', '变量'].includes(entry.comment));
+        assert.ok(added.every(entry => entry.uid > 9));
+        assert.equal(added.find(entry => entry.comment === '变量').disable, true);
+        const info = readSource(data.entries[9].content);
+        assert.equal(info.name, '东洲志 v2');
+        assert.equal(info.protagonist, '林远');
+        assert.ok(added.every(entry => info.imported.includes(entry.uid)));
+        assert.equal(newer.entries[10].content.includes('{{user}}'), true, '新版原书不动');
+    });
+});
+
+describe('〔来源〕没记主角名时反推', () => {
+    test('从带 {{user}} 的同名条目对出名字，对比时照样换好', () => {
+        const work = { entries: {
+            0: { uid: 0, comment: '沈清', key: ['沈清'], content: '沈清：大师姐，常和林远斗嘴，护着林远。' },
+            1: { uid: 1, comment: '变量', disable: true, key: [], content: '旧的变量规则' },
+            9: { uid: 9, comment: SOURCE_TITLE, disable: true, key: [], content: formatSource({ name: '东洲志', at: 'T', imported: [0, 1] }) },
+        } };
+        const source = { entries: {
+            0: { uid: 0, comment: '沈清', key: ['沈清'], content: '沈清：大师姐，常和{{user}}斗嘴，护着{{user}}。' },
+            1: { uid: 1, comment: '变量', constant: true, key: [], content: '新的变量规则' },
+        } };
+        assert.equal(inferProtagonist(work, source), '林远');
+        const diff = compareSource(work, source);
+        assert.equal(diff.changed.length, 0, '只是 {{user}} 换了名字，不算改过');
+        assert.equal(diff.hiddenChanges, 1, '停用的条目改了只计数');
+        assert.equal(inferProtagonist({ entries: {} }, source), '');
     });
 });

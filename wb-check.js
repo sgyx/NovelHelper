@@ -11,7 +11,14 @@
 //
 // 纯逻辑，不碰酒馆接口，方便单独测试；弹窗在 wb-check-dialog.js。
 
+import { BUDGET_EXEMPT_TITLES } from './constants.js';
+
 export const SOURCE_TITLE = '〔来源〕';
+
+// 插件自己管的条目：体检已经绑定的书时不参与分类和关键词检查（它们的写法是插件定的，不是扮演卡）
+const PLUGIN_TITLES = new Set([
+    ...BUDGET_EXEMPT_TITLES, '原作文风样本', '〔本书设置〕', '〔本书要求〕', '〔故事线〕', '〔看点〕', '〔快照信息〕', SOURCE_TITLE,
+]);
 
 export const CATEGORIES = {
     setting: { label: '设定', action: 'keep', note: '人物、地点、势力、世界规则：原样保留' },
@@ -244,46 +251,209 @@ export function buildCopy(source, plan, { protagonist = '', removedKeys = {}, so
         const action = plan[entry.uid] ?? 'keep';
         if (action === 'drop') continue;
         const copy = structuredClone(entry);
-        copy.content = replaceUser(copy.content, protagonist);
-        const removed = removedKeys[entry.uid];
-        let keys = (Array.isArray(copy.key) ? copy.key : []).map(key => replaceUser(key, protagonist));
-        if (removed?.size) {
-            keys = keys.filter(key => !removed.has(text(key).trim()));
-            if (!keys.length && titleOf(copy)) keys = [titleOf(copy)];
-        }
-        copy.key = keys;
-        if (Array.isArray(copy.keysecondary)) copy.keysecondary = copy.keysecondary.map(key => replaceUser(key, protagonist));
-        copy.comment = replaceUser(copy.comment, protagonist);
-        if (action === 'disable' || action === 'migrate') copy.disable = true;
-        if (action === 'trigger') copy.constant = false;
-        if (action === 'keep' && copy.constant && !copy.disable && Number(copy.position) === 4) copy.position = 1;
+        transformEntry(copy, action, { protagonist, removed: removedKeys[entry.uid] });
         data.entries[copy.uid] = copy;
         imported.push(copy.uid);
     }
     const uid = Math.max(-1, ...Object.keys(data.entries).map(Number).filter(Number.isFinite)) + 1;
     data.entries[uid] = {
         uid, displayIndex: uid, comment: SOURCE_TITLE, key: [], keysecondary: [], constant: false, disable: true, addMemo: true,
-        position: 1, order: 0, content: formatSource({ name: sourceName, at, imported }),
+        position: 1, order: 0, content: formatSource({ name: sourceName, at, imported, protagonist }),
     };
     return data;
 }
 
+/** 按处理方式改一条条目（原地改）。复制原书和体检已绑定的书共用，两边的处理一模一样 */
+function transformEntry(entry, action, { protagonist = '', removed = null } = {}) {
+    entry.content = replaceUser(entry.content, protagonist);
+    let keys = (Array.isArray(entry.key) ? entry.key : []).map(key => replaceUser(key, protagonist));
+    if (removed?.size) {
+        keys = keys.filter(key => !removed.has(text(key).trim()));
+        if (!keys.length && titleOf(entry)) keys = [titleOf(entry)];
+    }
+    entry.key = keys;
+    if (Array.isArray(entry.keysecondary)) entry.keysecondary = entry.keysecondary.map(key => replaceUser(key, protagonist));
+    entry.comment = replaceUser(entry.comment, protagonist);
+    if (action === 'disable' || action === 'migrate') entry.disable = true;
+    if (action === 'trigger') entry.constant = false;
+    if (action === 'keep' && entry.constant && !entry.disable && Number(entry.position) === 4) entry.position = 1;
+}
+
 /** 〔来源〕条目的正文。人能看懂，插件也能读回 */
-export function formatSource({ name, at, imported }) {
+export function formatSource({ name, at, imported, protagonist = '' }) {
     return [
         `原书：${name || '（未知）'}`,
         `导入时间：${at}`,
+        protagonist ? `主角：${protagonist}` : '',
         `原书带来的条目编号：${imported.join(',')}`,
         '这条是插件记的来源，停用状态，不会发给模型；请不要删除。',
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 }
 
 export function readSource(content) {
     const value = text(content);
     const name = value.match(/^原书：(.*)$/m)?.[1]?.trim() ?? '';
     const at = value.match(/^导入时间：(.*)$/m)?.[1]?.trim() ?? '';
+    const protagonist = value.match(/^主角：(.*)$/m)?.[1]?.trim() ?? '';
     const ids = value.match(/^原书带来的条目编号：(.*)$/m)?.[1] ?? '';
-    return { name, at, imported: ids.split(',').map(Number).filter(Number.isInteger) };
+    return { name, at, protagonist, imported: ids.split(',').map(id => id.trim()).filter(Boolean).map(Number).filter(Number.isInteger) };
+}
+
+/* ───────────── 体检已经绑定的书（第三期） ───────────── */
+
+/** 插件自己管的条目（剧情状态、总纲、本书设置……），体检不碰 */
+export function isPluginEntry(entry) {
+    const title = titleOf(entry);
+    return PLUGIN_TITLES.has(title) || /^第.+卷回顾$/.test(title) || (Array.isArray(entry?.key) && entry.key.includes('【全书总纲】'));
+}
+
+/**
+ * 把体检结果直接用在已经绑定的书上（原地改，调用方先存快照）。
+ * 和复制时一样处理，只是「不复制」变成删掉这一条。protagonist 为空就不替换 {{user}}。
+ */
+export function applyInPlace(book, plan, { protagonist = '', removedKeys = {} } = {}) {
+    const counts = { disable: 0, migrate: 0, trigger: 0, drop: 0, keys: 0 };
+    for (const entry of Object.values(book?.entries ?? {})) {
+        if (!entry || isPluginEntry(entry)) continue;
+        const action = plan[entry.uid] ?? 'keep';
+        if (action === 'drop') {
+            delete book.entries[entry.uid];
+            counts.drop++;
+            continue;
+        }
+        const removed = removedKeys[entry.uid];
+        const before = JSON.stringify(entry.key ?? []);
+        // 原书本来就停用的、作者自己停用的，「保留」就是保持停用
+        transformEntry(entry, action, { protagonist, removed });
+        if (JSON.stringify(entry.key) !== before) counts.keys++;
+        if (action in counts) counts[action]++;
+    }
+    return counts;
+}
+
+/** 插件的关键条目设成不受世界书预算限制（1.8.0 之前建的书没有这个设置）；返回改了几条 */
+export function protectKeyEntries(book) {
+    let changed = 0;
+    for (const entry of Object.values(book?.entries ?? {})) {
+        const title = titleOf(entry);
+        const key = BUDGET_EXEMPT_TITLES.includes(title) || (Array.isArray(entry?.key) && entry.key.includes('【全书总纲】'));
+        if (key && !entry.disable && !entry.ignoreBudget) {
+            entry.ignoreBudget = true;
+            changed++;
+        }
+    }
+    return changed;
+}
+
+/* ───────────── 原书出了新版本（第三期） ───────────── */
+
+/**
+ * 原书作者更新了世界书，和这本书里从原书带来的条目对比。按条目名配对（新版的条目编号多半和旧版对不上）：
+ * - added：新版有、这本书里没有的（分隔和空条目不算）；
+ * - changed：两边都有、原书设定那一段不一样的（{{user}} 按导入时的主角名换好再比，近况段不参与比较）；
+ * - removed：这本书里从原书带来、新版里已经没有的（只提示，不删）。
+ * 没法分清「原书改了」和「我在这本书里改过」（导入时没存旧版原文），所以 changed 默认不勾，让作者看对比决定。
+ */
+export function compareSource(work, source) {
+    const info = sourceInfo(work);
+    const protagonist = info.protagonist || inferProtagonist(work, source);
+    const fix = value => replaceUser(value, protagonist);
+    const workEntries = Object.values(work?.entries ?? {}).filter(Boolean);
+    const byTitle = new Map(workEntries.filter(entry => !isPluginEntry(entry)).map(entry => [titleOf(entry), entry]));
+    const sourceEntries = Object.values(source?.entries ?? {}).filter(Boolean);
+    const sourceTitles = new Set(sourceEntries.map(entry => fix(titleOf(entry))));
+    const added = [];
+    const changed = [];
+    let hiddenChanges = 0;
+    for (const entry of sourceEntries) {
+        const title = fix(titleOf(entry));
+        if (!title) continue;
+        const mine = byTitle.get(title);
+        if (!mine) {
+            const { category } = classifyEntry(entry);
+            if (category !== 'divider') added.push({ entry, title, category, action: CATEGORIES[category].action });
+            continue;
+        }
+        const { base, recent } = splitRecent(mine.content);
+        const next = fix(entry.content).replace(/\s+$/, '');
+        if (next === base) continue;
+        // 这本书里停用的（体检时停掉的扮演规则这类）换不换新版都不起作用，不列出来，只记个数
+        if (mine.disable) {
+            hiddenChanges++;
+            continue;
+        }
+        changed.push({ uid: mine.uid, title, before: base, after: next, recent, imported: info.imported.has(mine.uid) });
+    }
+    const removed = workEntries.filter(entry => info.imported.has(entry.uid) && !sourceTitles.has(titleOf(entry))).map(entry => titleOf(entry));
+    return { added, changed, removed, hiddenChanges, protagonist };
+}
+
+/**
+ * 〔来源〕里没记主角名（作者手改过这条）时，拿两边同名、原书里带 {{user}} 的条目反推：
+ * 原书「……{{user}}……」和这本书对上前后文，中间那段就是当时换上的名字。
+ */
+export function inferProtagonist(work, source) {
+    const mine = new Map(Object.values(work?.entries ?? {}).filter(Boolean).map(entry => [titleOf(entry), text(entry.content)]));
+    for (const entry of Object.values(source?.entries ?? {})) {
+        const raw = text(entry?.content);
+        const at = raw.search(/\{\{\s*user\s*\}\}/i);
+        const ours = mine.get(titleOf(entry));
+        if (at < 0 || !ours) continue;
+        const before = raw.slice(0, at);
+        const after = raw.slice(at).replace(/^\{\{\s*user\s*\}\}/i, '').split(/\{\{\s*user\s*\}\}/i)[0].slice(0, 12);
+        if (!ours.startsWith(before)) continue;
+        const rest = ours.slice(before.length);
+        const end = after ? rest.indexOf(after) : -1;
+        const name = end > 0 ? rest.slice(0, end) : '';
+        if (name && chars(name) <= 12 && !/\n/.test(name)) return name;
+    }
+    return '';
+}
+
+function sourceInfo(book) {
+    const entry = Object.values(book?.entries ?? {}).find(item => titleOf(item) === SOURCE_TITLE);
+    const info = entry ? readSource(entry.content) : { name: '', at: '', protagonist: '', imported: [] };
+    return { ...info, imported: new Set(info.imported), entry };
+}
+
+/**
+ * 把选中的新版内容合并进这本书（原地改，调用方先存快照）。
+ * - added：复制新条目（按分类的默认处理：引擎类停用、写作要求停用），编号接着往后排，记进〔来源〕；
+ * - changed：原书设定换成新版，近况段保留；关键词、触发方式不动（作者可能体检时改过）。
+ * createEntry 是酒馆的新建条目函数（带默认字段），测试里不传就手拼。
+ */
+export function applySourceUpdate(work, source, { added = [], changed = [] }, { createEntry, sourceName = '' } = {}) {
+    const info = sourceInfo(work);
+    info.protagonist ||= inferProtagonist(work, source);
+    const fix = value => replaceUser(value, info.protagonist);
+    const imported = [...info.imported];
+    let next = Math.max(-1, ...Object.keys(work.entries).map(Number).filter(Number.isFinite)) + 1;
+    for (const item of added) {
+        const copy = structuredClone(item.entry);
+        transformEntry(copy, item.action ?? 'keep', { protagonist: info.protagonist });
+        let target = createEntry?.('', work);
+        if (!target) {
+            target = { uid: next };
+            work.entries[next] = target;
+        }
+        const uid = target.uid;
+        Object.assign(target, copy, { uid, displayIndex: uid });
+        next = Math.max(next, uid + 1);
+        imported.push(uid);
+    }
+    for (const item of changed) {
+        const entry = work.entries[item.uid];
+        if (!entry) continue;
+        entry.content = withRecent(fix(item.after), splitRecent(entry.content).recent);
+    }
+    const content = formatSource({
+        name: sourceName || info.name, at: new Date().toISOString(), protagonist: info.protagonist, imported,
+    });
+    if (info.entry) info.entry.content = content;
+    else {
+        work.entries[next] = { uid: next, displayIndex: next, comment: SOURCE_TITLE, key: [], keysecondary: [], constant: false, disable: true, addMemo: true, position: 1, order: 0, content };
+    }
+    return { added: added.length, changed: changed.length };
 }
 
 /** 写作要求类条目整理成本书设置用的指令。只返回正文要求和节奏建议，不编造原文没有的东西 */
