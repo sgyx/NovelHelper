@@ -43,9 +43,12 @@ export function hashText(text) {
 const CHAPTER_RE = new RegExp(
     '^[ \\t\\u3000]*('
     + '第[ \\t\\u3000]*[0-9０-９零〇一二两三四五六七八九十百千万]+[ \\t\\u3000]*[章回节卷集部篇幕][^\\n]{0,40}'
-    + '|(?:序章|序言|楔子|引子|尾声|终章|后记|番外)[^\\n]{0,40}'
+    + '|(?:序章|序言|楔子|引子|尾声|终章|后记|番外|外传|完本感言|完结感言|作者的话|写在最后|写在后面|上架感言|新书推荐|新书预告)[^\\n]{0,40}'
     + '|Chapter[ \\t]+\\d+[^\\n]{0,40}'
     + ')[ \\t\\u3000]*$', 'gim');
+
+// 不是故事正文的部分：后记、作者的话、完本感言、番外这类。续写要从故事最后一章的结尾接，不能接在作者的话或番外后面
+const NON_STORY_RE = /^(?:后记|番外|外传|完本感言|完结感言|作者的话|写在最后|写在后面|上架感言|新书推荐|新书预告)/;
 
 const toHalf = text => text.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
 
@@ -85,12 +88,16 @@ export function tailOf(text, length) {
 export function bookInfo(text, { endingChars = 1200, sampleChars = 1500 } = {}) {
     const chapters = findChapters(text);
     const real = chapters.filter(c => c.volume === null);
-    const last = real.at(-1) ?? null;
-    const lastText = last ? text.slice(last.pos) : text.slice(-20000);
-    const before = real.at(-2);
+    // 最后一章取故事正文的最后一章：txt 末尾常跟着后记、完本感言、番外，拿它们当「原作结尾」，续写就从作者的话或番外接着写了
+    const story = real.filter(c => !NON_STORY_RE.test(c.title));
+    const last = story.at(-1) ?? real.at(-1) ?? null;
+    // 最后一章的正文截到下一个标题之前：认不出标题的感言（比如只写了「感谢大家」）没办法，认得出的不算进结尾
+    const next = last ? chapters.find(c => c.pos > last.pos) : null;
+    const lastText = last ? text.slice(last.pos, next ? next.pos : undefined) : text.slice(-20000);
+    const before = (story.length ? story : real).at(-2);
     const sampleSource = before ? text.slice(before.pos, last.pos) : text.slice(Math.max(0, text.length - 8000), Math.max(0, text.length - 3000));
     const volumes = chapters.filter(c => c.volume !== null);
-    const numbered = real.filter(c => c.number !== null);
+    const numbered = (story.length ? story : real).filter(c => c.number !== null);
     return {
         chars: text.length,
         chapterCount: real.length,

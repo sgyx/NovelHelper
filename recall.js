@@ -4,6 +4,7 @@
 // （某件道具长什么样、某句台词原话怎么说）就再也找不回来，写到后面容易前后对不上。
 // 这里按作者的问题，把选中章节的原文单独发给一个模型去查，答案再由作者决定要不要插进输入框。
 import { leadingChapter, parseNumber, parseOutline } from './volume.js';
+import { findMark } from './endmark.js';
 
 export const LOOKUP_INSTRUCTIONS = `你负责替作者查证长篇小说已写章节的原文。请求里给出若干章原文和作者的问题。
 只依据给出的原文回答：不要推测，不要补充原文没写的内容，不要按你对后续剧情的猜测作答。原文前后说法不一致时，把几处都列出来并注明章号。
@@ -79,7 +80,7 @@ export function buildLookupRequest(question, sources) {
  */
 export function splitLookup(response) {
     const text = String(response ?? '').replace(/^```[^\n]*\n|\n```\s*$/g, '').trim();
-    const basisAt = text.lastIndexOf('【依据】');
+    const basisAt = findMark(text, '【依据】', { last: true });
     const answerAt = text.indexOf('【回答】');
     const answer = (basisAt >= 0 ? text.slice(0, basisAt) : text).replace(answerAt >= 0 ? '【回答】' : '', '').trim();
     const quotes = [];

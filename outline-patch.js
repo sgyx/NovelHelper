@@ -75,6 +75,38 @@ function splitTrailing(lines) {
 
 const visibleLength = lines => lines.join('').replace(/\s/g, '').length;
 
+const MD_HEADING_RE = /^\s{0,3}(#{1,6})\s+\S/;
+const mdLevel = line => String(line ?? '').match(MD_HEADING_RE)?.[1].length ?? null;
+
+/**
+ * 一卷分段里跟在后面的附录：卷标题是 Markdown 标题时，之后第一个「和卷标题同级或更高、又不是卷标题」的 Markdown 标题
+ * （卷是「## 第二卷」，附录是「## 配角支线」「# 附录」）起，到分段结束都算附录。比卷标题低一级的（「### 尾声」）是这一卷自己的。
+ * 为什么要单拎出来：总纲按「第N卷」标题切卷，附录夹在哪一卷后面就落进哪一卷；整段替换那一卷时模型多半只写这一卷的剧情，
+ * 附录就被一起换掉了。附录短的话「新写法短了四成」的提醒也拦不住。拎出来以后，换卷只换前面那段，附录原样接回去。
+ * 卷标题不是 Markdown 标题（纯文本总纲）时不拆：「一、」「1.」这类行在卷的正文里常常就是列表，分不清是不是附录。
+ */
+function splitAppendix(lines) {
+    const level = mdLevel(lines[0]);
+    if (level === null) return { own: lines, appendix: [] };
+    const at = lines.findIndex((line, index) => index > 0 && headingNumber(line) === null && mdLevel(line) !== null && mdLevel(line) <= level);
+    return at < 0 ? { own: lines, appendix: [] } : { own: lines.slice(0, at), appendix: lines.slice(at) };
+}
+
+/** 模型的新写法里如果照抄了旧附录（提示词让它连分段里的东西一起写），从照抄的那个附录标题起去掉，附录用插件保留的原文 */
+function dropAppendixEcho(body, appendix) {
+    const titles = new Set(appendix.filter(line => mdLevel(line) !== null).map(line => line.trim()));
+    if (!titles.size) return body;
+    const at = body.findIndex(line => titles.has(line.trim()));
+    return at < 0 ? body : body.slice(0, at);
+}
+
+/** 换完的一卷后面接回附录，中间空一行 */
+function withAppendix(lines, appendix) {
+    if (!appendix.length) return lines;
+    const core = splitTrailing(lines).core;
+    return [...core, '', ...appendix];
+}
+
 /**
  * 把修订合进旧总纲。closing 是本次收卷的卷号：
  * - 本卷：标题后加「（已完成）」，有出入时在段末加一行「实际写成：…」；
@@ -91,7 +123,8 @@ export function mergeOutline(oldText, revisionText, closing) {
     const keptBlocks = [];
     let foundClosing = false;
     const sections = split.sections.map(section => {
-        const { core, trailing } = splitTrailing(section.lines);
+        const { own, appendix } = splitAppendix(section.lines);
+        const { core, trailing } = splitTrailing(own);
         if (section.number === closing) {
             foundClosing = true;
             // 「实际写成」要放在本卷正文末尾、【暗线】【结局】这类全书尾段之前：
@@ -100,22 +133,23 @@ export function mergeOutline(oldText, revisionText, closing) {
             const [title, ...rest] = core.slice(0, cut);
             const marked = /已完成/.test(title) ? title : `${title.replace(/\s+$/, '')}（已完成）`;
             const extra = note && !/^与(原)?计划一致/.test(note) ? [`实际写成：${note}`] : [];
-            return [marked, ...rest, ...extra, ...core.slice(cut), ...trailing];
+            return withAppendix([marked, ...rest, ...extra, ...core.slice(cut), ...trailing], appendix);
         }
         if (section.number > closing && revised.has(section.number)) {
             let body = revised.get(section.number).split('\n');
             // 模型常在新写法里再写一遍卷标题，去掉，用原来的标题行
             if (headingNumber(body[0]) === section.number) body = body.slice(1);
             while (body.length && !body[0].trim()) body.shift();
+            body = dropAppendixEcho(body, appendix);
             if (!body.length) return section.lines;
             changed.push(section.number);
             if (section.number === split.sections.at(-1).number) {
-                const keep = keepTrailingBlocks(section.lines, body);
+                const keep = keepTrailingBlocks(own, body);
                 body = keep.lines;
                 keptBlocks.push(...keep.kept);
             }
             if (visibleLength(body) < visibleLength(core.slice(1)) * 0.6) shrunk.push(section.number);
-            return [core[0], ...body, ...trailing];
+            return withAppendix([core[0], ...body, ...trailing], appendix);
         }
         return section.lines;
     });
@@ -248,6 +282,7 @@ export function mergePlanOutline(oldText, patch, written) {
     const known = new Set(split.sections.map(section => section.number));
     const lastKnown = split.sections.at(-1).number;
     let rescued = [];
+    const orphanAppendix = [];
 
     let sections = [];
     for (const section of split.sections) {
@@ -259,6 +294,12 @@ export function mergePlanOutline(oldText, patch, written) {
         }
         if (remove.has(number) && !items.has(number)) {
             result.removed.push(number);
+            // 删掉的卷后面挂着的附录（配角支线这类）不是这一卷的，接到前一段后面留着
+            const { appendix } = splitAppendix(section.lines);
+            if (appendix.length) {
+                if (sections.length) sections[sections.length - 1] = { ...sections.at(-1), lines: withAppendix(sections.at(-1).lines, appendix) };
+                else orphanAppendix.push(...appendix);
+            }
             // 删的是末卷时，挂在它后面的【暗线】【结局】是全书性的段落，不能跟着这一卷一起删掉：留下来挪到新的末卷后面
             if (number === lastKnown) {
                 const lines = splitTrailing(section.lines).core;
@@ -271,19 +312,20 @@ export function mergePlanOutline(oldText, patch, written) {
             continue;
         }
         if (items.has(number)) {
-            const { core, trailing } = splitTrailing(section.lines);
+            const { own, appendix } = splitAppendix(section.lines);
+            const { core, trailing } = splitTrailing(own);
             const body = items.get(number).split('\n');
             const heading = headingNumber(body[0]) === number ? body.shift() : core[0];
             while (body.length && !body[0].trim()) body.shift();
             result.changed.push(number);
-            let lines = body;
+            let lines = dropAppendixEcho(body, appendix);
             if (number === lastKnown) {
-                const keep = keepTrailingBlocks(section.lines, body);
+                const keep = keepTrailingBlocks(own, lines);
                 lines = keep.lines;
                 result.keptBlocks.push(...keep.kept);
             }
             if (visibleLength(lines) < visibleLength(core.slice(1)) * 0.6) result.shrunk.push(number);
-            sections.push({ number, lines: [heading, ...lines, ...trailing] });
+            sections.push({ number, lines: withAppendix([heading, ...lines, ...trailing], appendix) });
             continue;
         }
         sections.push({ number, lines: section.lines });
@@ -318,6 +360,8 @@ export function mergePlanOutline(oldText, patch, written) {
         head = newHead;
         result.headChanged = true;
     }
+    // 第一卷就被删了、前面没有卷可以挂的附录，放回总纲开头
+    if (orphanAppendix.length) head = [head, orphanAppendix.join('\n').trim()].filter(Boolean).join('\n\n');
     result.text = [head, ...blocks].filter(Boolean).join('\n\n');
     return result;
 }

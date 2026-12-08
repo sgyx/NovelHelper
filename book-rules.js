@@ -35,6 +35,8 @@ const SECTIONS = [
 ];
 const MARK_RE = new RegExp(`^\\s*【(${SECTIONS.map(section => section.mark).join('|')})】(.*)$`);
 const KEYS = SECTIONS.map(section => section.key);
+// 单行栏目的合法取值（模式见下面的 MODES）
+const OPTIONS = { pace: PACES, structure: STRUCTURES, mode: MODES };
 
 function titleOf(entry) {
     return String(entry?.comment ?? '').trim();
@@ -72,18 +74,29 @@ function normalize(rules) {
 /**
  * 条目正文 → 各栏。作者也可能在酒馆的世界书界面里直接改这个条目：
  * 标记前后有空格照认；一个标记都没有时整段当排纲要求（1.1.0 之前手写的、或者只写了一段话的）。
+ *
+ * 要求正文里可能自己就有「【节奏】前三卷慢，后面快」这种行，长得和栏目标记一样。只认两种情况当标记：
+ * 按固定顺序往后走的（写回时就是这个顺序，排纲要求里冒出来的【节奏】是倒回去了，算正文）；
+ * 节奏、结构、模式这种单行栏目，值要是合法选项或者空着（「【节奏】前三卷慢」不是选项，算正文）。
+ * 不这样的话，那几行会被当成节奏栏、又因为不是合法选项被丢掉，保存一次就悄悄没了。
  */
 export function parseRules(content) {
     const text = String(content ?? '').replace(/\r\n?/g, '\n');
     const parts = Object.fromEntries(KEYS.map(key => [key, []]));
     let current = null;
+    let order = -1;
     let marked = false;
     for (const line of text.split('\n')) {
         const match = line.match(MARK_RE);
-        if (match) {
-            current = SECTIONS.find(section => section.mark === match[1]).key;
+        const index = match ? SECTIONS.findIndex(section => section.mark === match[1]) : -1;
+        const section = SECTIONS[index];
+        const value = match ? match[2].trim() : '';
+        const validInline = !section?.inline || !value || pick(value, OPTIONS[section.key]) === value;
+        if (match && index > order && validInline) {
+            current = section.key;
+            order = index;
             marked = true;
-            if (match[2].trim()) parts[current].push(match[2]);
+            if (value) parts[current].push(match[2]);
             continue;
         }
         if (current) parts[current].push(line);

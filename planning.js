@@ -10,7 +10,7 @@ import { isRulesTitle } from './book-rules.js';
 import { formatThreads, isThreadsTitle, readThreads } from './threads.js';
 import { isLoreEntry } from './lore.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
-import { segmentedOutline } from './outline-patch.js';
+import { segmentedOutline, splitOutline } from './outline-patch.js';
 
 const titleOf = entry => String(entry?.comment ?? '').trim();
 
@@ -190,6 +190,10 @@ export function planInjection(book, written, { reused = false } = {}) {
 /** 收卷之后，总纲里有没有下一卷的计划（「第4卷」「第四卷」都认）。认不出就当没有，提示去规划。 */
 export function outlineHasVolume(book, number, toChinese) {
     const outline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
+    // 只看卷标题行：正文里顺带提到的「番外设想：第三卷可以写……」不算有第三卷的计划。
+    // 总纲没有卷标题（切不开）时才退回看正文里有没有提到
+    const split = splitOutline(outline);
+    if (split) return split.sections.some(section => section.number === number);
     return [`第${number}卷`, `第${toChinese(number)}卷`].some(label => outline.includes(label));
 }
 

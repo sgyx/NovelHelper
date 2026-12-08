@@ -9,6 +9,7 @@ import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE, RECAP_TITLE } from './const
 import { isLoreEntry } from './lore.js';
 import { leadingChapter } from './volume.js';
 import { FULL_CONTENT_FIELD } from './history.js';
+import { findMark } from './endmark.js';
 
 export const MAX_RETIRE_CANDIDATES = 200;
 const EXCERPT = 120;
@@ -97,7 +98,7 @@ export function collectSummaries(volume, chat, textOf = message => message.mes) 
 export function parseClose(response) {
     const text = String(response ?? '');
     const marks = ['【卷回顾】', '【前情提要】', '【总纲修订】'];
-    const found = marks.map(mark => ({ mark, at: text.indexOf(mark) })).filter(item => item.at >= 0).sort((a, b) => a.at - b.at);
+    const found = marks.map(mark => ({ mark, at: findMark(text, mark) })).filter(item => item.at >= 0).sort((a, b) => a.at - b.at);
     const result = { review: '', recap: '', outline: '' };
     const keyOf = { '【卷回顾】': 'review', '【前情提要】': 'recap', '【总纲修订】': 'outline' };
     found.forEach((item, index) => {

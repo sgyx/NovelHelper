@@ -2,6 +2,7 @@
 import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
 import { findCandidates } from './lore.js';
 import { wordRange } from './wordcount.js';
+import { findMark } from './endmark.js';
 
 /**
  * 讨论记录里大量是被否掉、被替换、还在犹豫的方案。直接拿整段讨论去拆世界书，
@@ -40,8 +41,8 @@ export function discussionTranscript(chat, textOf = message => message.mes, { fr
 
 export function splitDigest(response) {
     const text = String(response ?? '').replace(/^```[^\n]*\n|\n```\s*$/g, '');
-    const settledAt = text.indexOf('【定案】');
-    const openAt = text.lastIndexOf('【未定】');
+    const settledAt = findMark(text, '【定案】');
+    const openAt = findMark(text, '【未定】', { last: true });
     if (settledAt < 0 && openAt < 0) return { settled: text.trim(), open: '', marked: false };
     const settledEnd = openAt > settledAt ? openAt : text.length;
     const settled = settledAt >= 0 ? text.slice(settledAt + 4, settledEnd).trim() : text.slice(0, openAt).trim();

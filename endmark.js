@@ -8,6 +8,27 @@
 export const END_MARK = '【完】';
 export const END_RULE = `全部写完后，最后单独一行写「${END_MARK}」。`;
 
+const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * 找按标记拆段用的分段标记（【卷回顾】【剧情状态】这类）的位置，优先认写在行首的。
+ * 为什么：内容里顺带提到标记名时（卷回顾里写「她读到的【前情提要】」），按第一次出现的位置切，
+ * 会从句子中间切开，后半段错位进下一个字段。提示词要求标记单独一行，模型照做时标记总在行首；
+ * 行首（前面只有空白、#、*、>）一个都找不到时，才退回到任意位置，兼容把标记接在一句话后面的模型。
+ * last：取最后一个（【未定】【变化依据】这类收尾的段）。返回标记本身的下标，找不到返回 -1。
+ */
+export function findMark(text, mark, { last = false } = {}) {
+    const source = String(text ?? '');
+    const re = new RegExp(`(?:^|\\n)[ \\t\u3000#*>]*${escapeRe(mark)}`, 'g');
+    let found = -1;
+    for (const match of source.matchAll(re)) {
+        found = match.index + match[0].length - mark.length;
+        if (!last) break;
+    }
+    if (found >= 0) return found;
+    return last ? source.lastIndexOf(mark) : source.indexOf(mark);
+}
+
 // 标记后面允许跟一点收尾（代码块的 ```、句号、空白），再多就不算「写在最后」
 const TAIL_SLACK = 12;
 

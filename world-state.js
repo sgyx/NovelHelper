@@ -1,7 +1,7 @@
 import { METADATA_KEY } from './st-api.js';
 
 import { STATE_TITLE } from './constants.js';
-import { END_MARK } from './endmark.js';
+import { END_MARK, findMark } from './endmark.js';
 
 export { STATE_TITLE };
 
@@ -34,11 +34,11 @@ ${END_MARK}`;
  */
 export function splitArchive(text) {
     const full = String(text ?? '');
-    const basisAt = full.lastIndexOf('【变化依据】');
+    const basisAt = findMark(full, '【变化依据】', { last: true });
     const basis = basisAt >= 0 ? full.slice(basisAt + 6).trim() : '';
     const raw = basisAt >= 0 ? full.slice(0, basisAt) : full;
-    const summaryAt = raw.lastIndexOf('【本章摘要】');
-    const stateAt = raw.indexOf('【剧情状态】');
+    const summaryAt = findMark(raw, '【本章摘要】', { last: true });
+    const stateAt = findMark(raw, '【剧情状态】');
     const marked = summaryAt >= 0 || stateAt >= 0;
     if (summaryAt < 0) return { state: stateAt >= 0 ? raw.slice(stateAt + 6) : raw, summary: '', basis, marked };
     const state = raw.slice(stateAt >= 0 && stateAt < summaryAt ? stateAt + 6 : 0, summaryAt);

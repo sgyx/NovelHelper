@@ -14,6 +14,7 @@
 // 纯逻辑，不碰酒馆接口，方便单独测试。
 import { nextCard } from './volume.js';
 import { STATE_TITLE } from './constants.js';
+import { findMark } from './endmark.js';
 
 export const LOOKS_TITLE = '〔看点〕';
 export const PERSONA_TITLE = '人设';
@@ -202,7 +203,7 @@ export function tidyInstructions(stateLimit) {
 export function parseTidy(text) {
     const source = String(text ?? '').replace(/^```[^\n]*\n|\n```\s*$/g, '');
     const marks = ['【剧情状态】', '【看点记录】', '【这批写到的想看】'];
-    const positions = marks.map(mark => source.indexOf(mark));
+    const positions = marks.map(mark => findMark(source, mark));
     const part = index => {
         const start = positions[index];
         if (start < 0) return '';
