@@ -185,7 +185,7 @@ export const STATE_HISTORY = 5;
 export function emptyVolume() {
     return {
         volume: null, light: false, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, writtenThrough: 0, tidiedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
-        role: '', continuation: null, borrowed: null, draft: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
+        role: '', continuation: null, borrowed: null, draft: null, newBook: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
     };
 }
 
@@ -218,6 +218,8 @@ export function readVolume(context) {
         borrowed: saved.borrowed && typeof saved.borrowed === 'object' ? saved.borrowed : null,
         // 导入已有大纲的讨论对话才有：{ title, text, source, importedAt }，见 draft.js
         draft: saved.draft && typeof saved.draft === 'object' && typeof saved.draft.text === 'string' ? saved.draft : null,
+        // 「新建小说世界书」弹窗的中间结果（定案资料、生成的条目），建好书就删，见 newbook-state.js
+        newBook: saved.newBook && typeof saved.newBook === 'object' ? saved.newBook : null,
         startedThrough: Number.isInteger(saved.startedThrough) ? saved.startedThrough : 0,
         journal: Array.isArray(saved.journal) ? saved.journal : [],
         rolledBack: saved.rolledBack && typeof saved.rolledBack === 'object' ? saved.rolledBack : null,

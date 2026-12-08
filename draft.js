@@ -136,6 +136,62 @@ export function mergeDraft(sections, { changes = [], added = [], removed = [] } 
     };
 }
 
+/** 第一步的结果怎么跟作者说：改了哪些节、哪些可能被压缩、哪些对不上节号没采用 */
+export function revisionSummary(merged, openCount = 0) {
+    const touched = merged.changed.length || merged.added || merged.removed.length;
+    const notes = touched
+        ? [
+            merged.changed.length ? `改了第 ${merged.changed.join('、')} 节` : '',
+            merged.added ? `新增 ${merged.added} 处` : '',
+            merged.removed.length ? `删了第 ${merged.removed.join('、')} 节` : '',
+            '其余逐字保留',
+        ]
+        : ['讨论里没有找到定下的修改，底稿原样保留'];
+    if (merged.shrunk.length) notes.push(`第 ${merged.shrunk.join('、')} 节改完比原来短了四成以上，可能被压缩了，请展开对比核对`);
+    if (merged.ignored.length) notes.push(`模型还写了对不上节号的修改（${merged.ignored.join('、')}），没有采用`);
+    if (openCount) notes.push('没定论的事项单独列在上面');
+    return {
+        notes: `${notes.filter(Boolean).join('；')}。`,
+        tone: merged.shrunk.length || merged.ignored.length ? 'warn' : '',
+        touched: Boolean(touched),
+    };
+}
+
+/**
+ * 存在底稿里的第一步结果（draft.revised）：{ text 改后的大纲, before 改之前（对比用）, open 没定论的事项, notes, tone,
+ * count 落修改时讨论有几条消息, at, edited 作者在大纲框里手改过 }。
+ * 落修改要请求一次模型，关了弹窗再打开不该重来一遍；作者在框里手改的也一起存。
+ * 底稿原文（draft.text）不动：讨论时每次请求带的还是导入的原稿，讨论记录里的修改是以它为基础说的。
+ * 再导入一份底稿会整个换掉 draft，这份结果跟着没了，不会套到新底稿上。
+ */
+export function readRevision(draft) {
+    const saved = draft?.revised;
+    if (!saved || typeof saved !== 'object' || typeof saved.text !== 'string' || !saved.text.trim()) return null;
+    return {
+        text: saved.text,
+        before: typeof saved.before === 'string' ? saved.before : String(draft.text ?? ''),
+        open: (Array.isArray(saved.open) ? saved.open : []).map(item => String(item ?? '').trim()).filter(Boolean),
+        notes: String(saved.notes ?? ''),
+        tone: saved.tone === 'warn' ? 'warn' : '',
+        count: Number.isFinite(Number(saved.count)) ? Number(saved.count) : 0,
+        at: Number(saved.at) || 0,
+        edited: Boolean(saved.edited),
+    };
+}
+
+/** 重开弹窗时第一步那一行的说明：上次的结果 + 之后讨论有没有新消息 */
+export function revisionStatus(revision, count) {
+    if (!revision) return '';
+    const parts = [];
+    if (revision.count) parts.push(`已用上次落好的修改：${revision.notes.replace(/。$/, '')}`);
+    else parts.push('还没把讨论里的修改落到底稿上');
+    if (revision.edited) parts.push('大纲框里手改过的内容也已保存');
+    const newer = count - revision.count;
+    if (revision.count && newer > 0) parts.push(`之后讨论里又多了 ${newer} 条消息，有新定下的修改就再点一次（以框里现在的大纲为底稿）`);
+    else if (!revision.count && count) parts.push('讨论里定了要改的话点上面的按钮');
+    return `${parts.join('；')}。`;
+}
+
 export const DESTINATIONS = {
     outline: '全书总纲（原文）',
     settings: '本书设置',

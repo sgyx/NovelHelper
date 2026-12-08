@@ -1,7 +1,8 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    DRAFT_BUILD_INSTRUCTIONS, assembleOutline, draftForModel, draftInjection, joinDraft, mergeDraft, parseDraftMap, readJson, secretsBlock, splitDraft,
+    DRAFT_BUILD_INSTRUCTIONS, assembleOutline, draftForModel, draftInjection, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
+    revisionStatus, revisionSummary, secretsBlock, splitDraft,
 } from '../draft.js';
 import { splitOutline } from '../outline-patch.js';
 import { promptSetFor, PLAN_PROMPT_SETS, firstBlank } from '../plan-prompts.js';
@@ -224,5 +225,39 @@ describe('讨论时', () => {
     test('readJson 跳过前后的话', () => {
         assert.deepEqual(readJson('好的：\n```json\n{"map":[]}\n```'), { map: [] });
         assert.throws(() => readJson('[1,2]'));
+    });
+});
+
+describe('第一步结果存进底稿', () => {
+    test('没存过、存的是空的都当没有', () => {
+        assert.equal(readRevision({ text: '原稿' }), null);
+        assert.equal(readRevision({ text: '原稿', revised: { text: '  ' } }), null);
+        assert.equal(readRevision(null), null);
+    });
+
+    test('缺字段的按默认补齐，before 缺了用原稿', () => {
+        const revision = readRevision({ text: '原稿', revised: { text: '改后', open: ['分歧', '', null], count: '3' } });
+        assert.deepEqual(revision, { text: '改后', before: '原稿', open: ['分歧'], notes: '', tone: '', count: 3, at: 0, edited: false });
+    });
+
+    test('合并结果的说明', () => {
+        const base = { changed: [2, 5], added: 1, removed: [], ignored: [], shrunk: [] };
+        assert.deepEqual(revisionSummary(base, 0), { notes: '改了第 2、5 节；新增 1 处；其余逐字保留。', tone: '', touched: true });
+        const warn = revisionSummary({ ...base, shrunk: [5] }, 2);
+        assert.equal(warn.tone, 'warn');
+        assert.match(warn.notes, /第 5 节改完比原来短了四成以上/);
+        assert.match(warn.notes, /没定论的事项单独列在上面/);
+        const none = revisionSummary({ changed: [], added: 0, removed: [], ignored: [], shrunk: [] });
+        assert.equal(none.touched, false);
+        assert.match(none.notes, /底稿原样保留/);
+    });
+
+    test('重开弹窗时的说明：讨论之后有新消息要提醒再落一次', () => {
+        const revision = readRevision({ text: '原稿', revised: { text: '改后', notes: '改了第 2 节；其余逐字保留。', count: 6 } });
+        assert.equal(revisionStatus(revision, 6), '已用上次落好的修改：改了第 2 节；其余逐字保留。');
+        assert.match(revisionStatus(revision, 9), /又多了 3 条消息/);
+        const edited = readRevision({ text: '原稿', revised: { text: '手改', edited: true } });
+        assert.match(revisionStatus(edited, 4), /^还没把讨论里的修改落到底稿上；大纲框里手改过的内容也已保存；讨论里定了要改的话/);
+        assert.equal(revisionStatus(null, 3), '');
     });
 });

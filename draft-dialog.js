@@ -148,7 +148,8 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
             const now = activeChat(live);
             if (now.avatar !== chat.avatar || now.chatId !== chat.chatId) throw new Error('对话已切换，请在要导入的对话里重新打开。');
             const draft = { title: title.value.trim(), text, source, importedAt: Date.now() };
-            await writeVolume(live, { ...readVolume(live), draft });
+            // 新建世界书弹窗里按旧底稿生成的中间结果一起清掉（见 newbook-state.js）
+            await writeVolume(live, { ...readVolume(live), draft, newBook: null });
             notice(`已导入${draft.title ? `《${draft.title}》` : '大纲'}。要改的地方在对话里说；不用改的话直接点「新建小说世界书」。`, 'success');
             onImported?.();
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
@@ -165,7 +166,7 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
         busy = true;
         try {
             const live = getContext();
-            await writeVolume(live, { ...readVolume(live), draft: null });
+            await writeVolume(live, { ...readVolume(live), draft: null, newBook: null });
             notice('已移除这个对话里的大纲底稿。', 'success');
             onImported?.();
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);

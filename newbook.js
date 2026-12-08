@@ -11,10 +11,12 @@ import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { readVolume, writeVolume } from './volume.js';
+import { buildFor, digestStatus as savedDigestStatus, readNewBook } from './newbook-state.js';
 import { messageText } from './textfilter.js';
 import { diffSentences } from './lore.js';
 import {
-    DESTINATIONS, DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, joinDraft, mergeDraft, parseDraftMap, readJson, splitDraft,
+    DESTINATIONS, DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
+    revisionStatus, revisionSummary, splitDraft,
 } from './draft.js';
 
 function routeLabel(context, taskId) {
@@ -33,6 +35,8 @@ const DISABLED_NOTES = {
 export async function showNewBookDialog({ getContext, notice, chat, latestReply, onOpenFirstVolume }) {
     const transcriptOf = context => discussionTranscript(context.chat, message => messageText(context, message));
     const draft = readVolume(getContext()).draft;
+    // 上次没建完的中间结果（定案资料、生成的条目），见 newbook-state.js
+    const saved = readNewBook(readVolume(getContext()).newBook);
     const transcript = transcriptOf(getContext());
     // 借设定开新书的对话（续写弹窗里「只借设定」填进来的）：整理定案、拆条目都要补一句说明，见 BORROW_DIGEST_NOTE
     const borrowed = readVolume(getContext()).borrowed;
@@ -91,6 +95,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             + `最稳的做法是先用「规划提示词 → 定案汇总」整理好、核对过，再贴进下面的定案资料。${borrowed.names?.length ? '生成的条目里如果出现原作人物的名字会提醒。' : ''}`;
     }
 
+    if (saved.name) name.value = saved.name;
     $('[data-transcript]').textContent = transcript.count ? `本对话 ${transcript.count} 条消息、约 ${charCount(transcript.text)} 字` : '本对话还没有讨论内容';
     digest.disabled = !transcript.count;
     // 导入了大纲底稿的对话（draft.js）：第一步把讨论里的修改落到底稿上，第二步按节归位，总纲用原文拼
@@ -101,9 +106,23 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         $('[data-material-label]').textContent = '大纲';
         $('[data-material-hint]').textContent = `导入的底稿${draft.title ? `《${draft.title}》` : ''}，改过的话是改后的版本；第二步按它分节归位，可以直接在这里改`;
         $('[data-build]').textContent = '归位并生成条目';
-        material.value = draft.text;
-        if (!name.value) name.value = draft.title ?? '';
-        status.textContent = transcript.count ? '先做第一步，把讨论里的修改落到底稿上；没改什么就直接第二步。' : '还没有讨论过要改什么，可以直接第二步。';
+        const revision = readRevision(draft);
+        material.value = revision?.text ?? draft.text;
+        if (!name.value) name.value = saved.name || draft.title || '';
+        if (revision) {
+            showRevision(revision.before, revision.text, revision.open);
+            digestStatus.textContent = revisionStatus(revision, transcript.count);
+            digestStatus.dataset.tone = revision.tone;
+            status.textContent = '核对下面的大纲后，点「归位并生成条目」。';
+        } else {
+            status.textContent = transcript.count ? '先做第一步，把讨论里的修改落到底稿上；没改什么就直接第二步。' : '还没有讨论过要改什么，可以直接第二步。';
+        }
+    } else if (saved.material.trim()) {
+        material.value = saved.material;
+        $('[data-open]').hidden = !saved.open;
+        $('[data-open-text]').textContent = saved.open;
+        digestStatus.textContent = savedDigestStatus(saved, transcript.count);
+        status.textContent = '核对定案资料后，点「生成条目」。';
     } else if (transcript.count <= 2 && latestReply) {
         material.value = latestReply;
         status.textContent = '已填入最近一条 AI 回复，可换成完整的定案资料。';
@@ -117,7 +136,12 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     let rows = [];
     const { Popup, POPUP_TYPE, POPUP_RESULT } = getContext();
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
-        wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭', onClosing: () => !saving,
+        wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
+        onClosing: () => {
+            if (saving) return false;
+            if (saveTimer) void saveState();
+            return true;
+        },
     });
 
     // 整理定案和生成条目是同一个任务（生成作品世界书），模型行放在两步上面，两步共用
@@ -185,7 +209,69 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         clearPreview();
         refresh();
         status.textContent = '定案资料已更新，请生成条目。';
+        materialEdited = true;
+        scheduleSave();
     });
+    name.addEventListener('input', () => scheduleSave());
+
+    // 弹窗里的中间结果都存进对话：第一步的结果（导入底稿的存在 draft.revised，见 draft.js；普通开书的定案资料存在 newBook），
+    // 第二步生成的条目（newBook.build），以及作者在框里手改的内容。关了弹窗再打开不用重新请求。
+    // 手改时停顿一下再存，关弹窗时把没存的补上。什么时候作废、什么时候删见 newbook-state.js
+    let saveTimer = null;
+    let materialEdited = false;
+    function scheduleSave() {
+        if (savedName) return;
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => void saveState(), 800);
+    }
+    /** revision：第一步落修改的结果（导入底稿）；digest：整理定案的结果（普通开书）；build：刚生成的条目 */
+    async function saveState({ revision, digest: digested, build: built } = {}) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        // 已经建好书：中间结果已经删了，不再写回去
+        if (savedName) return;
+        const context = getContext();
+        try {
+            assertWritingChat(chat, context);
+            const volume = readVolume(context);
+            const next = { ...volume };
+            if (draft) {
+                // 底稿已经换了或移除了：不往里写
+                if (!volume.draft || volume.draft.importedAt !== draft.importedAt) return;
+                const previous = readRevision(volume.draft);
+                const text = material.value;
+                if (revision || previous || text !== volume.draft.text) {
+                    const revised = {
+                        before: previous?.before ?? volume.draft.text, open: previous?.open ?? [], notes: previous?.notes ?? '', tone: previous?.tone ?? '',
+                        count: previous?.count ?? 0, at: previous?.at ?? 0, edited: previous?.edited ?? false,
+                        ...(materialEdited ? { edited: true } : {}), ...revision, text,
+                    };
+                    next.draft = { ...volume.draft, revised };
+                }
+            }
+            materialEdited = false;
+            const previous = readNewBook(volume.newBook);
+            // 条目只对生成它的那份资料有效：资料改过了就丢掉；还在的话带上作者在条目框里改过的内容
+            let kept = built ?? previous.build;
+            if (kept && kept.source.trim() !== material.value.trim()) kept = null;
+            if (kept && !built && rows.length) kept = { ...kept, specs: currentSpecs() };
+            const state = {
+                name: name.value.trim(),
+                material: draft ? '' : material.value,
+                open: draft ? '' : digested?.open ?? previous.open,
+                count: draft ? 0 : digested?.count ?? previous.count,
+                build: kept,
+            };
+            const empty = !state.name && !state.material.trim() && !state.build;
+            next.newBook = empty ? null : state;
+            await writeVolume(context, next);
+        } catch (error) {
+            console.warn('[novel-writing-workflow] 保存新建世界书的中间结果失败', error);
+        }
+    }
+    function currentSpecs() {
+        return rows.map(({ spec, field }) => ({ ...spec, content: field.value }));
+    }
 
     digest.addEventListener('click', async () => {
         if (draft) {
@@ -215,6 +301,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             $('[data-open-text]').textContent = open;
             digestStatus.textContent = `已整理到下方，请核对并删掉不该有的内容${open ? '；没有定论的事项单独列在上面' : ''}。`;
             status.textContent = '核对定案资料后，点「生成条目」。';
+            await saveState({ digest: { open, count: transcriptOf(getContext()).count } });
         } catch (error) {
             digestStatus.textContent = error.message || '整理失败，请重试。';
         } finally {
@@ -222,6 +309,18 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             refresh();
         }
     });
+
+    /** 没定论的事项和「和改之前对比」 */
+    function showRevision(before, after, open) {
+        $('[data-open]').hidden = !open.length;
+        $('[data-open-text]').textContent = open.join('\n');
+        const diffText = $('[data-draft-diff-text]');
+        diffText.replaceChildren();
+        for (const part of diffSentences(before, after)) {
+            diffText.append(part.type === 'same' ? document.createTextNode(part.text) : el(part.type === 'added' ? 'ins' : 'del', '', part.text));
+        }
+        $('[data-draft-diff]').hidden = before === after;
+    }
 
     /** 导入底稿的第一步：模型只给改了的节，插件合并，没提到的节逐字保留 */
     async function reviseDraft() {
@@ -245,30 +344,17 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             const open = (Array.isArray(data.open) ? data.open : []).map(item => String(item ?? '').trim()).filter(Boolean);
             material.value = joinDraft(merged.sections);
             clearPreview();
-            $('[data-open]').hidden = !open.length;
-            $('[data-open-text]').textContent = open.join('\n');
-            const diffBox = $('[data-draft-diff]');
-            const diffText = $('[data-draft-diff-text]');
-            diffText.replaceChildren();
-            for (const part of diffSentences(before, material.value)) {
-                diffText.append(part.type === 'same' ? document.createTextNode(part.text) : el(part.type === 'added' ? 'ins' : 'del', '', part.text));
-            }
-            const touched = merged.changed.length || merged.added || merged.removed.length;
-            diffBox.hidden = !touched;
-            const notes = touched
-                ? [
-                    merged.changed.length ? `改了第 ${merged.changed.join('、')} 节` : '',
-                    merged.added ? `新增 ${merged.added} 处` : '',
-                    merged.removed.length ? `删了第 ${merged.removed.join('、')} 节` : '',
-                    '其余逐字保留',
-                ]
-                : ['讨论里没有找到定下的修改，底稿原样保留'];
-            if (merged.shrunk.length) notes.push(`第 ${merged.shrunk.join('、')} 节改完比原来短了四成以上，可能被压缩了，请展开对比核对`);
-            if (merged.ignored.length) notes.push(`模型还写了对不上节号的修改（${merged.ignored.join('、')}），没有采用`);
-            if (open.length) notes.push('没定论的事项单独列在上面');
-            digestStatus.textContent = `${notes.filter(Boolean).join('；')}。`;
-            digestStatus.dataset.tone = merged.shrunk.length || merged.ignored.length ? 'warn' : '';
+            const summary = revisionSummary(merged, open.length);
+            // 对比的「改之前」接着上次的：连着落了几次修改，对比的还是导入的原稿
+            const original = readRevision(readVolume(getContext()).draft)?.before ?? before;
+            showRevision(original, material.value, open);
+            digestStatus.textContent = summary.notes;
+            digestStatus.dataset.tone = summary.tone;
             status.textContent = '核对下面的大纲后，点「归位并生成条目」。';
+            await saveState({ revision: {
+                before: original, open, notes: summary.notes, tone: summary.tone,
+                count: transcriptOf(getContext()).count, at: Date.now(), edited: false,
+            } });
         } catch (error) {
             digestStatus.textContent = error.message || '修改失败，请重试。';
         } finally {
@@ -301,8 +387,11 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             threads: data.threads,
         }));
         renderMap(sections, map);
+        lastMap = [...map.entries()];
         return specs;
     }
+    // 导入底稿时的逐节去处，跟条目一起存，重开弹窗时还能看到每一节放到了哪里
+    let lastMap = null;
 
     build.addEventListener('click', async () => {
         const requestedName = name.value.trim();
@@ -317,9 +406,11 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         try {
             const context = getContext();
             assertWritingChat(chat, context);
+            lastMap = null;
             const specs = draft ? await buildFromDraft(requestedName, source) : await buildFromMaterial(context, requestedName, source);
             renderRows(specs);
             status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。`;
+            await saveState({ build: { source, specs: currentSpecs(), map: lastMap, at: Date.now() } });
         } catch (error) {
             status.textContent = error.message || '世界书生成失败，请重试。';
         } finally {
@@ -354,7 +445,10 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             // 导入的底稿拼出来的总纲很长，给大一点的框
             field.rows = spec.title === STYLE_TITLE || spec.disable ? 6 : draft && spec.keys.includes(OUTLINE_KEY) ? 12 : 3;
             field.value = spec.content;
-            field.addEventListener('input', refresh);
+            field.addEventListener('input', () => {
+                refresh();
+                scheduleSave();
+            });
             label.append(field);
             preview.append(label);
             return { spec, field };
@@ -377,7 +471,12 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             }
             await bindBook(getContext, chat, savedName);
             // 标记这是讨论对话：面板的下一步会变成「开第一卷」，而不是在讨论对话里直接排纲。
-            await writeVolume(getContext(), { ...readVolume(getContext()), role: 'discussion' });
+            // 弹窗的中间结果一起删掉：内容都进了世界书，绑定后这个弹窗也打不开了。导入的原稿留着（draft.text），只删改后的那份
+            clearTimeout(saveTimer);
+            saveTimer = null;
+            const done = readVolume(getContext());
+            const { revised: _revised, ...original } = done.draft ?? {};
+            await writeVolume(getContext(), { ...done, role: 'discussion', newBook: null, draft: done.draft ? original : null });
             const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'discussion' });
             notice(`已创建「${savedName}」并绑定当前对话。${renameNote}`, renameNote ? 'warning' : 'success');
             status.textContent = '已创建并绑定。点「开第一卷」新开第一卷的写作对话；也可以关闭弹窗留在这里继续讨论。';
@@ -400,6 +499,17 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         await onOpenFirstVolume();
     });
+
+    // 上次生成过条目、资料没改过：直接恢复，不用重新请求
+    const restored = buildFor(saved, material.value);
+    if (restored) {
+        renderRows(restored.specs);
+        if (draft && restored.map) renderMap(splitDraft(restored.source).sections, new Map(restored.map));
+        lastMap = restored.map;
+        status.textContent = `已恢复上次生成的 ${rows.length} 条（改过的内容也在）。核对后点「创建并绑定」；资料改了的话重新生成。`;
+    } else if (saved.build) {
+        status.textContent = '上次生成的条目是按改之前的资料生成的，已作废，请重新生成。';
+    }
 
     refresh();
     await popup.show();

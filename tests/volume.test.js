@@ -178,7 +178,7 @@ describe('emptyVolume / readVolume', () => {
         const saved = {
             volume: 2, light: true, goal: '目标', style: '女主视角', arrange: '共20章', cards: [{ number: 1 }], archivedThrough: 1, writtenThrough: 2, tidiedThrough: 1, summaries: { 1: '摘要' }, stateHistory: [{ content: 'x' }],
             closed: true, previousEnding: '结尾', role: 'discussion', continuation: { title: '原作' }, borrowed: { names: [] }, draft: { title: '栖迟', text: '# 大纲' },
-            startedThrough: 12, journal: [{ chapter: 1 }], rolledBack: { at: 'x' }, replanFrom: 3, rewrite: { mode: 'keep' }, epoch: 2,
+            newBook: { name: '栖迟' }, startedThrough: 12, journal: [{ chapter: 1 }], rolledBack: { at: 'x' }, replanFrom: 3, rewrite: { mode: 'keep' }, epoch: 2,
         };
         assert.deepEqual(readVolume({ chatMetadata: { [VOLUME_KEY]: saved } }), saved);
     });
