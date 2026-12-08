@@ -5,8 +5,11 @@ import { normalizeForMatch } from './evidence.js';
 // 运行记录单独一个对话元数据键：刷新页面、断线后再点「开始」要能接着跑（审过的稿不重审、改过的不重改）。
 // 不放进本卷数据：回退、重写这些流程会整份复制或改写本卷数据，运行记录不该跟着走。
 export const RUN_KEY = 'novel_writing_workflow_autopilot';
-// 有意为之：模型请求类问题自动重试，连续出错这么多次就停
+// 模型请求类问题自动重试，连续出错这么多次就停。默认值；弹窗里可以改（存在设置里），范围 MIN～MAX
 export const MAX_ERRORS = 10;
+export const MAX_ERRORS_RANGE = [1, 50];
+// 连续限流这么多次就停：每次都按报错里写的时间等过了还限流，多半是当天的额度用完了，再等也没用
+export const QUOTA_STRIKES = 3;
 // 正文短于这个字数就当作没写成（被拦截、只回了一句报错、中途断了）。这不是字数控制：
 // 字数偏多偏少都照常往下走，只拦明显不是一章正文的回复。
 export const MIN_REPLY_CHARS = 200;
@@ -75,4 +78,57 @@ export function hasIssues(text) {
 /** 第 n 次连续出错后等几秒再试：越错越慢，接口限流时别一直撞；最多半分钟。 */
 export function retryDelay(errors) {
     return Math.min(5 * Math.max(1, errors), 30);
+}
+
+/** 弹窗里填的重试次数：认不出或超范围就退回默认值 / 夹到范围内 */
+export function clampMaxErrors(value) {
+    const number = Number.parseInt(value, 10);
+    if (!Number.isInteger(number)) return MAX_ERRORS;
+    return Math.min(MAX_ERRORS_RANGE[1], Math.max(MAX_ERRORS_RANGE[0], number));
+}
+
+/**
+ * 报错分类，主要针对 Gemini（AI Studio / Vertex 的报错原文，以及酒馆转述的那几句）。
+ * 酒馆抛出来的错误常常只有一句「Got response status 500」，真正的原因在它弹的报错提示里，
+ * 所以调用方会把那段时间弹出的提示文字也一起传进来。
+ * 返回 { kind, label, advice }：
+ * - fatal：重试没用，直接停（key 无效、地区不支持、模型不存在、请求太长、提示词被拦截、参数不对、每日额度用完）；
+ * - quota：限流，按报错里写的时间等了再试，连续几次还限流就停；
+ * - retry：偶发问题（过载、500、超时、断网、输出被安全过滤、回复不像正文），照常重试。
+ * 规则按先后匹配：同一段文字里既有包装用的「status 500」又有「API key not valid」时，要先认出后者。
+ */
+const ERROR_RULES = [
+    { kind: 'fatal', label: 'API key 无效或没有权限', re: /API key not valid|API_KEY_INVALID|API key expired|reported as leaked|has been suspended|PERMISSION_DENIED|\b(?:status|code)\D{0,3}40[13]\b|\b40[13] (?:Unauthorized|Forbidden)\b|unauthori[sz]ed|invalid[ _]api[ _]key|incorrect api key/i, advice: '检查连接配置里的 key 是否正确、有没有过期或被封，换一个 key 再开始。' },
+    // 中转站（OneAPI / NewAPI 这类）的中文报错：令牌和余额问题重试没用
+    { kind: 'fatal', label: '中转站的令牌无效或余额不足', re: /无效的令牌|令牌.{0,6}(?:无效|过期|已被禁用|不存在)|未提供令牌|余额不足|额度已用尽|额度不足|用户额度/, advice: '去中转站检查令牌和余额，充值或换一个令牌再开始。' },
+    { kind: 'fatal', label: '所在地区不支持 Gemini', re: /User location is not supported|location is not supported/i, advice: '换一个支持的地区的代理或节点，再开始。' },
+    { kind: 'fatal', label: '模型名不存在', re: /is not found for API version|is not supported for generateContent|model[^\n]{0,40}(?:not found|does not exist)|\bNOT_FOUND\b|\b(?:status|code)\D{0,3}404\b/i, advice: '检查连接配置里选的模型名是不是写错了、或者已经下线了。' },
+    { kind: 'fatal', label: '请求太长，超过了模型上限', re: /input token count[^\n]*exceeds|exceeds the maximum number of tokens|context[ _]length|prompt is too long|request (?:entity )?too large|\b(?:status|code)\D{0,3}413\b/i, advice: '在设置里调小「定稿后保留最近几章」或常驻条目的字数，或者换上下文更大的模型。' },
+    { kind: 'fatal', label: '提示词被 Gemini 拦截', re: /Prompt was blocked|blockReason|block_reason|PROHIBITED_CONTENT/i, advice: '同样的内容重发多半还是被拦。可以换个模型，或者改一下这一章的章节卡和最近的正文再开始。' },
+    { kind: 'fatal', label: '今天的额度用完了', re: /PerDay|per[ _-]?day|daily (?:limit|quota)/i, advice: '等额度重置（Gemini 免费额度一般在太平洋时间零点重置），或者换一个 key / 模型。' },
+    { kind: 'fatal', label: '请求参数不对', re: /INVALID_ARGUMENT|FAILED_PRECONDITION|\b(?:status|code)\D{0,3}400\b|\b400 Bad Request\b/i, advice: '多半是最大回复长度超过了模型上限、或者预设里有这个模型不支持的参数。在弹窗的「模型」一行下调一下再开始。' },
+    { kind: 'quota', label: 'Gemini 限流', re: /RESOURCE_EXHAUSTED|exceeded your current quota|quota exceeded|rate[ _-]?limit|too many requests|\b(?:status|code)\D{0,3}429\b|\b429\b/i, advice: '' },
+    { kind: 'retry', label: '模型暂时不可用', re: /负载已饱和|上游.{0,6}(?:错误|超时|繁忙|失败)|请稍后再试|overloaded|UNAVAILABLE|\b(?:status|code)\D{0,3}5\d\d\b|\b50[0234]\b|INTERNAL|DEADLINE_EXCEEDED|timed? ?out|ECONNRESET|ETIMEDOUT|fetch failed|network|socket hang up/i, advice: '' },
+    { kind: 'retry', label: '输出被过滤', re: /Candidate text empty|finishReason|\bSAFETY\b|RECITATION/i, advice: '' },
+];
+
+export function classifyError(text) {
+    const value = String(text ?? '');
+    for (const rule of ERROR_RULES) {
+        if (rule.re.test(value)) return { kind: rule.kind, label: rule.label, advice: rule.advice };
+    }
+    return { kind: 'retry', label: '', advice: '' };
+}
+
+/** 报错里写的「Please retry in 35.1s」「retryDelay: 35s」：按它等，比自己猜的准。认不出返回 null */
+export function retryAfterSeconds(text) {
+    const match = String(text ?? '').match(/retry (?:in|after) (\d+(?:\.\d+)?)\s*s|retryDelay\W{0,4}(\d+(?:\.\d+)?)s/i);
+    if (!match) return null;
+    return Math.ceil(Number(match[1] ?? match[2]));
+}
+
+/** 限流时等多久：报错里写了就按它（多等两秒），没写等一分钟；最多两分钟 */
+export function quotaDelay(text) {
+    const after = retryAfterSeconds(text);
+    return Math.min(after ? after + 2 : 60, 120);
 }

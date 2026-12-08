@@ -92,3 +92,59 @@ describe('retryDelay', () => {
         assert.deepEqual([0, 1, 2, 5, 6, 100].map(retryDelay), [5, 5, 10, 25, 30, 30]);
     });
 });
+
+describe('报错分类（Gemini 为主）', async () => {
+    const { classifyError, retryAfterSeconds, quotaDelay, clampMaxErrors, MAX_ERRORS } = await import('../autopilot-logic.js');
+    const kind = text => classifyError(text).kind;
+
+    test('重试没用的：key、地区、模型名、太长、提示词被拦、参数、每日额度、中转站令牌', () => {
+        const fatal = [
+            'API key not valid. Please pass a valid API key.',
+            'Your API key was reported as leaked. Please use another API key.',
+            'Permission denied: Consumer has been suspended. PERMISSION_DENIED',
+            'User location is not supported for the API use.',
+            'models/gemini-9.0-pro is not found for API version v1beta, or is not supported for generateContent.',
+            'The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).',
+            'Google AI Studio API returned no candidate\nPrompt was blocked due to : PROHIBITED_CONTENT',
+            'Request contains an invalid argument. INVALID_ARGUMENT',
+            'Quota exceeded for quota metric GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+            '无效的令牌 (request id: 2025)',
+            '该令牌额度已用尽',
+        ];
+        for (const text of fatal) assert.equal(kind(text), 'fatal', text);
+    });
+
+    test('酒馆包了一层「Got response status 500」时，先认出提示里的真正原因', () => {
+        assert.equal(classifyError('生成失败：Got response status 500\nChat Completion API：API key not valid. Please pass a valid API key.').label, 'API key 无效或没有权限');
+        assert.equal(kind('Got response status 500'), 'retry');
+    });
+
+    test('限流：按报错里写的时间等，没写等一分钟，最多两分钟', () => {
+        const text = 'You exceeded your current quota, please check your plan and billing details. Please retry in 35.12s.';
+        assert.equal(kind(text), 'quota');
+        assert.equal(retryAfterSeconds(text), 36);
+        assert.equal(quotaDelay(text), 38);
+        assert.equal(quotaDelay('RESOURCE_EXHAUSTED'), 60);
+        assert.equal(quotaDelay('"retryDelay": "900s"'), 120);
+        assert.equal(kind('429 Too Many Requests'), 'quota');
+    });
+
+    test('偶发的照常重试：过载、500、超时、输出被过滤、回复不像正文、中转站上游繁忙', () => {
+        for (const text of [
+            'The model is overloaded. Please try again later.',
+            'An internal error has occurred. INTERNAL',
+            'DEADLINE_EXCEEDED',
+            'TypeError: fetch failed',
+            'Google AI Studio Candidate text empty',
+            '回复只有 15 字，不像一章正文（可能被拦截或中途断了）',
+            '当前分组上游负载已饱和，请稍后再试',
+        ]) assert.equal(kind(text), 'retry', text);
+    });
+
+    test('重试次数：认不出用默认值，超范围夹到范围内', () => {
+        assert.equal(clampMaxErrors(undefined), MAX_ERRORS);
+        assert.equal(clampMaxErrors('3'), 3);
+        assert.equal(clampMaxErrors(0), 1);
+        assert.equal(clampMaxErrors(999), 50);
+    });
+});

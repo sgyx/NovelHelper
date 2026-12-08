@@ -5,7 +5,8 @@
 // 撤销记录、隐藏旧章节和手动定稿完全一样，跑完发现哪章不对，可以用「回退到第 N 章」退回去。
 //
 // 定下的规则：条目全部写入（依据对不上的也写，只在记录里标出来）；字数不管；
-// 模型请求类的问题自动重试，连续出错 10 次停止；其他问题（切了对话、世界书读写失败、剧情状态被别处改过）直接停。
+// 模型请求类的问题自动重试，连续出错到弹窗里设的次数（默认 10）停止；认得出重试也没用的报错（key 无效、提示词被拦截、
+// 每日额度用完……，见 autopilot-logic.js 的 classifyError）直接停；其他问题（切了对话、世界书读写失败、剧情状态被别处改过）也直接停。
 //
 // 每一轮都按「对话里现在是什么样」决定下一步（下一张没定稿的卡、它有没有正文、审过没有），不记「做到第几步」：
 // 中途停下、刷新页面、甚至手动补写了一章，再点开始都能接着跑。
@@ -24,13 +25,69 @@ import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { ABORT_NAME } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
 import {
-    MAX_ERRORS, MIN_REPLY_CHARS, RUN_KEY, VERDICT_LABELS, appendLog, dropEchoLines, hasIssues, parseVerdict, readRun, retryDelay,
+    MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, RUN_KEY, VERDICT_LABELS, appendLog, clampMaxErrors, classifyError, dropEchoLines,
+    hasIssues, parseVerdict, quotaDelay, readRun, retryDelay,
 } from './autopilot-logic.js';
 
 const STOP_NAME = 'NovelAutopilotStop';
 
-/** 模型那一侧的问题：重试能解决的（请求失败、回空、格式不对、截断、没写章号标题）。 */
-class RetryableError extends Error {}
+/**
+ * 模型那一侧的问题：重试能解决的（请求失败、回空、格式不对、截断、没写章号标题）。
+ * kind = quota 是限流，wait 是报错里写的建议等待秒数；label 是分类名，写进运行记录。
+ */
+class RetryableError extends Error {
+    constructor(message, { kind = 'retry', wait = null, label = '' } = {}) {
+        super(message);
+        this.kind = kind;
+        this.wait = wait;
+        this.label = label;
+    }
+}
+
+/**
+ * 收集这段时间酒馆弹出的报错提示。酒馆处理 Gemini 等接口的报错时，抛出来的错误常常只有一句
+ * 「Got response status 500」（它自己解析报错的 try 把异常吞了），真正的原因只在右上角的报错提示里。
+ * 几个请求同时进行时（定稿的两部分是并行的）共用一个钩子，最后一个结束时才还原，不会互相覆盖。
+ */
+const toastSinks = new Set();
+let realToastError = null;
+
+function captureToasts() {
+    const toastr = globalThis.toastr;
+    if (!toastr || typeof toastr.error !== 'function') return () => [];
+    if (!toastSinks.size) {
+        realToastError = toastr.error;
+        toastr.error = function (message, title, ...rest) {
+            for (const sink of toastSinks) sink.push([title, message].filter(Boolean).map(String).join('：'));
+            return realToastError.call(this, message, title, ...rest);
+        };
+    }
+    const texts = [];
+    toastSinks.add(texts);
+    let released = false;
+    return () => {
+        if (!released) {
+            released = true;
+            toastSinks.delete(texts);
+            if (!toastSinks.size && realToastError) {
+                toastr.error = realToastError;
+                realToastError = null;
+            }
+        }
+        return texts;
+    };
+}
+
+/** 把报错原文（加上同时弹出的提示）分类：重试没用的直接抛普通错误让循环停下，其余抛可重试的 */
+function modelError(message, toasts = []) {
+    const full = [message, ...toasts].filter(Boolean).join('\n');
+    const type = classifyError(full);
+    // 提示里的原文可能很长（带着文档链接），记录里留前面一段就够看出是什么错
+    const detail = full.replace(/\s+/g, ' ').trim().slice(0, 200).replace(/[。.！!？?\s]+$/, '');
+    if (type.kind === 'fatal') return new Error(`${type.label}，重试也没用：${detail}。${type.advice}`);
+    // 有报错提示时记提示原文：只写「Got response status 429」看不出是什么错
+    return new RetryableError(toasts.length ? detail : message || detail, { kind: type.kind, wait: type.kind === 'quota' ? quotaDelay(full) : null, label: type.label });
+}
 
 function stopError() {
     const error = new Error('已停止');
@@ -119,11 +176,15 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     /** 包住一次后台模型调用：被停止就转成停止，其余错误都算模型那一侧的、可以重试。 */
     async function model(call) {
+        const release = captureToasts();
         try {
             return await call();
         } catch (error) {
             if (signal()?.aborted || error?.name === ABORT_NAME) throw stopError();
-            throw new RetryableError(error?.message || String(error));
+            if (error instanceof RetryableError) throw error;
+            throw modelError(error?.message || String(error), release());
+        } finally {
+            release();
         }
     }
 
@@ -152,6 +213,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         await saveRun({ pending: { kind, chapter: card.number, baseLength } });
         let failure = null;
         mainBusy = true;
+        const release = captureToasts();
         try {
             composer.value = text;
             composer.dispatchEvent(new Event('input', { bubbles: true }));
@@ -160,6 +222,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             failure = error;
         } finally {
             mainBusy = false;
+            release();
             // 没发出去的时候指令会留在输入框里；不清掉的话，下次重发或用户手动发消息都会把它带上
             composer.value = '';
             composer.dispatchEvent(new Event('input', { bubbles: true }));
@@ -176,7 +239,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             await trimTo(baseLength);
             await saveRun({ pending: null });
             const reason = failure ? `生成失败：${failure?.message || failure?.error?.message || '酒馆报错'}` : result.reason;
-            throw new RetryableError(reason);
+            throw modelError(reason, release());
         }
         await saveRun({ pending: null });
         return result;
@@ -332,11 +395,13 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     async function loop() {
         let errors = 0;
+        let quota = 0;
         let finished = '';
         while (!signal()?.aborted) {
             try {
                 const done = await step();
                 errors = 0;
+                quota = 0;
                 if (done) {
                     finished = done;
                     break;
@@ -348,13 +413,20 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
                     break;
                 }
                 errors++;
-                await log(`出错（连续第 ${errors} 次）：${error.message}`, 'warn');
-                if (errors >= MAX_ERRORS) {
-                    stopReason = `连续出错 ${MAX_ERRORS} 次，已停止`;
+                quota = error.kind === 'quota' ? quota + 1 : 0;
+                const wait = error.kind === 'quota' ? error.wait ?? 60 : retryDelay(errors);
+                await log(`出错（连续第 ${errors} 次${error.label ? `，${error.label}` : ''}）：${error.message}`, 'warn');
+                if (quota >= Math.min(QUOTA_STRIKES, run.maxErrors)) {
+                    stopReason = `连续 ${quota} 次限流，每次都按报错里的时间等过了还是不行，多半是今天的额度用完了。等额度重置或者换一个 key / 模型再开始`;
                     break;
                 }
+                if (errors >= run.maxErrors) {
+                    stopReason = `连续出错 ${run.maxErrors} 次，已停止`;
+                    break;
+                }
+                if (wait > 10) await log(`${wait} 秒后重试`, '');
                 try {
-                    await sleep(retryDelay(errors));
+                    await sleep(wait);
                 } catch {
                     break;
                 }
@@ -377,17 +449,17 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         return book;
     }
 
-    async function start({ until, review }) {
+    async function start({ until, review, maxErrors = MAX_ERRORS }) {
         if (running) return;
         const context = getContext();
         const card = nextCard(readVolume(context));
         target = validate(context, until, card);
-        run = { ...readRun(context.chatMetadata?.[RUN_KEY]), until, review };
+        run = { ...readRun(context.chatMetadata?.[RUN_KEY]), until, review, maxErrors: clampMaxErrors(maxErrors) };
         running = true;
         stopReason = '';
         finalizeCache = null;
         controller = new AbortController();
-        await log(`开始：从第 ${card.number} 章写到第 ${until} 章，${review ? '每章先审稿再定稿' : '不审稿'}`);
+        await log(`开始：从第 ${card.number} 章写到第 ${until} 章，${review ? '每章先审稿再定稿' : '不审稿'}，连续出错 ${run.maxErrors} 次停`);
         let finished = '';
         try {
             finished = await loop();
@@ -447,11 +519,15 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     root.innerHTML = `
         <h3>自动写本卷</h3>
         <p class="novel-workflow-hint">从下一章开始按本卷大纲自动往下写：写正文 →（独立审稿 → 按意见改一轮）→ 定稿（剧情状态和人物条目全部写入，并隐藏旧章节）→ 下一章。写到指定的章或本卷最后一章就停，不自动收卷。</p>
-        <p class="novel-workflow-hint">模型那边的问题（请求失败、回空、被拦截、格式不对、被截断、没写章号标题）自动重试，连续出错 ${MAX_ERRORS} 次停止；切换对话、世界书读写失败、剧情状态被别处改过，直接停止。字数不检查。</p>
+        <p class="novel-workflow-hint">模型那边的偶发问题（过载、超时、回空、格式不对、被截断）自动重试，连续出错到下面设的次数停止；限流按报错里写的时间等了再试，连续 ${QUOTA_STRIKES} 次限流就停。重试也没用的报错（key 无效、地区不支持、模型名不存在、请求太长、提示词被拦截、每日额度用完）直接停，并说明怎么改。字数不检查。</p>
         <p class="novel-workflow-hint" data-tone="warn">运行时不要在这个对话里手动发消息、改消息或切换对话。这个弹窗可以关掉，进度显示在输入框上方。每章定稿都有撤销记录，跑完发现哪章不对，用「回退到第 N 章」从那里重来。</p>
         <div class="novel-workflow-limit">
             <span>写到第几章</span><input data-until type="number" class="text_pole" min="1">
             <span class="novel-workflow-hint" data-until-hint></span>
+        </div>
+        <div class="novel-workflow-limit">
+            <span>连续出错几次停止</span><input data-max-errors type="number" class="text_pole" min="${MAX_ERRORS_RANGE[0]}" max="${MAX_ERRORS_RANGE[1]}" step="1">
+            <span class="novel-workflow-hint">${MAX_ERRORS_RANGE[0]}～${MAX_ERRORS_RANGE[1]}，默认 ${MAX_ERRORS}</span>
         </div>
         <label class="novel-workflow-history-row"><input data-review type="checkbox"> <span>每章定稿前先独立审稿，按意见让写作模型改一轮</span></label>
         <p class="novel-workflow-hint">正文在聊天里写：「写正文」选了配置的，每章发出前会把酒馆的连接切过去，不切换就用当前连接。审稿和定稿单独发请求，各用自己选的模型。跑的时候也能换，从下一章起生效。</p>
@@ -464,6 +540,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     const $ = selector => root.querySelector(selector);
     const untilInput = $('[data-until]');
     const reviewBox = $('[data-review]');
+    const maxErrorsInput = $('[data-max-errors]');
     const startButton = $('[data-start]');
     const stopButton = $('[data-stop]');
     const status = $('[data-status]');
@@ -479,6 +556,14 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     untilInput.value = String(saved.until && card && saved.until >= card.number && saved.until <= (last ?? saved.until) ? saved.until : last ?? '');
     $('[data-until-hint]').textContent = card ? `下一章是第 ${card.number} 章，本卷大纲到第 ${last} 章` : '本卷章节卡都已定稿';
     reviewBox.checked = getSettings(context).autoReview !== false;
+    // 存在设置里：换一个对话、换一本书都沿用上次填的
+    maxErrorsInput.value = String(clampMaxErrors(getSettings(context).autopilotMaxErrors));
+    maxErrorsInput.addEventListener('change', () => {
+        const value = clampMaxErrors(maxErrorsInput.value);
+        maxErrorsInput.value = String(value);
+        getSettings(getContext()).autopilotMaxErrors = value;
+        getContext().saveSettingsDebounced();
+    });
     reviewBox.addEventListener('change', () => {
         getSettings(getContext()).autoReview = reviewBox.checked;
         getContext().saveSettingsDebounced();
@@ -506,7 +591,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         const running = autopilot.isRunning();
         startButton.hidden = running;
         stopButton.hidden = !running;
-        untilInput.disabled = reviewBox.disabled = running;
+        untilInput.disabled = reviewBox.disabled = maxErrorsInput.disabled = running;
         picker.refresh();
         if (running) status.textContent = `运行中：${autopilot.phase() || '准备中'}`;
         else {
@@ -519,7 +604,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     startButton.addEventListener('click', () => {
         const until = Number(untilInput.value);
         // 不 await：跑起来以后这个弹窗随时可以关，循环在后台继续
-        autopilot.start({ until, review: reviewBox.checked }).catch(error => {
+        autopilot.start({ until, review: reviewBox.checked, maxErrors: clampMaxErrors(maxErrorsInput.value) }).catch(error => {
             status.textContent = error.message || '无法开始。';
             notice(error.message || '无法开始自动写作。', 'error');
         });
