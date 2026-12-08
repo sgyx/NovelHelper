@@ -8,7 +8,7 @@ import { OUTLINE_KEY, STYLE_TITLE } from './constants.js';
 import { BOOK_RULES_TITLE, PACES, formatRules, parseRules } from './book-rules.js';
 import { loadWorldInfo } from './st-api.js';
 import {
-    SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
+    SECRET_BATCH, SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
 } from './wb-check.js';
 import { THREADS_TITLE } from './threads.js';
 import { findProfile, runTask } from './llm.js';
@@ -149,6 +149,9 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     let rows = [];
     // 用现成世界书开书时的秘密拆分结果，见 renderSecrets
     let splitItems = [];
+    // 拆过的条目编号（模型说不用拆的也算），一次最多拆 SECRET_BATCH 条，多的接着点；splitRemaining 是还没拆的条数
+    let splitTried = new Set();
+    let splitRemaining = 0;
     const { Popup, POPUP_TYPE, POPUP_RESULT } = getContext();
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
         wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
@@ -182,6 +185,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         rows = [];
         // 秘密拆分是照着生成出来的总纲判断揭开时间的，条目重新生成就作废
         splitItems = [];
+        splitTried = new Set();
+        splitRemaining = 0;
         $('[data-secrets]').hidden = true;
         preview.replaceChildren();
         mapBox.hidden = true;
@@ -276,7 +281,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             if (kept && !built && rows.length) kept = { ...kept, specs: currentSpecs() };
             const splitSource = material.value.trim();
             const state = {
-                split: splitItems.length && kept ? { source: splitSource, items: splitItems } : null,
+                split: splitTried.size && kept ? { source: splitSource, items: splitItems, tried: [...splitTried], remaining: splitRemaining } : null,
                 name: name.value.trim(),
                 material: draft ? '' : material.value,
                 open: draft ? '' : digested?.open ?? previous.open,
@@ -465,12 +470,18 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     let sourceData = null;
     async function loadSource() {
         if (!sourceData) sourceData = await loadWorldInfo(fromBook.source);
-        if (!sourceData?.entries) throw new Error(`读不到原书《${fromBook.source}》：它可能被改名或删除了。可以在新对话里重新「用现成世界书开书」。`);
+        // 酒馆读不存在的世界书不报错，给一本空书：不拦的话会建出一本一条原书设定都没有的书
+        if (!Object.keys(sourceData?.entries ?? {}).length) {
+            sourceData = null;
+            throw new Error(`读不到原书《${fromBook.source}》：它可能被改名、删除了，或者是空的。把原书改回这个名字再试，或者在新对话里重新「用现成世界书开书」。`);
+        }
         return sourceData;
     }
     /** 按体检结果复制出来的副本（{{user}} 已换成主角名）；建书时在它上面加生成的条目 */
     async function sourceCopy() {
-        return buildCopy(await loadSource(), fromBook.plan, { protagonist: fromBook.protagonist, removedKeys: fromBook.removedKeys, sourceName: fromBook.source });
+        return buildCopy(await loadSource(), fromBook.plan, {
+            protagonist: fromBook.protagonist, removedKeys: fromBook.removedKeys, sourceName: fromBook.source, titles: fromBook.titles,
+        });
     }
     async function existingTitles() {
         const copy = await sourceCopy();
@@ -505,7 +516,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         secretsBox.append(el('p', 'novel-workflow-hint', '原书条目里写了隐藏真相（隐情、真实身份……）的，人物一出场整条就发给模型，容易被提前写出来。'
             + '拆分后条目里只留表面设定，真相写进全书总纲的信息差，标明什么时候揭开。按上面的全书总纲判断揭开时间，所以先核对好总纲再拆。'));
         const row = el('div', 'novel-workflow-actions');
-        const run = el('button', 'menu_button', splitItems.length ? '重新拆分' : '拆分秘密');
+        const run = el('button', 'menu_button', !splitTried.size ? '拆分秘密' : splitRemaining ? `接着拆剩下的 ${splitRemaining} 条` : '重新拆分');
         run.type = 'button';
         // 生成条目时就画出来了，那时还在忙；按钮的可用状态交给 refresh 管
         const runStatus = el('span', 'novel-workflow-hint');
@@ -544,26 +555,37 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         try {
             assertWritingChat(chat, context);
             const copy = await sourceCopy();
-            const candidates = secretCandidates(Object.values(copy.entries), fromBook.plan);
-            if (!candidates.length) {
+            const all = secretCandidates(Object.values(copy.entries));
+            if (!all.length) {
                 runStatus.textContent = '原书条目里没找到写了隐藏真相的。';
                 return;
             }
+            // 全都拆过了再点就是重新拆
+            if (all.every(entry => splitTried.has(entry.uid))) {
+                splitItems = [];
+                splitTried = new Set();
+            }
+            const candidates = all.filter(entry => !splitTried.has(entry.uid)).slice(0, SECRET_BATCH);
             runStatus.textContent = `正在用${routeLabel(context, 'buildBook')}拆分 ${candidates.length} 条…`;
             const outline = rows.find(item => item.spec.keys.includes(OUTLINE_KEY))?.field.value ?? '';
             const response = await runTask(context, 'buildBook', {
+                // 单独的提示词编号：作者给「生成条目」加的附加要求不该带到这一步
+                promptId: 'wbSecrets',
                 system: SECRET_SPLIT_INSTRUCTIONS,
                 user: JSON.stringify({ 全书总纲: outline, 条目: candidates.map(entry => ({ title: entry.comment, content: entry.content })) }),
                 json: true,
                 format: '只输出一个 JSON 对象：{"items":[…]}，不要任何其他文字。',
             });
             assertWritingChat(chat, getContext());
-            splitItems = parseSecretSplit(response, candidates).map(item => ({ ...item, accepted: !item.shrunk }));
+            const fresh = parseSecretSplit(response, candidates).map(item => ({ ...item, accepted: !item.shrunk }));
+            splitItems = [...splitItems.filter(item => !fresh.some(other => other.uid === item.uid)), ...fresh];
+            for (const entry of candidates) splitTried.add(entry.uid);
+            splitRemaining = all.filter(entry => !splitTried.has(entry.uid)).length;
             busy = false;
             renderSecrets();
-            secretsBox.querySelector('.novel-workflow-actions .novel-workflow-hint').textContent = splitItems.length
-                ? `拆了 ${splitItems.length} 条，勾上的建书时生效；短了一半以上的默认不勾。`
-                : '模型认为这些条目里的内容不需要隐藏，没有拆。';
+            secretsBox.querySelector('.novel-workflow-actions .novel-workflow-hint').textContent = `${fresh.length
+                ? `这次拆了 ${fresh.length} 条，勾上的建书时生效；短了一半以上的默认不勾。`
+                : '模型认为这几条里的内容不需要隐藏，没有拆。'}${splitRemaining ? `还有 ${splitRemaining} 条带隐藏真相的没拆，再点一次接着拆。` : ''}`;
             await saveState();
         } catch (error) {
             runStatus.textContent = error.message || '拆分失败，请重试。';
@@ -652,7 +674,11 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         renderRows(restored.specs);
         if (draft && restored.map) renderMap(splitDraft(restored.source).sections, new Map(restored.map));
         lastMap = restored.map;
-        if (fromBook && saved.split?.source === restored.source.trim()) splitItems = saved.split.items;
+        if (fromBook && saved.split?.source === restored.source.trim()) {
+            splitItems = saved.split.items;
+            splitTried = new Set(saved.split.tried);
+            splitRemaining = saved.split.remaining;
+        }
         renderSecrets();
         status.textContent = `已恢复上次生成的 ${rows.length} 条（改过的内容也在）。核对后点「创建并绑定」；资料改了的话重新生成。`;
     } else if (saved.build) {

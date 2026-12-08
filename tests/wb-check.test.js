@@ -252,8 +252,8 @@ describe('剧情模式：在现成世界书上开书讨论', () => {
     });
 
     test('秘密拆分：只拆要保留、按关键词触发的；解析时对上条目名，压缩过的标出来', () => {
-        const entries = Object.values(src.entries);
-        assert.deepEqual(secretCandidates(entries, state.plan).map(entry => entry.comment), ['沈清']);
+        const copy = buildCopy(src, state.plan, { protagonist: '林远' });
+        assert.deepEqual(secretCandidates(Object.values(copy.entries)).map(entry => entry.comment), ['沈清']);
         const items = parseSecretSplit(JSON.stringify({ items: [
             { title: '沈清', surface: '沈清：大师姐。另有隐情，见总纲。', secrets: [{ text: '沈清是魔尊之女', kind: '读者未知', reveal: '第三卷' }] },
             { title: '不存在', surface: 'x', secrets: [{ text: 'y' }] },
@@ -396,5 +396,95 @@ describe('〔来源〕没记主角名时反推', () => {
         assert.equal(diff.changed.length, 0, '只是 {{user}} 换了名字，不算改过');
         assert.equal(diff.hiddenChanges, 1, '停用的条目改了只计数');
         assert.equal(inferProtagonist({ entries: {} }, source), '');
+    });
+});
+
+import { IMPORTED_FIELD, classifyEntry as classify } from '../wb-check.js';
+
+describe('审查后的修正', () => {
+    test('原书条目在条目上打标记：删掉一条后新条目占了它的编号，也不会被当成原书条目', () => {
+        const src = { entries: { 0: { uid: 0, comment: '甲', key: ['甲'], content: '甲的设定' }, 1: { uid: 1, comment: '乙', key: ['乙'], content: '乙的设定' } } };
+        const book = buildCopy(src, {}, {});
+        assert.equal(book.entries[1][IMPORTED_FIELD], true);
+        applyInPlace(book, { 1: 'drop' }, {});
+        assert.deepEqual(readSource(Object.values(book.entries).find(entry => entry.comment === SOURCE_TITLE).content).imported, [0], '删掉的也从〔来源〕名单里去掉');
+        book.entries[1] = { uid: 1, comment: '王五', key: ['王五'], content: '定稿时新建的人物' };
+        assert.deepEqual([...importedUids(book)], [0]);
+    });
+
+    test('原书里和插件同名的条目复制时改名', () => {
+        const src = { entries: { 0: { uid: 0, comment: '人设', constant: true, key: [], content: '原书的人设' }, 1: { uid: 1, comment: '核心设定', constant: true, key: [], content: '原书的核心设定' } } };
+        const book = buildCopy(src, {}, {});
+        assert.deepEqual([book.entries[0].comment, book.entries[1].comment], ['人设（原书）', '核心设定（原书）']);
+        assert.equal(isPluginEntry(book.entries[0]), false);
+        const diff = compareSource(book, src);
+        assert.equal(diff.added.length, 0, '对比时按改过的名字配对');
+    });
+
+    test('剧情模式按编号记的处理方式要对上条目名；对不上、没记过的按分类默认处理', () => {
+        const src = { entries: {
+            0: { uid: 0, comment: '甲', key: ['甲'], content: '甲的设定' },
+            1: { uid: 1, comment: '状态栏', constant: true, position: 4, key: [], content: '每次回复末尾必须输出状态栏，按以下格式输出。' },
+        } };
+        const book = buildCopy(src, { 0: 'disable', 1: 'keep' }, { titles: { 0: '原来是别的条目', 1: '状态栏' } });
+        assert.equal(book.entries[0].disable, undefined, '编号对不上名字：按默认保留');
+        assert.equal(book.entries[1].disable, undefined, '名字对得上：按记下的保留');
+        const fresh = buildCopy(src, {}, { titles: {} });
+        assert.equal(fresh.entries[1].disable, true, '没记过的引擎条目按默认停用');
+    });
+
+    test('分隔条目只看正文：空的、只有符号、只有一个括号标签；短的正经条目不算', () => {
+        const cases = [['====核心规则====_开始', '[核心规则]\n', 'divider'], ['x', '\n[/世界观]\n', 'divider'], ['----', '', 'divider'], ['', '</core>', 'divider'],
+            ['末日开始', '丧尸爆发的第一天。', 'setting'], ['Friend', 'A loyal dog.', 'setting'], ['', '苏晴：女主，十八岁，剑修。', 'setting']];
+        for (const [comment, content, expected] of cases) assert.equal(classify({ uid: 0, comment, content, key: [] }).category, expected, `${comment}|${content}`);
+    });
+
+    test('「宗门审查制度」「系统指令」这类标题不算引擎', () => {
+        assert.equal(classify({ uid: 0, comment: '宗门审查制度', key: ['审查'], content: '弟子每年接受一次审查，不合格者逐出山门。' }).category, 'setting');
+        assert.equal(classify({ uid: 0, comment: '系统指令', key: ['系统'], content: '主角的金手指系统会发布任务，完成后奖励积分。' }).category, 'setting');
+    });
+
+    test('体检自己的书时不挪常驻条目的位置', () => {
+        const book = { entries: { 0: { uid: 0, comment: '世界总述', constant: true, position: 4, key: [], content: '世界总述。' } } };
+        applyInPlace(book, { 0: 'keep' }, {});
+        assert.equal(book.entries[0].position, 4);
+    });
+
+    test('删关键词按原书写法比：含 {{user}} 的关键词也能删', () => {
+        const src = { entries: { 0: { uid: 0, comment: '师父', key: ['{{user}}的师父', '玄清'], content: '玄清。' } } };
+        const book = buildCopy(src, {}, { protagonist: '林远', removedKeys: { 0: new Set(['{{user}}的师父']) } });
+        assert.deepEqual(book.entries[0].key, ['玄清']);
+    });
+
+    test('关键词统计可以复用：传同一个 Map，第二次不重扫', () => {
+        const filler = Array.from({ length: 10 }, (_, i) => ({ uid: i + 1, comment: `弟子${i}`, key: [`弟子${i}`], content: '宗门里的弟子。' }));
+        const generic = { uid: 0, comment: '门规', key: ['宗门'], content: '宗门的规矩。' };
+        const entries = [generic, ...filler];
+        const share = new Map();
+        keywordIssues(entries, defaultPlan(entries), share);
+        assert.equal(share.get('宗门'), 11);
+        share.set('宗门', 0);
+        assert.equal(keywordIssues(entries, defaultPlan(entries), share).some(issue => issue.key === '宗门'), false, '用的是传进来的统计');
+    });
+});
+
+describe('定稿时原书条目的近况（审查后）', () => {
+    const base = '沈清：天衍宗大师姐，剑修，冷面心软，最护短。';
+    const book = {
+        entries: {
+            0: { uid: 0, comment: '沈清', key: ['沈清'], content: base, [IMPORTED_FIELD]: true },
+            9: { uid: 9, comment: SOURCE_TITLE, disable: true, key: [], content: formatSource({ name: '东洲志', at: 'T', imported: [0] }) },
+        },
+    };
+    const parse = content => parseLoreResponse(JSON.stringify({ updates: [{ title: '沈清', content }] }), [book.entries[0]], book);
+
+    test('「【近况】：……」写在同一行也认', () => {
+        assert.equal(parse('【近况】：已结丹').changes[0].content, withRecent(base, '已结丹'));
+        assert.deepEqual(splitRecent(`${base}\n【近况】：已结丹`), { base, recent: '已结丹' });
+    });
+
+    test('模型把原书设定也抄了一遍：只留多出来的，不会在近况里重复', () => {
+        assert.equal(parse(`${base}已结丹，和林远结盟。`).changes[0].content, withRecent(base, '已结丹，和林远结盟。'));
+        assert.equal(parse(base).changes.length, 0, '只抄了原书设定、没有新内容');
     });
 });

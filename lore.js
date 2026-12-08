@@ -25,10 +25,10 @@ export const LORE_INSTRUCTIONS = `你负责维护长篇小说世界书里的人�
    - 立场与态度：倒戈、投靠、对某件事的看法根本改变；
    - 长期目标：立下、放弃、达成；
    - 地点、组织、物品等条目：归属、势力格局、存亡的变化。
-   没有这些变化的条目不要输出。改写时给出该条目的完整新正文，保留仍然成立的旧信息。
+   没有这些变化的条目不要输出。改写时给出该条目的完整新正文，保留仍然成立的旧信息（标了「原书条目」的除外，见第 7 条）。
 4. 正文中首次出现、后文很可能再出现的专名才新建条目；路人和一次性事物不建。新建前核对全部条目名单，已有的不要重复建。
 5. keywords 只用全名和独特的别名，不用单字，不用「师父」「长老」「少年」这类泛称。
-6. 每个条目正文控制在 ${ENTRY_LIMIT} 字以内。
+6. 每个条目正文控制在 ${ENTRY_LIMIT} 字以内（原书条目只管近况，见第 7 条）。
 7. 标了「原书条目」的是原书作者写的设定，只给了「原书设定」和「近况」：原书设定一个字都不能改。它有上面那些长期变化时，updates 里这一项的 content 只写新的近况：这个条目现在和原书设定不一样的长期状态，替换掉旧近况（旧近况里仍然成立的要保留），${RECENT_LIMIT} 字以内。
 8. 每处改动和新建都在 evidence 里给出 1～3 句定稿正文的原句作依据：逐字照抄，每句不超过 40 字，不要改写、概括或把几句拼成一句。在定稿正文里找不到依据的改动不要输出。
 只返回 JSON：{"updates":[{"title":"现有条目名","content":"完整新正文","reason":"一句话说明改了什么","evidence":["定稿正文原句"]}],"created":[{"title":"","keywords":[""],"content":"","reason":"","evidence":["定稿正文原句"]}]}。逐条检查过、确实没有长期变化也没有要新建的，才返回空数组。`;
@@ -166,12 +166,23 @@ function recentChange(entry, content, item) {
     const title = String(entry.comment ?? '').trim();
     const before = String(entry.content ?? '');
     const { base, recent: oldRecent } = splitRecent(before);
-    const marked = content.includes(RECENT_MARK) ? splitRecent(content).recent : content;
-    const recent = marked.trim();
+    let recent = (content.includes(RECENT_MARK) ? splitRecent(content).recent : content).trim();
+    // 模型没照规则、把原书设定也抄了一遍：去掉抄回来的那段，只留多出来的（不然原书设定会在近况里再出现一次）
+    if (base && recent.includes(base)) recent = recent.replace(base, '').trim();
+    else {
+        const shared = commonPrefix(recent, base);
+        if (shared >= Math.min(40, base.length * 0.5)) recent = recent.slice(shared).trim();
+    }
     if ([...recent].length > RECENT_LIMIT * 1.5) return { ignored: `${title}（原书条目只能改近况，模型重写了整条，没有采用）` };
     if (!recent || recent === oldRecent) return {};
     const next = withRecent(base, recent);
     return { update: { type: 'update', uid: entry.uid, title, before, content: next, keys: entry.key, reason: String(item?.reason ?? '').trim(), evidence: evidenceList(item?.evidence), recentOnly: true } };
+}
+
+function commonPrefix(a, b) {
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    return i;
 }
 
 /** 按句子做最长公共子序列对比。条目一般只有一两段，按行比会整段标红，看不出改了哪句。 */

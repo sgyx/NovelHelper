@@ -12,7 +12,7 @@ import { readJson } from './draft.js';
 import { PACES } from './book-rules.js';
 import {
     ACTIONS, CATEGORIES, CATEGORY_ORDER, SOURCE_TITLE, STYLE_MIGRATE_INSTRUCTIONS, buildCopy, canTrigger, compareSource, defaultPlan, estimateLoad, fromBookForSave,
-    isPluginEntry, keywordIssues, readSource, summarize, worldBudget,
+    classifyEntry, isPluginEntry, keywordIssues, readSource, summarize, worldBudget,
 } from './wb-check.js';
 import { diffSentences } from './lore.js';
 
@@ -54,7 +54,8 @@ function actionsFor(category, entry) {
  * target（已经绑定的书 { name, data }）：体检这本书本身，返回 { mode: 'apply', plan, removedKeys, protagonist, style, pace, protect }
  * 或 { mode: 'source' }（要对比原书新版本）。插件自己管的条目不参与。
  */
-export async function showWorldbookCheckDialog({ getContext, target = null }) {
+export async function showWorldbookCheckDialog({ getContext, target = null, previous = null }) {
+    // previous：剧情模式的讨论对话里重新体检时，上次的体检结果（readFromBook），按它预填
     const context = getContext();
     const inPlace = Boolean(target);
     const names = inPlace ? [] : (await bookNames(context)).filter(name => !name.startsWith(SNAPSHOT_PREFIX)).sort((a, b) => a.localeCompare(b, 'zh'));
@@ -140,7 +141,14 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
     let result = null;
     let styleArea = null;
     let pace = '';
+    // 关键词在多少条正文里出现：换书才重算，改下拉框时不用重扫全书（见 keywordIssues）
+    let share = new Map();
     const refreshers = [];
+    if (previous) {
+        // 已经在聊剧情了，这里只是调整体检结果，不能再走轻量开书
+        next.hidden = true;
+        plot.textContent = '保存体检结果';
+    }
 
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
@@ -149,9 +157,33 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
 
     function refreshAll() {
         for (const refresh of refreshers) refresh();
+        refreshButtons();
+    }
+    // 主角名每打一个字都会触发：只更新按钮，不重算关键词和负担（大书算一遍要好一会儿）
+    function refreshButtons() {
         next.disabled = plot.disabled = busy || !source || !heroInput.value.trim();
         apply.disabled = busy || !source;
+        status.dataset.tone = '';
         if (!inPlace) status.textContent = source && !heroInput.value.trim() ? '先填主角的名字。' : '';
+    }
+
+    /** 勾了要删、而且现在还在关键词检查名单里的（条目后来改成停用了，就不算） */
+    function activeRemovals() {
+        const result = {};
+        for (const issue of keywordIssues(entries, plan, share)) {
+            if (!removedKeys[issue.uid]?.has(issue.key)) continue;
+            (result[issue.uid] ??= new Set()).add(issue.key);
+        }
+        return result;
+    }
+
+    /** 选了「迁入本书设置」、写作要求却是空的：条目会被停用，本书设置里什么都没有，等于白白丢掉，先拦住 */
+    function migrateBlocked() {
+        const count = entries.filter(entry => plan[entry.uid] === 'migrate').length;
+        if (!count || styleArea?.value.trim()) return false;
+        status.textContent = `有 ${count} 条选了「迁入本书设置」，但下面的写作要求还是空的。先「让 AI 整理」或者自己写几句；不想要就把那几条改成停用或保留。`;
+        status.dataset.tone = 'warn';
+        return true;
     }
 
     sourceSelect.addEventListener('change', async () => {
@@ -159,6 +191,10 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
         body.replaceChildren();
         refreshers.length = 0;
         source = null;
+        // 上一本书的写作要求、节奏、关键词统计都不能带到这一本
+        styleArea = null;
+        pace = '';
+        share = new Map();
         refreshAll();
         if (!name) return;
         status.textContent = '正在读取…';
@@ -170,14 +206,35 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
             if (!entries.length) throw new Error('这本世界书是空的。');
             plan = defaultPlan(entries);
             removedKeys = {};
+            if (previous?.source === name) restorePrevious();
             renderBody();
+            if (previous?.source === name && styleArea && previous.style) styleArea.value = previous.style;
         } catch (error) {
             source = null;
             body.replaceChildren(el('p', 'novel-workflow-hint', error.message || '读取失败。'));
         }
         refreshAll();
     });
-    heroInput.addEventListener('input', refreshAll);
+    heroInput.addEventListener('input', refreshButtons);
+
+    /** 按上次的体检结果预填：编号和条目名都对得上的才沿用（原书可能重新导入过） */
+    function restorePrevious() {
+        for (const entry of entries) {
+            const title = String(entry.comment ?? '').trim();
+            const same = !previous.titles || previous.titles[entry.uid] === undefined || previous.titles[entry.uid] === title;
+            if (!same) continue;
+            if (previous.plan[entry.uid] && actionsFor(classifyEntry(entry).category, entry).includes(previous.plan[entry.uid])) plan[entry.uid] = previous.plan[entry.uid];
+            if (previous.removedKeys[entry.uid]?.size) removedKeys[entry.uid] = new Set(previous.removedKeys[entry.uid]);
+        }
+        // 上次取消勾选的关键词，这次也别自动勾回去（关键词名单默认全勾，见 renderKeywords）
+        for (const issue of keywordIssues(entries, plan, share)) {
+            if (previous.removedKeys[issue.uid]?.has(issue.key)) continue;
+            const set = removedKeys[issue.uid] ??= new Set();
+            (set.kept ??= new Set()).add(issue.key);
+        }
+        heroInput.value = previous.protagonist;
+        pace = previous.pace;
+    }
     heroPick.addEventListener('change', () => {
         if (heroPick.value) heroInput.value = heroPick.value;
         refreshAll();
@@ -266,7 +323,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
         body.append(box);
         refreshers.push(() => {
             box.replaceChildren();
-            const issues = keywordIssues(entries, plan);
+            const issues = keywordIssues(entries, plan, share);
             box.append(el('h4', '', '关键词'));
             if (!issues.length) {
                 box.append(el('p', 'novel-workflow-hint', '没发现明显会误触发的关键词。'));
@@ -315,7 +372,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
         box.append(line, details);
         body.append(box);
         renderLoadText = () => {
-            const load = estimateLoad(entries, plan, { sample: sample.value, removedKeys });
+            const load = estimateLoad(entries, plan, { sample: sample.value, removedKeys: activeRemovals() });
             const budget = worldBudget(worldInfoSettings(), getContext().maxContext);
             const each = load.constant + load.typical;
             line.textContent = `常驻条目：原来 ${count(load.before)} 字，处理后 ${count(load.constant)} 字，每章都带。`
@@ -360,16 +417,22 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
             busy = true;
             refreshAll();
             const live = getContext();
+            const started = source?.name;
+            const area = styleArea;
             const { profileId } = getRoute(live, 'buildBook');
             runStatus.textContent = `正在用${profileId ? `「${findProfile(live, profileId)?.name ?? '已删除的配置'}」` : '当前连接'}整理…`;
             try {
                 const response = await runTask(live, 'buildBook', {
+                    // 单独的提示词编号：作者给「生成条目」加的附加要求不该带到这一步
+                    promptId: 'wbStyle',
                     system: STYLE_MIGRATE_INSTRUCTIONS,
                     user: JSON.stringify({ 条目: chosen.map(item => ({ 条目名: item.entry.comment, 正文: item.entry.content })) }),
                     json: true,
                     format: '只输出一个 JSON 对象：{"write":"","pace":""}，不要任何其他文字。',
                 });
                 const data = readJson(response);
+                // 整理期间换了书：结果是上一本的，丢掉
+                if (source?.name !== started || styleArea !== area) return;
                 styleArea.value = String(data.write ?? '').trim();
                 pace = PACES.includes(String(data.pace ?? '').trim()) ? String(data.pace).trim() : '';
                 runStatus.textContent = styleArea.value ? `已整理，可以直接改${pace ? `；节奏建议「${pace}」，会一起写进本书设置` : ''}。` : '没有整理出内容，可以自己写。';
@@ -383,11 +446,11 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
     }
 
     apply.addEventListener('click', async () => {
-        if (!source || busy) return;
+        if (!source || busy || migrateBlocked()) return;
         result = {
             mode: 'apply',
             plan: { ...plan },
-            removedKeys: Object.fromEntries(Object.entries(removedKeys).map(([uid, set]) => [uid, new Set(set)])),
+            removedKeys: activeRemovals(),
             protagonist: heroInput.value.trim(),
             style: styleArea?.value.trim() ?? '',
             pace,
@@ -397,23 +460,24 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
     });
 
     plot.addEventListener('click', async () => {
-        if (!source || !heroInput.value.trim() || busy) return;
+        if (!source || !heroInput.value.trim() || busy || migrateBlocked()) return;
         result = {
             mode: 'plot',
             state: fromBookForSave({
                 source: source.name, protagonist: heroInput.value.trim(), plan: { ...plan },
-                removedKeys: Object.fromEntries(Object.entries(removedKeys).map(([uid, set]) => [uid, new Set(set)])),
+                removedKeys: activeRemovals(),
                 style: styleArea?.value.trim() ?? '', pace,
+                titles: Object.fromEntries(entries.map(entry => [entry.uid, String(entry.comment ?? '').trim()])),
             }),
         };
         await popup.complete(POPUP_RESULT.AFFIRMATIVE);
     });
 
     next.addEventListener('click', async () => {
-        if (!source || !heroInput.value.trim() || busy) return;
+        if (!source || !heroInput.value.trim() || busy || migrateBlocked()) return;
         const hero = heroInput.value.trim();
         const fromBook = heroPick.value === hero;
-        const keys = Object.fromEntries(Object.entries(removedKeys).map(([uid, set]) => [uid, new Set(set)]));
+        const keys = activeRemovals();
         result = {
             mode: 'light',
             data: buildCopy(source.data, plan, { protagonist: hero, removedKeys: keys, sourceName: source.name }),
@@ -435,6 +499,12 @@ export async function showWorldbookCheckDialog({ getContext, target = null }) {
             .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.uid - b.uid);
         plan = defaultPlan(entries);
         renderBody();
+    }
+    if (previous && names.includes(previous.source)) {
+        sourceSelect.value = previous.source;
+        sourceSelect.dispatchEvent(new Event('change'));
+    } else if (previous) {
+        status.textContent = `上次用的《${previous.source}》找不到了，可能改了名或删了。重新选一本，保存后这个对话就改用新选的书。`;
     }
     refreshAll();
     await popup.show();
@@ -458,8 +528,10 @@ export async function showSourceUpdateDialog({ getContext, target }) {
     const row = el('div', 'novel-workflow-book-rules-row');
     const pick = el('label', 'novel-workflow-book-rules-choice');
     const select = el('select', 'text_pole');
+    // 原书找不到时不能默认拿下拉第一本来比：那可能是另一本小说，整本会被当成「新加」
+    select.append(new Option('选新版原书…', ''));
     for (const name of names) select.append(new Option(name, name));
-    if (names.includes(info.name)) select.value = info.name;
+    select.value = names.includes(info.name) ? info.name : '';
     pick.append(el('b', '', '新版原书'), select);
     row.append(pick);
     root.append(row);
@@ -504,13 +576,18 @@ export async function showSourceUpdateDialog({ getContext, target }) {
         picked = null;
         syncMerge();
         if (!select.value) {
-            body.append(el('p', 'novel-workflow-hint', '酒馆里没有别的世界书可以对比。'));
+            body.append(el('p', 'novel-workflow-hint', names.length ? `在上面选原书的新版本。${names.includes(info.name) ? '' : `导入时的《${info.name || '原书'}》找不到了，可能改了名。`}` : '酒馆里没有别的世界书可以对比。'));
             return;
         }
+        const name = select.value;
         try {
-            const source = await loadWorldInfo(select.value);
+            const source = await loadWorldInfo(name);
+            // 读的时候又换了一本：以最后选的为准
+            if (select.value !== name) return;
+            if (!Object.keys(source?.entries ?? {}).length) throw new Error(`《${name}》是空的，或者读不到。`);
             const diff = compareSource(target.data, source);
             picked = {
+                name,
                 source,
                 // 新条目默认勾上（扮演用的除外）；改过的默认不勾：分不清是原书改了还是你在这本书里改过
                 added: diff.added.map(item => ({ ...item, checked: item.category === 'setting' })),
@@ -558,7 +635,7 @@ export async function showSourceUpdateDialog({ getContext, target }) {
     merge.addEventListener('click', async () => {
         if (!picked) return;
         result = {
-            sourceName: select.value,
+            sourceName: picked.name,
             source: picked.source,
             added: picked.added.filter(item => item.checked),
             changed: picked.changed.filter(item => item.checked),

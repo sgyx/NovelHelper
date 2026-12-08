@@ -39,7 +39,7 @@ import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordR
 import {
     INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, writeVolume,
 } from './volume.js';
-import { strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
+import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
 import { bookNames, findVolumeEnd, saveBookData, saveSnapshot } from './snapshot.js';
 import { volumeReviews } from './rewind.js';
 import { showRollbackDialog } from './rollback.js';
@@ -54,7 +54,8 @@ const PLAN_INJECT_KEY = 'novel-writing-workflow-plan';
 const DRAFT_INJECT_KEY = 'novel-writing-workflow-draft';
 // 用现成世界书开书（剧情模式）的讨论对话：原书设定按需带上，见 wb-check.js 的 discussionContext
 const WB_INJECT_KEY = 'novel-writing-workflow-worldbook';
-let fromBookCache = { name: '', data: null };
+// missing：原书读不到（被改名、删除，或者是空的）。酒馆读不存在的世界书不报错，给一本空书
+let fromBookCache = { name: '', data: null, missing: false };
 
 /** 最近几条讨论消息（找讨论里提到了哪些条目用） */
 function recentDiscussion(context, count = 6) {
@@ -209,6 +210,9 @@ function describeVolume(context, book, volume) {
         return { volume: volume.role === 'discussion' ? `开书讨论对话（${from}，各卷在新对话里写）` : `借设定开新书的讨论（${from}，定下来后点「新建小说世界书」）`, volumeTone: 'muted' };
     }
     if (volume.fromBook && volume.role !== 'discussion') {
+        if (fromBookCache.name === volume.fromBook.source && fromBookCache.missing) {
+            return { volume: `读不到原书《${volume.fromBook.source}》：它可能被改名、删除了，或者是空的。原书设定现在没有附在请求里，建书也建不出来；把原书改回这个名字，或者新开对话重新「用现成世界书开书」`, volumeTone: 'warn' };
+        }
         return { volume: `在《${volume.fromBook.source}》的设定上开书：在这里聊故事，聊定了点「新建小说世界书」`, volumeTone: 'muted' };
     }
     if (volume.draft && volume.role !== 'discussion') {
@@ -503,13 +507,18 @@ async function refreshStatus({ readState = true } = {}) {
     // 放在提示词里（IN_PROMPT）而不是聊天末尾：它是背景资料，不是最新的一句话
     context.setExtensionPrompt(DRAFT_INJECT_KEY, volume.draft && !context.chatMetadata?.[METADATA_KEY] ? draftInjection(volume.draft) : '', 0, 0, false, 0);
     const fromBook = readFromBook(volume.fromBook);
-    if (fromBook && !context.chatMetadata?.[METADATA_KEY] && fromBookCache.name !== fromBook.source) {
+    if (fromBook && !context.chatMetadata?.[METADATA_KEY] && volume.role !== 'discussion') {
+        // 每次刷新都读（酒馆自己有缓存，不费事）：讨论途中作者可能重新导入了原书
         try {
-            fromBookCache = { name: fromBook.source, data: await loadWorldInfo(fromBook.source) };
+            const data = await loadWorldInfo(fromBook.source);
+            const missing = !Object.keys(data?.entries ?? {}).length;
+            fromBookCache = { name: fromBook.source, data: missing ? null : data, missing };
         } catch (error) {
-            fromBookCache = { name: '', data: null };
+            fromBookCache = { name: fromBook.source, data: null, missing: true };
             console.warn('[novel-writing-workflow] 读取原书失败', error);
         }
+        // 读原书的时候作者可能已经切到别的对话：这次刷新作废，不能把这本书的设定注入到那个对话里
+        if (token !== statusToken) return;
     }
     applyFromBookInjection(context, volume);
     const isPlanChat = volume.role === 'discussion' && volume.continuation?.kind === 'plan';
@@ -747,16 +756,22 @@ async function openLightBook() {
 /** 用现成世界书开书：先体检、复制成副本，再走轻量开书（在副本上加人设、看点、本书设置） */
 async function openFromWorldbook() {
     try {
-        assertFreshChat(getContext());
-        const chat = activeChat(getContext());
-        const result = await showWorldbookCheckDialog({ getContext });
+        const context = getContext();
+        const volume = readVolume(context);
+        // 剧情模式的讨论对话里（体检过、还没建书）可以重新体检，按上次的结果预填，讨论记录不丢
+        const previous = !context.chatMetadata?.[METADATA_KEY] && volume.role !== 'discussion' ? readFromBook(volume.fromBook) : null;
+        if (!previous) assertFreshChat(context);
+        const chat = activeChat(context);
+        const result = await showWorldbookCheckDialog({ getContext, previous });
         if (!result) return;
         if (result.mode === 'plot') {
             // 剧情模式：体检结果先存在这个对话里，聊定故事后「新建小说世界书」时才按它复制原书
             const live = getContext();
             assertWritingChat(chat, live);
-            await writeVolume(live, { ...readVolume(live), fromBook: result.state, newBook: null });
-            notice(`已在这个对话里接上《${result.state.source}》的设定。和 AI 聊这本书讲什么故事（输入框上方「规划提示词」有专门的几步），聊定了点「新建小说世界书」。`, 'success');
+            await writeVolume(live, { ...readVolume(live), fromBook: result.state, ...(previous ? {} : { newBook: null }) });
+            notice(previous
+                ? `体检结果已更新。之后讨论时附上的设定、建书时复制的条目都按新的来。`
+                : `已在这个对话里接上《${result.state.source}》的设定。和 AI 聊这本书讲什么故事（输入框上方「规划提示词」有专门的几步），聊定了点「新建小说世界书」。`, 'success');
             await refreshStatus();
             return;
         }
@@ -907,10 +922,14 @@ async function writeChecked(target, label, change) {
     assertSameChat(target, live);
     const book = await readBook(live, target.name);
     // 快照名带上时间（月日-时分），体检几次就留几份；不用冒号，有的系统文件名里不能有
+    // 同一分钟里体检两次，第二次不能盖掉第一次之前的那份（那才是真正改之前的版本），重名就加序号
     const now = new Date();
     const pad = value => String(value).padStart(2, '0');
     const stamp = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-    const snapshot = await saveSnapshot(live, target.name, `${label}${stamp}`, { kind: 'check' }, book);
+    const taken = new Set(await bookNames(live));
+    let snapLabel = `${label}${stamp}`;
+    for (let n = 2; taken.has(snapshotName(target.name, snapLabel)); n++) snapLabel = `${label}${stamp}-${n}`;
+    const snapshot = await saveSnapshot(live, target.name, snapLabel, { kind: 'check' }, book);
     const summary = change(book);
     assertSameChat(target, getContext());
     await saveBookData(live, target.name, book);
@@ -1471,8 +1490,9 @@ function mount() {
         for (const type of [eventTypes.MESSAGE_SENT, eventTypes.GENERATION_STARTED]) {
             if (type) eventSource.on(type, () => {
                 try {
+                    // 不管这个对话是不是现成世界书开书都要算：不是的话就是清掉，万一有残留的注入也不会带进去
                     const live = getContext();
-                    if (live.chat && readVolume(live).fromBook) applyFromBookInjection(live, readVolume(live));
+                    if (live.chat) applyFromBookInjection(live, readVolume(live));
                 } catch (error) {
                     console.warn('[novel-writing-workflow] 更新原书设定注入失败', error);
                 }

@@ -16,7 +16,13 @@ export function readNewBook(saved) {
         && Array.isArray(value.build.specs) && value.build.specs.length ? value.build : null;
     // 用现成世界书开书时的秘密拆分结果（见 wb-check.js 的 parseSecretSplit），和条目一样只对生成它的那份资料有效
     const split = value.split && typeof value.split === 'object' && typeof value.split.source === 'string' && Array.isArray(value.split.items)
-        ? { source: value.split.source, items: value.split.items.filter(item => item && Number.isInteger(item.uid) && typeof item.surface === 'string' && Array.isArray(item.secrets)) }
+        ? {
+            source: value.split.source,
+            items: value.split.items.filter(item => item && Number.isInteger(item.uid) && typeof item.surface === 'string' && Array.isArray(item.secrets)),
+            // 拆过的条目编号和还没拆的条数（带秘密的多于一批时分几次拆）。老数据没有 tried：按拆出来的算
+            tried: Array.isArray(value.split.tried) ? value.split.tried.filter(Number.isInteger) : value.split.items.map(item => item?.uid).filter(Number.isInteger),
+            remaining: Number.isInteger(value.split.remaining) ? value.split.remaining : 0,
+        }
         : null;
     return {
         split,

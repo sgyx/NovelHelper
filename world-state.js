@@ -106,8 +106,10 @@ export function updateState(book, originalEntry, content, createEntry, syncOrigi
     if (!currentEntry) {
         Object.assign(entry, { comment: STATE_TITLE, addMemo: true, constant: true, position: 1, preventRecursion: true });
     }
-    // 剧情状态不能被世界书预算挤掉（见 constants.js 的 BUDGET_EXEMPT_TITLES）。作者自己关掉过的不再打开
-    if (entry.ignoreBudget === undefined || !currentEntry) entry.ignoreBudget = true;
+    // 剧情状态不能被世界书预算挤掉（见 constants.js 的 BUDGET_EXEMPT_TITLES）。只在新建时设：
+    // 酒馆的条目模板里 ignoreBudget 默认就是 false，分不清是没设过还是作者自己关的，已有的条目不动。
+    // 老书要补上用「世界书体检」（protectKeyEntries）
+    if (!currentEntry) entry.ignoreBudget = true;
     entry.content = content;
     syncOriginal(book, entry.uid, 'content', content);
     return entry;
