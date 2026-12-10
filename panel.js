@@ -387,7 +387,18 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
         handlers.backup?.();
         after();
     });
-    footer.append(guideButton, backupButton, settingsButton);
+    // 用量也是隔一阵看一次的，不属于写作流程，和备份、设置一起放底部
+    const usageButton = el('button', 'menu_button menu_button_icon');
+    usageButton.type = 'button';
+    const usageIcon = el('i', 'fa-solid fa-chart-column');
+    usageIcon.setAttribute('aria-hidden', 'true');
+    usageButton.append(usageIcon, el('span', '', '用量'));
+    usageButton.title = '插件发出的模型请求按步骤、模型、作品、日期统计次数和字数，看钱花在哪一步';
+    usageButton.addEventListener('click', () => {
+        handlers.usage?.();
+        after();
+    });
+    footer.append(guideButton, backupButton, usageButton, settingsButton);
     content.append(footer);
 
     /** tone: 'ok' 正常 / 'warn' 需要用户处理 / 'muted' 读取中或无对话 */

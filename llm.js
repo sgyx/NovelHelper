@@ -2,6 +2,7 @@
 import { getRoute } from './settings.js';
 import { getPromptExtra, withSystemExtra } from './prompt-extras.js';
 import { filterOutput } from './textfilter.js';
+import { currentModel, recordTask } from './usage.js';
 
 /**
  * 所有后台任务的输出都在这里清理一遍（酒馆正则 + 思考标签），下游拿到的都是干净正文。
@@ -120,15 +121,20 @@ export async function runTask(context, taskId, { system, user, format, json = fa
         // 发这个事件会顺带停掉此刻别的后台生成；只在用户点了暂停时才发，代价可以接受。
         const onAbort = () => context.eventSource?.emit?.(context.eventTypes?.GENERATION_STOPPED ?? 'generation_stopped');
         signal?.addEventListener('abort', onAbort, { once: true });
+        const model = currentModel(context);
+        let raw;
         try {
-            const raw = await untilAborted(context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false }), signal);
-            return finish(context, raw, taskId, { json, markers });
+            raw = await untilAborted(context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false }), signal);
         } catch (error) {
+            // 中止的不记：多半是用户点了暂停，请求有没有发到接口都说不准
             if (signal?.aborted) throw abortError();
+            recordTask(context, { task: taskId, model, messages, failed: true });
             throw error;
         } finally {
             signal?.removeEventListener('abort', onAbort);
         }
+        recordTask(context, { task: taskId, model, messages, reply: raw });
+        return finish(context, raw, taskId, { json, markers });
     }
 
     const profile = findProfile(context, route.profileId);
@@ -141,10 +147,12 @@ export async function runTask(context, taskId, { system, user, format, json = fa
         raw = String(result?.content ?? '');
     } catch (error) {
         if (signal?.aborted) throw abortError();
+        recordTask(context, { task: taskId, model: profile.model || profile.name, messages, failed: true });
         // 酒馆把真正的原因包在 cause 里，外层只有一句 API request failed。
         const reason = error?.cause?.message || error?.message || '未知错误';
         throw new Error(`用「${profile.name}」请求失败：${reason}`);
     }
+    recordTask(context, { task: taskId, model: profile.model || profile.name, messages, reply: raw });
     return finish(context, raw, taskId, { json, markers });
 }
 

@@ -25,6 +25,7 @@ import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { ABORT_NAME } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
 import { keepAliveState, onKeepAliveChange, startKeepAlive, stopKeepAlive } from './keepalive.js';
+import { notificationSupport, notifyDone, prepareNotify } from './notify.js';
 import {
     MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, RUN_KEY, VERDICT_LABELS, appendLog, clampMaxErrors, classifyError, dropEchoLines,
     hasIssues, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, textKey,
@@ -111,6 +112,11 @@ function el(tag, className, text) {
  * - onChange()：刷新面板状态
  * - setProgress(text | null)：输入框上方的进度按钮
  */
+const MANUAL_STOP = '已手动停止';
+const SWITCH_STOP = '切换了对话，已停止';
+// 这两种是作者自己的操作引起的，人就在跟前，不用提醒
+const USER_STOPS = new Set([MANUAL_STOP, SWITCH_STOP]);
+
 export function createAutopilot({ getContext, notice, buildInstruction, prepareMain, assertWritable, onChange, setProgress, isLight = () => false }) {
     let running = false;
     let controller = null;
@@ -509,6 +515,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         // 后台保活要在第一个 await 之前开始：浏览器只认点击「开始」这一下触发的播放，等过一个 await 就不算了
         const keepAlive = getSettings(context).autopilotKeepAlive !== false;
         if (keepAlive) startKeepAlive();
+        // 通知权限也只能在点「开始」这一下里申请，理由同上
+        const remind = getSettings(context).autopilotNotify !== false;
+        if (remind) prepareNotify();
         stopReason = '';
         finalizeCache = null;
         controller = new AbortController();
@@ -535,12 +544,13 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
                 console.warn('[novel-writing-workflow] 保存自动写作记录失败。', error);
             }
             notice(`自动写作：${reason}`, finished ? 'success' : 'warning');
+            if (remind && !USER_STOPS.has(stopReason)) void notifyDone({ title: finished ? '自动写作已写完' : '自动写作停下了', body: reason, ok: Boolean(finished) });
             onChange();
             changed();
         }
     }
 
-    function stop(reason = '已手动停止') {
+    function stop(reason = MANUAL_STOP) {
         if (!running) return;
         stopReason = reason;
         controller?.abort();
@@ -551,7 +561,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     const { eventSource, eventTypes } = getContext();
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
-        if (running && activeBook(getContext())?.chatId !== target?.chatId) stop('切换了对话，已停止');
+        if (running && activeBook(getContext())?.chatId !== target?.chatId) stop(SWITCH_STOP);
     });
 
     return {
@@ -588,6 +598,8 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         <label class="novel-workflow-history-row"><input data-review type="checkbox"> <span>每章定稿前先独立审稿，按意见让写作模型改一轮</span></label>
         <label class="novel-workflow-history-row"><input data-keepalive type="checkbox"> <span>后台保活：运行期间播放无声音频，切到别的应用或锁屏时网页不会被冻结</span></label>
         <p class="novel-workflow-hint" data-keepalive-note hidden></p>
+        <label class="novel-workflow-history-row"><input data-notify type="checkbox"> <span>跑完或出错停下时提醒（系统通知、提示音、手机震动；手动点停止或切换对话不提醒）</span></label>
+        <p class="novel-workflow-hint" data-notify-note hidden></p>
         <p class="novel-workflow-hint">正文在聊天里写：「写正文」选了配置的，每章发出前会把酒馆的连接切过去，不切换就用当前连接。审稿和定稿单独发请求，各用自己选的模型。跑的时候也能换，从下一章起生效。</p>
         <div class="novel-workflow-actions">
             <button data-start type="button" class="menu_button">开始</button>
@@ -620,6 +632,20 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     keepAliveBox.addEventListener('change', () => {
         getSettings(getContext()).autopilotKeepAlive = keepAliveBox.checked;
         getContext().saveSettingsDebounced();
+    });
+    const notifyBox = $('[data-notify]');
+    const notifyNote = $('[data-notify-note]');
+    notifyBox.checked = getSettings(context).autopilotNotify !== false;
+    const renderNotifyNote = () => {
+        const support = notificationSupport();
+        notifyNote.hidden = !notifyBox.checked || support.ok;
+        notifyNote.textContent = support.reason;
+    };
+    renderNotifyNote();
+    notifyBox.addEventListener('change', () => {
+        getSettings(getContext()).autopilotNotify = notifyBox.checked;
+        getContext().saveSettingsDebounced();
+        renderNotifyNote();
     });
     // 存在设置里：换一个对话、换一本书都沿用上次填的
     maxErrorsInput.value = String(clampMaxErrors(getSettings(context).autopilotMaxErrors));
@@ -656,7 +682,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         const running = autopilot.isRunning();
         startButton.hidden = running;
         stopButton.hidden = !running;
-        untilInput.disabled = reviewBox.disabled = maxErrorsInput.disabled = keepAliveBox.disabled = running;
+        untilInput.disabled = reviewBox.disabled = maxErrorsInput.disabled = keepAliveBox.disabled = notifyBox.disabled = running;
         // 保活出了问题（被别的 app 抢了音频、浏览器不让播）才显示，平时不占地方
         const keepAlive = keepAliveState();
         keepAliveNote.hidden = !(running && keepAlive.on && keepAlive.problem);

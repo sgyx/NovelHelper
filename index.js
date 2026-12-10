@@ -4,6 +4,7 @@ import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
 } from './world-state.js';
 import { OUTLINE_KEY, assertWritingChat, bindBook, nameCurrentChat } from './book-workflow.js';
+import { showUsageDialog, watchMainUsage } from './usage.js';
 import { CHIPS_ID, PANEL_ID, buildChipBar, buildPanel } from './panel.js';
 import { switchMainProfile } from './llm.js';
 import { showBackupDialog } from './backup.js';
@@ -1449,6 +1450,7 @@ function mount() {
                 if (autopilotBusy()) return;
                 void showBackupDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开备份与恢复。', 'error'));
             },
+            usage: () => void showUsageDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开用量统计。', 'error')),
             mainModel: openMainModel,
             '开卷排纲': async () => insertMain(await outlineTemplate(readVolume(getContext()))),
             bookRules: openBookRules,
@@ -1512,6 +1514,7 @@ function mount() {
                 }
             });
         }
+        watchMainUsage(getContext);
         const messageEvents = [eventTypes.MESSAGE_RECEIVED, eventTypes.MESSAGE_EDITED, eventTypes.MESSAGE_DELETED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED];
         for (const type of messageEvents) {
             if (type) eventSource.on(type, () => void refreshStatus({ readState: false }));

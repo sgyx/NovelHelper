@@ -126,6 +126,8 @@
 
 .novel-workflow-footer {
     display: flex;
+    /* 四个按钮，手机上的窄面板放不下一行 */
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 0.4rem;
     margin-top: 0.6rem;
@@ -977,4 +979,26 @@
     align-self: flex-end;
     width: auto;
     margin-bottom: 0;
+}
+
+/* 请求用量：三个下拉框一行，窄屏自动折行；表格窄屏时横向滚动 */
+.novel-workflow-usage-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+}
+
+.novel-workflow-usage-filters label {
+    display: grid;
+    gap: 0.2rem;
+}
+
+.novel-workflow-usage [data-table] {
+    overflow-x: auto;
+}
+
+.novel-workflow-usage td:not(:first-child),
+.novel-workflow-usage th:not(:first-child) {
+    text-align: right;
+    white-space: nowrap;
 }
