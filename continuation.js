@@ -16,7 +16,7 @@ import { findOutlineEntry } from './volume-close.js';
 import {
     CHUNK_INSTRUCTIONS, DEFAULT_CHUNK, MARK_ARCHIVE, MARK_OUTLINE, MIN_CHUNK, PLAN_INSTRUCTIONS, bookInfo, chunkCharsForCap, composeChunkBody,
     composeMaterial, continueBuildInstructions, decode, doubtsOf, hashText, isTooLongError, learnCap, makeChunks,
-    isBlockedError, isGenericError, parseContinuation, seedArchive, splitReply, tailStart,
+    isBlockedError, isGenericError, parseContinuation, seedArchive, splitReply, tailStart, archiveForChunk,
     borrowInstructions, borrowMessage, composeBorrowMaterial, leakedNames, parseBorrow,
 } from './chunking.js';
 
@@ -225,6 +225,11 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     let saving = false;
     let savedName = '';
     let extracting = false;
+    let building = false;
+    // 「保存的补档」列表里各行的丢弃按钮，refresh 时按当前加载的进度禁用
+    let resumeRows = [];
+    let resultsTimer = null;
+    let jobCleared = false;
     // 提取时的选项和原作人物名单：勾选框之后再改不影响已经提取出的结果，按提取那一刻的为准
     let extracted = null;
 
@@ -236,7 +241,11 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         // 补档跑到一半关掉弹窗，正在等的那一段回来后没人接，所以先要求暂停。进度已存，之后能接着跑。
         onClosing: () => {
             if (running) notice('补档正在进行，请先点「暂停」（进度会保存，下次打开接着跑）。', 'warning');
-            return !running && !saving;
+            // 生成条目 / 提取设定的请求还没回来就关掉：结果会写到已经关掉的弹窗上，钱白花
+            else if (building || extracting) notice(`正在${building ? '生成条目' : '提取设定'}，等它回来再关（结果会保存，下次打开还在）。`, 'warning');
+            const closing = !running && !saving && !building && !extracting;
+            if (closing) void persistResults();
+            return closing;
         },
     });
 
@@ -269,6 +278,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         const hasJob = Boolean(job);
         const finished = hasJob && job.chunks.every(c => c.status === 'done');
         const suspect = hasJob && job.chunks.some(c => c.status === 'suspect' || c.status === 'failed');
+        // 「接受这一段」只对可疑的段有意义：失败的段没有可用的结果，点了也找不到要接受的（按钮会没反应）
+        const acceptable = hasJob && job.chunks.some(c => c.status === 'suspect');
         // 书名在补档完成后仍可改：创建世界书时用它，撞了同名世界书可以换个名字再建
         titleInput.disabled = running || Boolean(savedName);
         fileInput.disabled = pickFile.disabled = running || hasJob;
@@ -279,7 +290,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         buttons.start.textContent = hasJob && doneParts().length ? '继续补档' : '开始补档';
         buttons.start.disabled = !text;
         buttons.pause.hidden = !running;
-        buttons.accept.hidden = running || !suspect;
+        buttons.accept.hidden = running || !acceptable;
         buttons.rerun.hidden = running || !suspect;
         buttons.restart.hidden = running || !hasJob;
         buttons.build.disabled = running || !finished || Boolean(savedName);
@@ -299,6 +310,12 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         buttons.extract.textContent = settingField.value.trim() ? '重新提取' : '提取设定';
         buttons.insert.disabled = extracting || !finished || !settingField.value.trim();
         settingField.readOnly = extracting;
+        // 正在用的这份进度不能丢：丢了以后内存里的进度还在，下一段会拿空档案接着跑
+        for (const { hash, drop } of resumeRows) {
+            const inUse = job?.hash === hash;
+            drop.disabled = inUse;
+            drop.title = inUse ? '这份进度正在这个弹窗里用着，不能丢弃。不想要了点上面的「从头重来」' : '';
+        }
         buildPicker.refresh();
         $('[data-b-box]').hidden = mode() !== 'B';
     }
@@ -342,6 +359,78 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         await store().setItem(jobKey(job.hash), job);
     }
 
+    /** 把一份进度的选项填回表单（方式、用途、大纲、尾章数、书名、字数），选文件命中进度和从列表接回都用它 */
+    function applyJobToForm(saved) {
+        titleInput.value = saved.title;
+        root.querySelector(`input[name="nww-mode"][value="${saved.mode}"]`).checked = true;
+        root.querySelector(`input[name="nww-purpose"][value="${saved.purpose === 'borrow' ? 'borrow' : 'continue'}"]`).checked = true;
+        outlineInput.value = saved.outline ?? '';
+        tailInput.value = String(saved.tail ?? 10);
+        // 0.12.6 之前的进度没有 target：那时切小会把输入框一起改掉，size 就是最后的值
+        sizeInput.value = String(saved.target ?? saved.size);
+        sizeDefault();
+        restoreResults(saved);
+    }
+
+    /** 第三步生成过的结果（条目或提取的设定）存进进度：关了弹窗、刷新页面都不用重新花钱生成 */
+    async function persistResults() {
+        if (!job || jobCleared) return;
+        clearTimeout(resultsTimer);
+        resultsTimer = null;
+        job.results = {
+            book: rows.length ? { specs: rows.map(({ spec, field }) => ({ ...spec, content: field.value })), status: bookStatus.textContent } : null,
+            borrow: settingField.value.trim() ? { setting: settingField.value, extracted } : null,
+        };
+        try {
+            await saveJob();
+        } catch (error) {
+            console.warn('[novel-writing-workflow] 保存第三步结果失败。', error);
+        }
+    }
+
+    function scheduleResults() {
+        clearTimeout(resultsTimer);
+        resultsTimer = setTimeout(() => void persistResults(), 800);
+    }
+
+    function renderBookRows(specs) {
+        preview.replaceChildren();
+        rows = specs.map(spec => {
+            const label = el('label', '', `${spec.title}｜${spec.constant ? '常驻' : spec.keys.join('、')}`);
+            const field = el('textarea', 'text_pole');
+            field.rows = spec.title === STYLE_TITLE ? 6 : 3;
+            field.value = spec.content;
+            field.addEventListener('input', () => {
+                refresh();
+                scheduleResults();
+            });
+            label.append(field);
+            preview.append(label);
+            return { spec, field };
+        });
+    }
+
+    function restoreResults(saved) {
+        // 先清掉界面上别的进度留下的结果，免得接回 B 书时还显示 A 书生成的条目
+        rows = [];
+        preview.replaceChildren();
+        settingField.value = '';
+        extracted = null;
+        showLeak();
+        const book = saved.results?.book;
+        if (book?.specs?.length) {
+            renderBookRows(book.specs);
+            bookStatus.textContent = `已恢复上次生成的 ${rows.length} 条（改过的内容也在），核对后点「创建并绑定」。`;
+        }
+        const borrow = saved.results?.borrow;
+        if (borrow?.setting) {
+            settingField.value = borrow.setting;
+            extracted = borrow.extracted ?? null;
+            showLeak();
+            borrowStatus.textContent = '已恢复上次提取的设定（改过的内容也在）。';
+        }
+    }
+
     async function loadFile(file) {
         const { text: decoded, charset } = decode(await file.arrayBuffer());
         text = decoded.replace(/\r\n?/g, '\n');
@@ -351,10 +440,9 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         const existing = await store().getItem(jobKey(hashText(text)));
         if (existing?.v === JOB_VERSION) {
             job = existing;
-            // 选回同一本书时把上次设的字数也带回来：不带的话输入框是默认值，继续补档会把剩下的段按默认值重切
-            sizeInput.value = String(job.target ?? job.size);
-            sizeDefault();
-            if (existing.purpose === 'borrow') root.querySelector('input[name="nww-purpose"][value="borrow"]').checked = true;
+            // 选回同一本书时把上次的选项全带回来（字数、方式、大纲……）：界面上显示的要和实际跑的一致，
+            // 不然界面是这次选的方式 B 和刚贴的大纲（输入框又被禁用），实际跑的却是上次的方式 A
+            applyJobToForm(existing);
             runStatus.textContent = doneParts().length === job.chunks.length
                 ? `这本书之前已经补完档（方式 ${job.mode}），可以直接到第三步。`
                 : `这本书有上次没跑完的补档（方式 ${job.mode}，已完成 ${doneParts().length}/${job.chunks.length} 段），点「继续补档」接着跑。`;
@@ -371,14 +459,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         }
         job = saved;
         meta = { ...bookInfo(text), charset: saved.charset };
-        titleInput.value = saved.title;
-        root.querySelector(`input[name="nww-mode"][value="${saved.mode}"]`).checked = true;
-        if (saved.purpose === 'borrow') root.querySelector('input[name="nww-purpose"][value="borrow"]').checked = true;
-        outlineInput.value = saved.outline ?? '';
-        tailInput.value = String(saved.tail ?? 10);
-        // 0.12.6 之前的进度没有 target：那时切小会把输入框一起改掉，size 就是最后的值
-        sizeInput.value = String(saved.target ?? saved.size);
-        sizeDefault();
+        applyJobToForm(saved);
         showInfo();
         runStatus.textContent = `已接回：方式 ${saved.mode}，已完成 ${doneParts().length}/${saved.chunks.length} 段。`;
         $('[data-resume]').replaceChildren();
@@ -435,8 +516,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
 
     async function previousArchive(chunk) {
         const prev = job.chunks.filter(c => c.idx < chunk.idx).at(-1);
-        if (!prev) return seedArchive(job.outline);
-        return (await store().getItem(chunkKey(job.hash, prev.idx)))?.split?.archive ?? '';
+        return archiveForChunk(prev, prev ? await store().getItem(chunkKey(job.hash, prev.idx)) : null, seedArchive(job.outline));
     }
 
     /** 跑一段：成功返回 'done'，需要停下来时返回提示文字。 */
@@ -604,6 +684,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     settingField.addEventListener('input', () => {
         showLeak();
         refresh();
+        scheduleResults();
     });
     buttons.start.addEventListener('click', () => {
         if (!titleInput.value.trim()) {
@@ -638,6 +719,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         void run();
     });
     buttons.restart.addEventListener('click', async () => {
+        clearTimeout(resultsTimer);
+        resultsTimer = null;
         await clearJob(job.hash);
         job = null;
         rows = [];
@@ -663,6 +746,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
 
     buttons.build.addEventListener('click', async () => {
         buttons.build.disabled = true;
+        building = true;
         bookStatus.textContent = '正在把整理资料转成世界书条目…';
         try {
             const context = getContext();
@@ -684,21 +768,13 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             if ($('[data-style]').checked) {
                 specs.push({ title: STYLE_TITLE, content: `文风要点：${result.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${meta.styleSample}`, keys: [], constant: true });
             }
-            preview.replaceChildren();
-            rows = specs.map(spec => {
-                const label = el('label', '', `${spec.title}｜${spec.constant ? '常驻' : spec.keys.join('、')}`);
-                const field = el('textarea', 'text_pole');
-                field.rows = spec.title === STYLE_TITLE ? 6 : 3;
-                field.value = spec.content;
-                field.addEventListener('input', refresh);
-                label.append(field);
-                preview.append(label);
-                return { spec, field };
-            });
+            renderBookRows(specs);
             bookStatus.textContent = `已生成 ${rows.length} 条，可修改；清空某条就跳过它。`;
+            await persistResults();
         } catch (error) {
             bookStatus.textContent = error.message || '生成失败，请重试。';
         } finally {
+            building = false;
             refresh();
         }
     });
@@ -723,7 +799,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             settingField.value = result.setting;
             extracted = { ...options, names: result.names, style: options.withStyle ? result.style : '' };
             job.purpose = 'borrow';
-            await saveJob();
+            await persistResults();
             showLeak();
             borrowStatus.textContent = '已提取。可以先在框里删改，然后点「填进输入框」。';
         } catch (error) {
@@ -787,7 +863,12 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
                     planned: false,
                 },
             });
+            // 先停掉还没存的第三步结果：不然清完进度它又把进度写回去
+            clearTimeout(resultsTimer);
+            resultsTimer = null;
             await clearJob(job.hash);
+            // 进度已经清掉：记下来，关弹窗时 persistResults 就不会把它写回去（job 本身留着，「重试绑定」还要用书名）
+            jobCleared = true;
             const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'continuation' });
             notice(`已创建「${savedName}」并绑定当前对话。在这里和 AI 讨论续写方向，然后点面板上的「整理续写方向」。${renameNote}`, renameNote ? 'warning' : 'success');
             saving = false;
@@ -818,9 +899,12 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             const drop = el('button', 'menu_button', '丢弃');
             drop.type = 'button';
             drop.addEventListener('click', async () => {
+                if (job?.hash === saved.hash) return;
                 await clearJob(saved.hash);
                 row.remove();
+                resumeRows = resumeRows.filter(item => item.drop !== drop);
             });
+            resumeRows.push({ hash: saved.hash, drop });
             row.append(el('span', '', `《${saved.title}》方式 ${saved.mode} · ${finished ? '已补完' : `${done}/${saved.chunks.length} 段`}${saved.purpose === 'borrow' ? ' · 借设定' : ''}`), resume, drop);
             box.append(row);
         }

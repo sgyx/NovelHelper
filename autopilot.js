@@ -115,7 +115,8 @@ function el(tag, className, text) {
 const MANUAL_STOP = '已手动停止';
 const SWITCH_STOP = '切换了对话，已停止';
 // 这两种是作者自己的操作引起的，人就在跟前，不用提醒
-const USER_STOPS = new Set([MANUAL_STOP, SWITCH_STOP]);
+const ST_STOP = '在酒馆里点了停止生成，自动写作也停下了';
+const USER_STOPS = new Set([MANUAL_STOP, SWITCH_STOP, ST_STOP]);
 
 export function createAutopilot({ getContext, notice, buildInstruction, prepareMain, assertWritable, onChange, setProgress, isLight = () => false }) {
     let running = false;
@@ -224,6 +225,14 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const baseLength = context.chat.length;
         await saveRun({ pending: { kind, chapter: card.number, baseLength, sent: sentKey(text) } });
         let failure = null;
+        // 生成中途被停下、但不是自动写作自己停的：多半是作者点了酒馆输入框旁的停止键。
+        // 这时聊天里留着半截正文，开头有章号、也过了 200 字，不拦的话会被当成完整一章拿去审稿、定稿
+        let interrupted = false;
+        const onStopped = () => {
+            if (!signal()?.aborted) interrupted = true;
+        };
+        const { eventSource, eventTypes } = context;
+        if (eventTypes?.GENERATION_STOPPED) eventSource.on(eventTypes.GENERATION_STOPPED, onStopped);
         mainBusy = true;
         const release = captureToasts();
         try {
@@ -233,6 +242,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         } catch (error) {
             failure = error;
         } finally {
+            if (eventTypes?.GENERATION_STOPPED) eventSource.removeListener(eventTypes.GENERATION_STOPPED, onStopped);
             mainBusy = false;
             release();
             // 没发出去的时候指令会留在输入框里；不清掉的话，下次重发或用户手动发消息都会把它带上
@@ -245,12 +255,20 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             await saveRun({ pending: null });
             throw stopError();
         }
-        const result = checkReply(getContext(), card.number, baseLength);
-        if (!result.reply) {
+        if (interrupted) {
             await waitIdle();
             await trimTo(baseLength);
             await saveRun({ pending: null });
-            const reason = failure ? `生成失败：${failure?.message || failure?.error?.message || '酒馆报错'}` : result.reason;
+            stopReason = ST_STOP;
+            throw stopError();
+        }
+        const result = checkReply(getContext(), card.number, baseLength);
+        // 生成报了错（断网、接口中途出错）：就算聊天里已经有一段带章号的文字，也是半截，删掉重写，不拿去定稿
+        if (!result.reply || failure) {
+            await waitIdle();
+            await trimTo(baseLength);
+            await saveRun({ pending: null });
+            const reason = failure ? `生成失败${result.reply ? '（已经写出来的半截删掉了）' : ''}：${failure?.message || failure?.error?.message || '酒馆报错'}` : result.reason;
             throw modelError(reason, release());
         }
         await saveRun({ pending: null });

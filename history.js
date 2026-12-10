@@ -55,16 +55,20 @@ export function planUndo(journal, from, book) {
         uid: stateEntry?.uid ?? null,
     };
 
+    // 按「uid + 条目名」分组，不只按 uid：酒馆新建条目时会复用删掉的条目空出来的 uid。
+    // 第 5 章改了「X」（uid 12）、作者手动删掉 X、第 6 章新建的「Y」又拿到 uid 12，只按 uid 会把两条记录并成一项，
+    // 按 X 的名字判定「不存在」，Y 就不会被删掉。条目名在定稿改动里不会变（改名的改动会被跳过），可以放心当键
     const byUid = new Map();
     for (const record of undone) {
         for (const item of record.lore ?? []) {
-            const key = String(item.uid);
+            const key = `${item.uid}\u0000${item.title}`;
             if (!byUid.has(key)) byUid.set(key, { first: item, last: item });
             else byUid.get(key).last = item;
         }
     }
     const entries = [];
-    for (const [uid, { first: earliest, last }] of byUid) {
+    for (const { first: earliest, last } of byUid.values()) {
+        const uid = String(earliest.uid);
         const entry = book.entries[uid];
         const present = entry && titleOf(entry) === earliest.title;
         const action = earliest.type === 'create' ? 'delete' : 'restore';

@@ -455,8 +455,32 @@ async function readBookRules(context, rulesBook, boundName, boundData) {
     }
 }
 
+// 有一次要读世界书的刷新还没完成。这时又来一次只算进度的轻刷新，会让前一次作废（token 变了）、
+// 自己又直接沿用旧的缓存返回，结果剧情状态、本书设置和故事线的注入都停在旧值。所以轻刷新在这期间升级成全量刷新
+let fullPending = false;
+// 规划讨论的注入（全书总纲、退役名单）是哪个对话的：切到别的对话（哪怕也是规划讨论）先撤掉，读到这个对话的书再补上
+let planInjectChat = '';
+
 async function refreshStatus({ readState = true } = {}) {
     if (!panel) return;
+    if (fullPending) readState = true;
+    if (readState) fullPending = true;
+    const token = statusToken + 1;
+    try {
+        await refreshStatusOnce({ readState });
+    } catch (error) {
+        // 某个对话的数据缺字段（从备份恢复出来的、手动改过的）时同步代码会抛错；不接住的话面板会一直停在「读取中…」
+        console.error('[novel-writing-workflow] 刷新面板失败。', error);
+        if (token === statusToken) {
+            showStatus({ book: '读取失败', bookTone: 'warn', state: error.message || '刷新面板时出错', stateTone: 'warn' });
+            showNext({ label: '读取失败', desc: `${error.message || '刷新面板时出错'}。可以切换一次对话重试；一直这样请在 GitHub 上提 Issue，附上浏览器控制台里的报错` });
+        }
+    } finally {
+        if (token === statusToken) fullPending = false;
+    }
+}
+
+async function refreshStatusOnce({ readState }) {
     // 切对话时会连发几次刷新，只让最后一次的结果落到界面上。
     const token = ++statusToken;
     let context;
@@ -473,6 +497,7 @@ async function refreshStatus({ readState = true } = {}) {
         setBookMode();
         getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
+        planInjectChat = '';
         getContext().setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);
         getContext().setExtensionPrompt(WB_INJECT_KEY, '', 0, 0);
         chips?.setMode({ relevant: false });
@@ -523,7 +548,12 @@ async function refreshStatus({ readState = true } = {}) {
     }
     applyFromBookInjection(context, volume);
     const isPlanChat = volume.role === 'discussion' && volume.continuation?.kind === 'plan';
-    if (!isPlanChat) context.setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
+    // 不是规划讨论、或者注入是别的对话留下的（从书 A 的规划讨论切到书 B 的）：先撤掉。
+    // 不能每次都撤：消息增删的轻刷新不读世界书，撤了就补不回来，这个对话之后发的消息都不带总纲
+    if (!isPlanChat || planInjectChat !== context.chatId) {
+        context.setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
+        planInjectChat = '';
+    }
     const sameChat = stateCache.chatId === context.chatId;
     showNext(computeNext(context, book, volume, { noNextPlan: sameChat && stateCache.noNextPlan, written: sameChat ? stateCache.written ?? 0 : 0 }));
 
@@ -545,6 +575,7 @@ async function refreshStatus({ readState = true } = {}) {
     let next;
     let bookRules = null;
     let threadList = null;
+    let planText = null;
     const warning = await strayWarning(book);
     try {
         const data = await readBook(context, book.name);
@@ -563,7 +594,7 @@ async function refreshStatus({ readState = true } = {}) {
         const noNextPlan = volume.closed && Number.isInteger(volume.volume) && (!volume.rewrite || (volume.rewrite.merged && volume.rewrite.mode === 'change')) && !outlineHasVolume(data, volume.volume + 1, toChineseNumber);
         if (isPlanChat) {
             const reused = Number.isInteger(volume.continuation.planFrom);
-            context.setExtensionPrompt(PLAN_INJECT_KEY, planInjection(data, volume.continuation.lastVolume, { reused }), 1, 1, false, 0);
+            planText = planInjection(data, volume.continuation.lastVolume, { reused });
         }
         // 讨论对话要知道书已经写到第几卷（按卷回顾算，便宜，不用去翻快照列表）
         const written = volume.role === 'discussion' ? Math.max(0, ...volumeReviews(data).map(item => item.volume)) : 0;
@@ -572,6 +603,11 @@ async function refreshStatus({ readState = true } = {}) {
         next = { chatId: context.chatId, book: bookLabel, bookTone: 'warn', state: error.message || '读取世界书失败', stateTone: 'warn' };
     }
     if (token !== statusToken) return;
+    // 读世界书期间切了对话的话上面就返回了：规划注入只在确认还是这个对话之后才设，免得带进别的对话
+    if (planText !== null) {
+        context.setExtensionPrompt(PLAN_INJECT_KEY, planText, 1, 1, false, 0);
+        planInjectChat = context.chatId;
+    }
     if (bookRules !== null || threadList !== null) {
         if (bookRules !== null) {
             setWriteRules(bookRules.write);
@@ -622,18 +658,34 @@ async function openExport() {
     }
 }
 
+// 插指令进行中（切连接配置要等几秒）：再点一次直接忽略，不然会并发跑两条 /profile、插两份指令
+let inserting = false;
+
 async function insertMain(text, { cursorAt = null } = {}) {
-    if (autopilotBusy()) return;
+    if (autopilotBusy() || inserting) return;
     // 开了「正文结尾附带剧情状态」：要输出整章正文的指令，把「只输出正文」改成「写完正文再附定稿资料」，
     // 不改的话输入框里的「只输出正文」和注入里的规则互相矛盾，模型多半听离得近的那句，资料就不写了
     if (getSettings(getContext()).stateInReply && isChapterInstruction(text)) text = withTailHook(text);
-    try {
-        const switched = await switchMainProfile(getContext());
-        if (switched) notice(switched);
-    } catch (error) {
-        notice(error.message, 'warning');
+    // insertTemplate 是接在已有文字后面的：双击「写本章」会插出两份一样的指令，一起发出去
+    const composer = document.getElementById('send_textarea');
+    const body = String(text ?? '').trim();
+    if (body && composer?.value.includes(body)) {
+        notice('输入框里已经有这条指令了。', 'info');
+        composer.focus();
+        return;
     }
-    insertTemplate(text, cursorAt);
+    inserting = true;
+    try {
+        try {
+            const switched = await switchMainProfile(getContext());
+            if (switched) notice(switched);
+        } catch (error) {
+            notice(error.message, 'warning');
+        }
+        insertTemplate(text, cursorAt);
+    } finally {
+        inserting = false;
+    }
 }
 
 async function writeChapter() {

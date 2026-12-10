@@ -8,7 +8,7 @@ import { diffSentences } from './lore.js';
 import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
-import { readVolume, writeVolume } from './volume.js';
+import { DISCARDED_FLAG, isDiscarded, readVolume, writeVolume } from './volume.js';
 import { latestChapterReply, messageText } from './textfilter.js';
 import { draftRangeFor, hideEndFor } from './finalize.js';
 import { endingOf } from './volume-close.js';
@@ -72,6 +72,20 @@ async function rehide(context, lastKept, keep, startedThrough) {
     }
     const end = lastKept > startedThrough ? hideEndFor(chat, lastKept - keep + 1, textOf) : -1;
     if (end >= 0) await hideChatMessageRange(0, end, false);
+    // 上一次不建分支回退时作废的旧章：上面先全部取消了隐藏，要重新藏回去，不然会被当成上下文发给模型
+    for (const [start, stop] of discardedRanges(chat)) await hideChatMessageRange(start, stop, false);
+}
+
+/** 连续的作废消息合成一段 [起, 止]，一段只调一次隐藏（每次都要保存整个聊天） */
+function discardedRanges(chat) {
+    const ranges = [];
+    chat.forEach((message, index) => {
+        if (!isDiscarded(message)) return;
+        const last = ranges.at(-1);
+        if (last && last[1] === index - 1) last[1] = index;
+        else ranges.push([index, index]);
+    });
+    return ranges;
 }
 
 export async function showRollbackDialog({ getContext, notice, target, onReplan }) {
@@ -366,7 +380,15 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
             if (cut >= 0) await rehide(live, n - 1, keep, volume.startedThrough);
             else report.push(`聊天里找不到第 ${n} 章的回复，消息没有改动`);
             if (!branched && cut >= 0) {
-                // 不建分支时作废的那几章还在本对话里，藏起来：不发给模型，也不会被认成最近一章
+                // 不建分支时作废的那几章还在本对话里，藏起来：不发给模型，也不会被认成最近一章。
+                // 光藏还不够：导出 txt、查原文、攒章定稿都会把隐藏的正文算进来（定稿隐藏的旧章节本来就该算），
+                // 所以再打上作废标记，它们认标记跳过
+                const discarded = { at: new Date().toISOString(), toChapter: n };
+                for (let index = cut + 1; index < live.chat.length; index++) {
+                    const message = live.chat[index];
+                    message.extra = { ...(message.extra ?? {}), [DISCARDED_FLAG]: discarded };
+                }
+                await live.saveChat();
                 await hideChatMessageRange(cut + 1, live.chat.length - 1, false);
                 report.push(`已隐藏第 ${n} 章往后的消息`);
             }

@@ -42,6 +42,15 @@ export function parseNumber(text) {
     return total + digit;
 }
 
+// 不建分支回退时，回退点之后的旧消息还留在这个对话里，只是隐藏了。打上这个标记：
+// 导出 txt、查原文、攒章定稿取正文、收卷找正文节选都跳过它们，不然新写到第 7 章时，旧的第 8～10 章会被当成现在的正文。
+// 只靠「隐藏」区分不了：定稿也会隐藏旧章节，而那些正文是要算的
+export const DISCARDED_FLAG = 'novel_discarded';
+
+export function isDiscarded(message) {
+    return Boolean(message?.extra?.[DISCARDED_FLAG]);
+}
+
 /** 文本里最后一个「第N章」的章号，用来认「第二卷第7章」这类写法里的章。 */
 export function chapterNumberIn(text) {
     const matches = [...String(text ?? '').matchAll(new RegExp(`第\\s*(${NUMBER})\\s*章`, 'g'))];
@@ -303,7 +312,7 @@ export function batchSummaries(text, from, to) {
 export function chapterTexts(chat, from, to, textOf = message => message.mes) {
     const chapters = new Map();
     for (const message of chat ?? []) {
-        if (message.is_user) continue;
+        if (message.is_user || isDiscarded(message)) continue;
         const text = String(textOf(message) ?? '');
         const number = leadingChapter(text);
         if (number === null || number < from || number > to || parseOutline(text).cards.length) continue;

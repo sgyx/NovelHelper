@@ -44,8 +44,14 @@ export function presetEntriesFor(context, profileId) {
     if (!manager) return [];
     const profile = profileId ? findProfile(context, profileId) : null;
     if (profileId && (!profile || profile.mode === 'tc')) return [];
+    // 跟随当前连接时取界面上此刻的状态（chatCompletionSettings），不取存档里的预设：
+    // 作者在提示词管理器里临时开关了条目（比如打开破限）、还没点「更新预设」时，正文用的是新状态，
+    // 按名字取存档会让后台任务还带着旧状态，表现为定稿莫名被拒或不按格式输出。指定了配置的就按配置里的预设名取
+    const live = profile ? null : context.chatCompletionSettings;
     const presetName = profile ? profile.preset : manager.getSelectedPresetName();
-    const preset = presetName ? manager.getCompletionPresetByName(presetName) : null;
+    const preset = live && Array.isArray(live.prompts) && Array.isArray(live.prompt_order)
+        ? live
+        : presetName ? manager.getCompletionPresetByName(presetName) : null;
     if (!preset || !Array.isArray(preset.prompts)) return [];
 
     const byId = new Map(preset.prompts.filter(item => item?.identifier).map(item => [item.identifier, item]));

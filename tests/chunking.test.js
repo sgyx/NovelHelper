@@ -5,6 +5,7 @@ import {
     limitRatio, learnCap, chunkCharsForCap, composeChunkBody, seedArchive, splitReply, doubtsOf, composeMaterial,
     parseContinuation, borrowInstructions, composeBorrowMaterial, parseBorrow, leakedNames, borrowMessage,
     MARK_OUTLINE, MARK_ARCHIVE, MIN_CHUNK, DEFAULT_CHUNK, BORROW_CAST, BORROW_STYLE, BORROW_HEAD,
+    archiveForChunk,
 } from '../chunking.js';
 
 const CN = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
@@ -490,5 +491,18 @@ describe('makeChunks：硬切的边界', () => {
         const text = `第一章 开始\n${'字'.repeat(20000)}`;
         const chunks = makeChunks(text, 8000);
         assert.ok(chunks.every(chunk => chunk.chars > 100), chunks.map(chunk => chunk.chars).join(','));
+    });
+});
+
+describe('archiveForChunk', () => {
+    test('第一段用起始档案；之后用上一段的档案（空字符串也算有）', () => {
+        assert.equal(archiveForChunk(undefined, null, '起始'), '起始');
+        assert.equal(archiveForChunk({ idx: 1 }, { split: { archive: '档案一' } }, '起始'), '档案一');
+        assert.equal(archiveForChunk({ idx: 1 }, { split: { archive: '' } }, '起始'), '');
+    });
+
+    test('上一段的结果读不到（被丢弃、清了浏览器数据）时报错，不拿空档案接着跑', () => {
+        assert.throws(() => archiveForChunk({ idx: 3 }, null, '起始'), /第 3 段的整理结果不在浏览器里/);
+        assert.throws(() => archiveForChunk({ idx: 3 }, { text: '没拆出来' }, '起始'), /从头重来/);
     });
 });

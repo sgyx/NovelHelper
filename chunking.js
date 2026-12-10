@@ -284,6 +284,18 @@ export function seedArchive(outline) {
     return outline ? `（以下是这本书的全书大纲，作为档案的起点。请在此基础上，结合正文建立完整的五栏档案。）\n\n${outline}` : '';
 }
 
+/**
+ * 某一段开跑时带的档案：第一段用起始档案（方式 B 是贴的大纲），之后用上一段整理出的档案。
+ * 上一段的结果读不到（被「丢弃」、清了浏览器数据）时抛错，不拿空档案接着跑：
+ * 空档案跑下去不会报错（「档案变短」的检查拿 0 字比也不触发），要到第三步才发现，中间每一段的钱都白花了。
+ */
+export function archiveForChunk(prev, record, seed) {
+    if (!prev) return seed;
+    const archive = record?.split?.archive;
+    if (typeof archive === 'string') return archive;
+    throw new Error(`第 ${prev.idx} 段的整理结果不在浏览器里了（可能被丢弃，或者清过浏览器数据），没法接着往下补档。点「从头重来」重新补。`);
+}
+
 function lastMark(text, mark) {
     const name = mark.replace(/〓/g, '');
     let hit = null;

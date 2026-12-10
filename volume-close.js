@@ -7,7 +7,7 @@
 // - 退役：死亡、退场、已了结的条目缩成一行或停用，减少以后每次请求里的无用信息。
 import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE, RECAP_TITLE } from './constants.js';
 import { isLoreEntry } from './lore.js';
-import { leadingChapter } from './volume.js';
+import { isDiscarded, leadingChapter } from './volume.js';
 import { FULL_CONTENT_FIELD } from './history.js';
 import { findMark } from './endmark.js';
 import { readJson } from './json-repair.js';
@@ -91,7 +91,7 @@ export function collectSummaries(volume, chat, textOf = message => message.mes) 
             lines.push(`第${card.number}章${card.title ? ` ${card.title}` : ''}：${saved}`);
             continue;
         }
-        const message = [...chat].reverse().find(item => !item.is_user && leadingChapter(textOf(item)) === card.number);
+        const message = [...chat].reverse().find(item => !item.is_user && !isDiscarded(item) && leadingChapter(textOf(item)) === card.number);
         const excerpt = message ? String(textOf(message)).replace(/\s+/g, ' ').slice(0, 300) : '';
         missing.push(card.number);
         lines.push(`第${card.number}章${card.title ? ` ${card.title}` : ''}（无摘要${excerpt ? '，以下为正文开头节选' : '，也找不到正文'}）：${excerpt}`);

@@ -47,6 +47,17 @@ describe('journalRecord', () => {
 });
 
 describe('planUndo', () => {
+    test('酒馆复用了删掉的条目空出来的 uid：两条记录不并成一项，新建的那条照样删掉', () => {
+        const records = [
+            journalRecord({ chapter: 5, archivedBefore: 4, stateBefore: 'S4', stateAfter: 'S5', lore: [{ type: 'update', uid: 12, title: '黑衣人', before: 'a', after: 'b' }] }),
+            journalRecord({ chapter: 6, archivedBefore: 5, stateBefore: 'S5', stateAfter: 'S6', lore: [{ type: 'create', uid: 12, title: '白衣人', after: '新人' }] }),
+        ];
+        // 黑衣人被作者手动删了，白衣人拿到了同一个 uid
+        const book = makeBook([{ uid: 0, comment: '当前剧情状态', content: 'S6', constant: true }, { uid: 12, comment: '白衣人', content: '新人' }]);
+        const plan = planUndo(records, 5, book);
+        assert.deepEqual(plan.entries.map(entry => [entry.title, entry.action, entry.missing]), [['黑衣人', 'restore', true], ['白衣人', 'delete', false]]);
+    });
+
     test('从第 6 章起撤销：状态回到 S5，林远回到 b，玄铁剑删掉，苏晴回到 x', () => {
         const plan = planUndo(journal(), 6, currentBook());
         assert.equal(plan.first, 1);

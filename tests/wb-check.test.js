@@ -284,7 +284,7 @@ describe('剧情模式：在现成世界书上开书讨论', () => {
     });
 });
 
-import { applyInPlace, applySourceUpdate, compareSource, inferProtagonist, isPluginEntry, protectKeyEntries } from '../wb-check.js';
+import { applyInPlace, applySecretSplits, applySourceUpdate, compareSource, inferProtagonist, isPluginEntry, protectKeyEntries } from '../wb-check.js';
 
 describe('体检已经绑定的书', () => {
     const book = () => ({
@@ -486,5 +486,37 @@ describe('定稿时原书条目的近况（审查后）', () => {
     test('模型把原书设定也抄了一遍：只留多出来的，不会在近况里重复', () => {
         assert.equal(parse(`${base}已结丹，和林远结盟。`).changes[0].content, withRecent(base, '已结丹，和林远结盟。'));
         assert.equal(parse(base).changes.length, 0, '只抄了原书设定、没有新内容');
+    });
+});
+
+describe('applySecretSplits', () => {
+    const base = () => ({ entries: {
+        1: { uid: 1, comment: '林凡', content: '林凡，宗门弟子。隐情：其实是魔尊转世。' },
+        2: { uid: 2, comment: '苏晴', content: '苏晴，师姐。' },
+    } });
+    const item = (uid, before, surface, extra = {}) => ({ uid, title: `条目${uid}`, before, surface, secrets: [{ text: '秘密' }], ...extra });
+
+    test('正文和拆分时一样才套上，前后空白不算差别', () => {
+        const book = base();
+        const { applied, stale } = applySecretSplits(book, [item(1, '  林凡，宗门弟子。隐情：其实是魔尊转世。\n', '林凡，宗门弟子。另有隐情，见总纲。')]);
+        assert.equal(applied.length, 1);
+        assert.equal(stale.length, 0);
+        assert.equal(book.entries[1].content, '林凡，宗门弟子。另有隐情，见总纲。');
+    });
+
+    test('重新体检后正文变了（换了主角名）、条目没了：不套，列进 stale，副本不动', () => {
+        const book = base();
+        const { applied, stale } = applySecretSplits(book, [
+            item(1, '叶尘，宗门弟子。隐情：其实是魔尊转世。', '叶尘，宗门弟子。另有隐情。'),
+            item(9, '不存在', '表面'),
+        ]);
+        assert.equal(applied.length, 0);
+        assert.deepEqual(stale.map(entry => entry.uid), [1, 9]);
+        assert.match(book.entries[1].content, /魔尊转世/);
+    });
+
+    test('取消勾选的既不套也不算过期', () => {
+        const { applied, stale } = applySecretSplits(base(), [item(2, '变了', '表面', { accepted: false })]);
+        assert.deepEqual([applied.length, stale.length], [0, 0]);
     });
 });

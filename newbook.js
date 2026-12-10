@@ -8,7 +8,7 @@ import { OUTLINE_KEY, STYLE_TITLE } from './constants.js';
 import { BOOK_RULES_TITLE, PACES, formatRules, parseRules } from './book-rules.js';
 import { loadWorldInfo } from './st-api.js';
 import {
-    SECRET_BATCH, SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
+    SECRET_BATCH, SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, applySecretSplits, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
 } from './wb-check.js';
 import { THREADS_TITLE } from './threads.js';
 import { findProfile, runTask } from './llm.js';
@@ -637,9 +637,12 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 if (fromBook) {
                     // 原书按体检结果复制成底子；勾上的秘密拆分：条目换成表面设定，真相并进总纲的信息差
                     base = await sourceCopy();
-                    const accepted = splitItems.filter(item => item.accepted !== false && base.entries[item.uid]);
-                    for (const item of accepted) base.entries[item.uid].content = item.surface;
-                    const block = secretsBlock(accepted.flatMap(item => item.secrets));
+                    const { applied, stale } = applySecretSplits(base, splitItems);
+                    // 对不上的不套也不建书：真相该拆没拆就建出来，作者多半察觉不到；先拦下来让他重新拆
+                    if (stale.length) {
+                        throw new Error(`「${stale.map(item => item.title).join('」「')}」的正文和做秘密拆分时不一样了（重新体检过或原书改过），拆分结果没法套上。请对这几条重新拆一次，或者取消勾选后再创建。`);
+                    }
+                    const block = secretsBlock(applied.flatMap(item => item.secrets));
                     if (block) entries = entries.map(entry => (entry.keys.includes(OUTLINE_KEY) ? { ...entry, content: insertSecrets(entry.content, block) } : entry));
                 }
                 savedName = await createNovelBook(getContext, chat, requestedName, entries, { base });

@@ -1,5 +1,5 @@
 // 导出本卷正文的弹窗：列出找到的各章，确认文件名后下载 txt。只读，不改对话也不改世界书。
-import { readVolume } from './volume.js';
+import { isDiscarded, readVolume } from './volume.js';
 import { messageText } from './textfilter.js';
 import { countChars } from './wordcount.js';
 import { buildVolumeText, chapterBody, exportFileName, missingNumbers, pickChapters } from './volume-export.js';
@@ -32,7 +32,8 @@ export async function showExportDialog({ getContext, notice, target }) {
     // 文字按「页面上看到的正文」取（过正则、去思考、去掉附带的定稿资料），和定稿、字数统计用的是同一份
     const messages = context.chat
         .map((message, index) => ({ message, index }))
-        .filter(({ message }) => !message.is_user)
+        // 不建分支回退时作废的旧章不导出：新写到第 7 章时，旧的第 8～10 章还留在对话里
+        .filter(({ message }) => !message.is_user && !isDiscarded(message))
         .map(({ message, index }) => ({ index, text: messageText(context, message) }));
     const all = pickChapters(messages);
 

@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { batchSummaries, chapterTexts, emptyVolume, injectionText, nextCard, progressThrough, unfinalized } from '../volume.js';
+import { DISCARDED_FLAG, batchSummaries, chapterTexts, emptyVolume, injectionText, nextCard, progressThrough, unfinalized } from '../volume.js';
 import { FINALIZE_EVERY, finalizeEvery } from '../settings.js';
 import { journalRecord, legacyRange, planUndo } from '../history.js';
 
@@ -41,6 +41,14 @@ describe('一次定稿多章', () => {
     test('分章摘要加粗、带卷号、列表符号都能拆开', () => {
         assert.deepEqual(batchSummaries('**第5章**：甲\n第二卷第6章：乙\n- 第7章｜丙', 5, 7), { 5: '甲', 6: '乙', 7: '丙' });
         assert.deepEqual(batchSummaries('### 第五章：甲\n**第六章：乙**', 5, 6), { 5: '甲', 6: '乙' });
+    });
+
+    test('chapterTexts：不建分支回退时作废的旧章不算', () => {
+        const chat = [
+            { is_user: false, mes: `第8章 旧\n${'旧'.repeat(300)}`, is_system: true, extra: { [DISCARDED_FLAG]: { toChapter: 6 } } },
+            { is_user: false, mes: `第6章 新\n${'新'.repeat(300)}` },
+        ];
+        assert.deepEqual(chapterTexts(chat, 6, 8).map(item => item.number), [6]);
     });
 
     test('chapterTexts：后来的回复比已有版本短一半以上时不顶掉正文', () => {

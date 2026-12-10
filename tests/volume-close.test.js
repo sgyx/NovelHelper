@@ -93,6 +93,15 @@ describe('collectSummaries', () => {
         assert.equal(line.length, '第2章（无摘要，以下为正文开头节选）：'.length + 300);
     });
 
+    test('找正文节选时跳过作废的旧章', () => {
+        const chat = [
+            { is_user: false, mes: '第2章 新稿\n新的第二章。' },
+            { is_user: false, mes: '第2章 旧稿\n回退前的第二章。', extra: { novel_discarded: { toChapter: 2 } } },
+        ];
+        const { text } = collectSummaries({ archivedThrough: 2, cards: [{ number: 2, title: '' }], summaries: {} }, chat);
+        assert.match(text, /新的第二章/);
+    });
+
     test('卡被重排换掉、摘要还在的章也收（按章节卡和摘要的章号并集）', () => {
         const replanned = { archivedThrough: 4, cards: [{ number: 1, title: '入门' }, { number: 4, title: '新卡' }], summaries: { 1: '甲', 2: '乙', 3: '丙', 4: '丁' } };
         const { text, missing } = collectSummaries(replanned, []);

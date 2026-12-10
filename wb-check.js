@@ -659,6 +659,28 @@ export function parseSecretSplit(response, candidates) {
     return items;
 }
 
+/**
+ * 把勾上的秘密拆分套到副本上。只套「条目现在的正文和拆分时看到的一样」的：
+ * 拆完之后又重新体检过（换了主角名，{{user}} 换出来的字不同了）、或者原书改过，
+ * 照旧把按旧正文写的表面设定盖上去，新书里就混进旧名字、旧设定，而且不报错。对不上的跳过，交给作者重新拆。
+ * 原地改 base，返回 { applied, stale }（都是拆分项）。
+ */
+export function applySecretSplits(base, items) {
+    const applied = [];
+    const stale = [];
+    for (const item of items ?? []) {
+        if (item.accepted === false) continue;
+        const entry = base?.entries?.[item.uid];
+        if (!entry || text(entry.content).trim() !== text(item.before).trim()) {
+            stale.push(item);
+            continue;
+        }
+        entry.content = item.surface;
+        applied.push(item);
+    }
+    return { applied, stale };
+}
+
 /** 信息差标注插进总纲：放在第一卷之前（和导入大纲一样，见 draft.js 的 assembleOutline），总纲里已有一段就接在它后面 */
 export function insertSecrets(outline, block) {
     const body = text(outline);

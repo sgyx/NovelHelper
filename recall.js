@@ -3,7 +3,7 @@
 // 为什么需要：定稿后旧章节会被隐藏，写作模型只看得到摘要和剧情状态。摘要丢掉的细节
 // （某件道具长什么样、某句台词原话怎么说）就再也找不回来，写到后面容易前后对不上。
 // 这里按作者的问题，把选中章节的原文单独发给一个模型去查，答案再由作者决定要不要插进输入框。
-import { leadingChapter, parseNumber, parseOutline } from './volume.js';
+import { isDiscarded, leadingChapter, parseNumber, parseOutline } from './volume.js';
 import { findMark } from './endmark.js';
 
 export const LOOKUP_INSTRUCTIONS = `你负责替作者查证长篇小说已写章节的原文。请求里给出若干章原文和作者的问题。
@@ -28,6 +28,8 @@ export function chapterSources(chat, textOf = message => message.mes) {
     chat.forEach((message, index) => {
         if (!message || message.is_user) return;
         if (message.is_system && message.extra?.type) return;
+        // 不建分支回退时作废的旧章：查原文要的是现在这条故事线上的正文
+        if (isDiscarded(message)) return;
         const text = String(textOf(message) ?? '').trim();
         if (!text || parseOutline(text).cards.length) return;
         const number = leadingChapter(text);

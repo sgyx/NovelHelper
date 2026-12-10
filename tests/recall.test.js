@@ -16,6 +16,14 @@ const CHAT = [
 ];
 
 describe('chapterSources', () => {
+    test('不建分支回退时作废的旧章不算（查原文要的是现在这条故事线）', () => {
+        const chat = [
+            { is_user: false, mes: '第3章 新\n新的第三章', is_system: false },
+            { is_user: false, mes: '第4章 旧\n回退前的第四章', is_system: true, extra: { novel_discarded: { toChapter: 4 } } },
+        ];
+        assert.deepEqual(chapterSources(chat).map(item => item.number), [3]);
+    });
+
     test('每章取最后一版；隐藏的旧章节算，排纲回复和系统旁白不算', () => {
         const sources = chapterSources(CHAT);
         assert.deepEqual(sources.map(source => [source.number, source.index, source.hidden]), [[1, 3, true], [2, 5, false]]);

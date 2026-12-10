@@ -12,7 +12,7 @@ import {
 } from './lore.js';
 import { runTask, findProfile } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
-import { STATE_HISTORY, batchSummaries, chapterNumberIn, leadingChapter, readVolume, writeVolume } from './volume.js';
+import { STATE_HISTORY, batchSummaries, chapterNumberIn, isDiscarded, leadingChapter, readVolume, writeVolume } from './volume.js';
 import { messageText } from './textfilter.js';
 import { cardWords, countChars, lengthCheck } from './wordcount.js';
 import { journalRecord } from './history.js';
@@ -50,7 +50,8 @@ function stateLabel(content) {
  */
 export function hideEndFor(chat, keepFrom, textOf = message => message.mes) {
     if (keepFrom <= 1) return -1;
-    let index = chat.findIndex(message => !message.is_user && !message.is_system && (leadingChapter(textOf(message)) ?? 0) >= keepFrom);
+    // 作废的旧章（不建分支回退留下的）不算：回退后重算隐藏时它们会被短暂取消隐藏，不能拿它们当保留起点
+    let index = chat.findIndex(message => !message.is_user && !message.is_system && !isDiscarded(message) && (leadingChapter(textOf(message)) ?? 0) >= keepFrom);
     if (index <= 0) return -1;
     while (index > 0 && chat[index - 1].is_user) index--;
     return index - 1;
@@ -62,10 +63,16 @@ export function hideEndFor(chat, keepFrom, textOf = message => message.mes) {
  * 开头那条「写本章」指令在第一版之前，不受影响。
  */
 export function draftRangeFor(chat, chapter, textOf = message => message.mes) {
-    const drafts = [];
+    const found = [];
     chat.forEach((message, index) => {
-        if (!message.is_user && !message.is_system && leadingChapter(textOf(message)) === chapter) drafts.push(index);
+        if (message.is_user || message.is_system || isDiscarded(message)) return;
+        const text = String(textOf(message) ?? '');
+        if (leadingChapter(text) === chapter) found.push({ index, length: text.length });
     });
+    // 再加一道保险：比最长那版短一半以上的不算版本（多半是聊这一章的回复、只回了标题的半截），
+    // 不然它排在最后时会被当成「最后一版」留下，真正的正文反而被藏掉
+    const longest = Math.max(0, ...found.map(item => item.length));
+    const drafts = found.filter(item => item.length >= longest / 2).map(item => item.index);
     return drafts.length >= 2 ? [drafts[0], drafts.at(-1) - 1] : null;
 }
 
@@ -537,10 +544,16 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
             setWIOriginalDataValue(current, entry.uid, 'content', item.content);
             assertSameChat(target, getContext());
             await saveBook(context, target.name, current);
-            const volume = readVolume(getContext());
-            const history = [...volume.stateHistory.filter(old => old !== item), { content: replaced, at: new Date().toISOString() }].slice(-STATE_HISTORY);
-            await writeVolume(getContext(), { ...volume, stateHistory: history });
-            notice(`已恢复到「截至${stateLabel(item.content)}」的剧情状态。本卷进度如需调整，请在「本卷大纲」里改。`, 'success');
+            // 写世界书要走网络：这段时间切了对话，readVolume / writeVolume 作用的就是别的对话，
+            // 会把历史记录写进去（不是写作对话的话还会凭空建一份本卷数据）。世界书已经恢复了，只是历史没记上
+            if (!sameChat(target, getContext())) {
+                notice(`已恢复到「截至${stateLabel(item.content)}」的剧情状态，但对话已切换，被替换下来的那份没有记进历史版本。`, 'warning');
+            } else {
+                const volume = readVolume(getContext());
+                const history = [...volume.stateHistory.filter(old => old !== item), { content: replaced, at: new Date().toISOString() }].slice(-STATE_HISTORY);
+                await writeVolume(getContext(), { ...volume, stateHistory: history });
+                notice(`已恢复到「截至${stateLabel(item.content)}」的剧情状态。本卷进度如需调整，请在「本卷大纲」里改。`, 'success');
+            }
             finished = true;
             saving = false;
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
