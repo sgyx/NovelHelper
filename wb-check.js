@@ -16,6 +16,7 @@ import { BOOK_RULES_TITLE, isRulesTitle } from './book-rules.js';
 import { THREADS_TITLE } from './threads.js';
 import { LOOKS_TITLE } from './light.js';
 import { SNAPSHOT_INFO_TITLE } from './history.js';
+import { readJson } from './json-repair.js';
 
 export const SOURCE_TITLE = '〔来源〕';
 // 原书带来的条目在条目本身打这个标记。只靠〔来源〕里记的编号不可靠：原书条目被删掉以后，
@@ -637,12 +638,9 @@ export const SECRET_SPLIT_INSTRUCTIONS = `作者要用一本现成的世界书�
 /** 解析秘密拆分：对上条目名；改写后比原文短太多的（多半被压缩了）标出来 */
 export function parseSecretSplit(response, candidates) {
     const source = text(response);
-    const start = source.indexOf('{');
-    const end = source.lastIndexOf('}');
     let data;
     try {
-        if (start < 0 || end <= start) throw new Error('no json');
-        data = JSON.parse(source.slice(start, end + 1));
+        data = readJson(source);
     } catch {
         throw new Error('模型没有返回可读取的结果，请重试。');
     }

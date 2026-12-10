@@ -83,6 +83,21 @@ describe('leadingChapter', () => {
         assert.equal(leadingChapter('在第3章里林远……'), null);
         assert.equal(leadingChapter(''), null);
     });
+
+    test('聊这一章的回复不算标题（不然定稿会把真正的正文当旧版本藏掉）', () => {
+        assert.equal(leadingChapter('第7章的节奏有点赶，建议把打斗拆开。'), null);
+        assert.equal(leadingChapter('第7章有什么问题？'), null);
+        assert.equal(leadingChapter('第7章写得不错'), null);
+        assert.equal(leadingChapter('第7章，节奏偏快'), null);
+        assert.equal(leadingChapter('第7章 结束了。他转身离开'), null);
+        assert.equal(leadingChapter(`第7章 ${'很长'.repeat(30)}`), null);
+    });
+
+    test('标题里带问号、叹号，只要和章号之间隔开就算', () => {
+        assert.equal(leadingChapter('## 第七章：你是谁？\n正文'), 7);
+        assert.equal(leadingChapter('第7章 来了！\n正文'), 7);
+        assert.equal(leadingChapter('第7章中秋\n正文'), 7);
+    });
 });
 
 describe('parseOutline', () => {
@@ -294,6 +309,11 @@ describe('mergeCards', () => {
     test('没定稿的旧卡不保留', () => {
         const merged = mergeCards(old, [{ number: 4, must: '新4' }], 2);
         assert.deepEqual(merged.map(card => card.must), ['旧1', '旧2', '新4']);
+    });
+
+    test('写完没定稿的章（攒几章一起定稿）也保留：传的是 progressThrough', () => {
+        const merged = mergeCards(old, [{ number: 5, must: '新5' }], 4);
+        assert.deepEqual(merged.map(card => card.must), ['旧1', '旧2', '旧3', '旧4', '新5']);
     });
 
     test('新卡为空时保留旧卡；旧卡缺失时当空', () => {

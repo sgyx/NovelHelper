@@ -715,13 +715,18 @@ async function arrangeBatch() {
         const context = getContext();
         const bound = context.chatMetadata?.[METADATA_KEY];
         if (!bound) throw new Error('这个对话还没绑定作品世界书。');
+        const chat = activeChat(context);
         const volume = readVolume(context);
         const from = volume.archivedThrough + 1;
         if (nextCard(volume)) notice(`这一批还有没写的章节卡（第 ${nextCard(volume).number} 章起），保存新排的卡时会换掉它们。`, 'warning');
         const data = await readBook(context, baseBookName(bound));
         const rules = readRules(data);
         const text = batchPrompt({ from, count: BATCH_SIZE, looks: readLooks(data), position: positionText(rules), plan: rules.plan });
-        await writeVolume(context, { ...volume, replanFrom: from });
+        // 读世界书要走网络：这段时间切了对话，writeVolume 会写进当前（别的）对话，整份覆盖它的本卷数据。
+        // 确认没切走，并且按现在的本卷数据写，只改 replanFrom
+        const live = getContext();
+        assertWritingChat(chat, live);
+        await writeVolume(live, { ...readVolume(live), replanFrom: from });
         await insertMain(withChatExtra(text, getPromptExtra(context, 'outline')));
     } catch (error) {
         notice(error.message || '无法插入排一批的指令。', 'error');
@@ -801,6 +806,8 @@ async function openUpgrade() {
 }
 
 async function openOutline() {
+    // 弹窗打开时预填的「已定稿至」是当时的进度：自动写作在这期间定稿了几章，保存时会把进度写回旧值
+    if (autopilotBusy()) return;
     try {
         await showOutlineDialog(getContext, notice);
     } catch (error) {
@@ -864,6 +871,8 @@ async function openImportDraft() {
 }
 
 async function openThreads() {
+    // 下面几个弹窗都是「读世界书 → 改 → 整本写回」，和自动写作的定稿同时写会丢掉其中一方的改动
+    if (autopilotBusy()) return;
     try {
         await showThreadsDialog({ getContext, notice, onSaved: () => void refreshStatus() });
     } catch (error) {
@@ -876,6 +885,7 @@ async function openThreads() {
  * 用现成世界书开的书还能对比合并原书新版本。重写副本里不做：改了副本，合并回主书时会被整本覆盖。
  */
 async function openCheckBook() {
+    if (autopilotBusy()) return;
     try {
         const context = getContext();
         const target = activeBook(context);
@@ -938,6 +948,7 @@ async function writeChecked(target, label, change) {
 }
 
 async function openBookRules() {
+    if (autopilotBusy()) return;
     try {
         await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus() });
     } catch (error) {
@@ -1033,7 +1044,8 @@ async function openLookup() {
     if (lookupOpen) return;
     lookupOpen = true;
     try {
-        await showLookupDialog({ getContext, notice, insertNote: insertTemplate });
+        // 查到的内容填进输入框：自动写作正用着输入框发指令，这时填进去会跟着下一条指令一起发出去
+        await showLookupDialog({ getContext, notice, insertNote: (...args) => (autopilotBusy() ? undefined : insertTemplate(...args)) });
     } catch (error) {
         notice(error.message || '无法打开查原文。', 'error');
     } finally {
@@ -1044,7 +1056,8 @@ async function openLookup() {
 let closingOpen = false;
 
 async function openCloseVolume() {
-    if (closingOpen) return;
+    // 收卷后自动写作还会接着往已收卷的卷里写章、定稿，卷回顾和卷末快照都不含这几章
+    if (closingOpen || autopilotBusy()) return;
     closingOpen = true;
     try {
         const target = await selectedNovel();
@@ -1216,7 +1229,8 @@ let sideOpen = false;
 
 /** 回退、重写、规划这几个弹窗共用的外壳：同一时间只开一个，结束后刷新面板。 */
 async function runSide(fallback, task) {
-    if (sideOpen) return;
+    // 回退、重写、整理进总纲：都按打开时的本卷数据和世界书改，自动写作同时在定稿就会退错、合错
+    if (sideOpen || autopilotBusy()) return;
     sideOpen = true;
     try {
         const target = await selectedNovel();

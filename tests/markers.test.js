@@ -108,3 +108,24 @@ describe('tailRule / withTailHook / isChapterInstruction', () => {
         assert.equal(withTailHook(null), '');
     });
 });
+
+describe('加粗、标题样式的标记', () => {
+    test('takeEnd：**【完】**、### 【完】也算完整，修饰符不留在正文里', () => {
+        assert.deepEqual(takeEnd('林远在山门。\n**【完】**'), { text: '林远在山门。', complete: true });
+        assert.deepEqual(takeEnd('林远在山门。\n### 【完】'), { text: '林远在山门。', complete: true });
+    });
+
+    test('splitArchive：标记两边的 **、#、冒号不进剧情状态和摘要', async () => {
+        const { splitArchive } = await import('../world-state.js');
+        const parts = splitArchive('**【剧情状态】**\n- 林远在山门\n## 【本章摘要】：林远下山。\n**【变化依据】**：\n林远下山｜「他走下山去」');
+        assert.equal(parts.state.trim(), '- 林远在山门');
+        assert.equal(parts.summary, '林远下山。');
+        assert.equal(parts.basis, '林远下山｜「他走下山去」');
+        assert.equal(parts.marked, true);
+    });
+
+    test('splitArchive：「【剧情状态】：」同一行接内容时冒号去掉', async () => {
+        const { splitArchive } = await import('../world-state.js');
+        assert.equal(splitArchive('【剧情状态】：林远在山门').state, '林远在山门');
+    });
+});

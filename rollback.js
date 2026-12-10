@@ -299,6 +299,11 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
         try {
             let live = getContext();
             assertSameChat(target, live);
+            // 下面按打开弹窗时的撤销记录退：这期间又定稿过（别的弹窗、自动写作），新定稿那章改的条目不在旧记录里，会漏退
+            const now = readVolume(live);
+            if (now.archivedThrough !== volume.archivedThrough || now.journal.length !== volume.journal.length) {
+                throw new Error('打开回退弹窗之后本卷又定稿过，回退范围已经变了。请关掉弹窗重新打开。');
+            }
             const current = await readBook(live, target.name);
             const snapshot = await saveSnapshot(live, target.name, `第${volume.volume ?? ''}卷第${n}章回退前·${stamp()}`, { kind: 'beforeRollback', volume: volume.volume, chapter: n }, current);
             report.push(`回退前的整本世界书存成了「${snapshot}」`);

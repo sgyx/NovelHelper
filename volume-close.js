@@ -10,6 +10,7 @@ import { isLoreEntry } from './lore.js';
 import { leadingChapter } from './volume.js';
 import { FULL_CONTENT_FIELD } from './history.js';
 import { findMark } from './endmark.js';
+import { readJson } from './json-repair.js';
 
 export const MAX_RETIRE_CANDIDATES = 200;
 const EXCERPT = 120;
@@ -79,7 +80,11 @@ export function stripOutlinePrefix(content) {
 export function collectSummaries(volume, chat, textOf = message => message.mes) {
     const lines = [];
     const missing = [];
-    for (const card of volume.cards) {
+    // 章节卡和已存摘要的章号取并集：从中间重排过大纲、卡被换掉的章，摘要还在，不能因为没有卡就当这章不存在
+    const titles = new Map(volume.cards.map(card => [card.number, card.title]));
+    const numbers = new Set([...titles.keys(), ...Object.keys(volume.summaries ?? {}).map(Number).filter(Number.isInteger)]);
+    const cards = [...numbers].sort((a, b) => a - b).map(number => ({ number, title: titles.get(number) ?? '' }));
+    for (const card of cards) {
         if (card.number > volume.archivedThrough) continue;
         const saved = String(volume.summaries?.[card.number] ?? '').trim();
         if (saved) {
@@ -141,12 +146,9 @@ export function buildRetireRequest(book, chat, state, summariesText, textOf = me
 
 export function parseRetire(response, candidates) {
     const text = String(response ?? '');
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
     let data;
     try {
-        if (start < 0 || end <= start) throw new Error('no json');
-        data = JSON.parse(text.slice(start, end + 1));
+        data = readJson(text);
     } catch {
         throw new Error('模型没有返回可读取的退役名单，请重新生成。');
     }

@@ -246,3 +246,24 @@ describe('规划提示词对各类书都成立', async () => {
         }
     });
 });
+
+describe('新建世界书：条目容错', async () => {
+    const { proposedEntries } = await import('../book-workflow.js');
+
+    test('keywords 写成字符串时按分隔符拆开', () => {
+        const entries = proposedEntries(JSON.stringify({ foundation: '核心', outline: '', lore: [{ title: '张三', keywords: '张三、老张，三哥 / 张', content: '主角' }] }));
+        assert.deepEqual(entries.find(item => item.title === '张三').keys, ['张三', '老张', '三哥']);
+    });
+
+    test('单条缺标题或正文只跳过这一条，并记下跳过数', () => {
+        const entries = proposedEntries(JSON.stringify({ foundation: '核心', outline: '', lore: [{ title: '张三', keywords: [], content: '主角' }, { title: '李四' }, { content: '没名字' }] }));
+        assert.deepEqual(entries.map(item => item.title), ['核心设定', '张三']);
+        assert.equal(entries.skipped, 2);
+    });
+
+    test('字符串里原样换行、尾逗号也能读', () => {
+        const entries = proposedEntries('{"foundation":"第一行\n第二行","outline":"","lore":[],}');
+        assert.equal(entries[0].content, '第一行\n第二行');
+        assert.equal(entries.skipped, undefined);
+    });
+});

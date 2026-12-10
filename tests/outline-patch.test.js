@@ -169,9 +169,34 @@ describe('parseOutlineRevision', () => {
         assert.deepEqual([...revised.keys()], [5]);
     });
 
-    test('用【】写的标记不认（【】是收卷三大段的标记）', () => {
-        const { revised } = parseOutlineRevision('本卷完成：略\n【第4卷】\n新写法');
+    test('独占一行的【第N卷】也认（模型常把〔〕写成【】）；句子里的【第4卷】不认', () => {
+        assert.equal(parseOutlineRevision('本卷完成：略\n【第4卷】\n新写法').revised.get(4), '新写法');
+        assert.equal(parseOutlineRevision('本卷完成：按【第4卷】的安排推进。').revised.size, 0);
+    });
+
+    test('〔〕里带卷名、后面跟冒号的分隔行都认', () => {
+        const { note, revised } = parseOutlineRevision('本卷完成：略\n〔第三卷 转〕\n三\n〔第十二卷：风起〕：\n十二\n**〔第3卷〕**：\n再三');
+        assert.equal(note, '略');
+        assert.equal(revised.get(12), '十二');
+        assert.equal(revised.get(3), '再三');
+    });
+
+    test('忘了写分隔行、直接写卷标题时，按卷标题分段，不并进说明', () => {
+        const { note, revised, loose } = parseOutlineRevision('本卷完成：赵乾没死。\n## 第四卷 合\n新四卷');
+        assert.equal(note, '赵乾没死。');
+        assert.equal(revised.get(4), '## 第四卷 合\n新四卷');
+        assert.deepEqual(loose, [4]);
+    });
+
+    test('说明里「第三卷的决战推迟了」这种句子不当卷标题', () => {
+        const { note, revised } = parseOutlineRevision('本卷完成：略\n第三卷的决战推迟到第四卷');
         assert.equal(revised.size, 0);
+        assert.match(note, /第三卷的决战/);
+    });
+
+    test('说明过长时给提醒', () => {
+        const { warnings } = parseOutlineRevision(`本卷完成：${Array.from({ length: 10 }, (_, i) => `第 ${i} 行`).join('\n')}`);
+        assert.equal(warnings.length, 1);
     });
 
     test('没写「本卷完成：」时整段前文都是说明', () => {
@@ -475,5 +500,54 @@ describe('mergePlanOutline（规划后续卷）', () => {
         assert.match(result.text, /^\*\*第3卷\*\*$/m);
         // 不加粗的标题不受影响
         assert.match(mergePlanOutline('## 第1卷 风云\n甲', { volumes: [{ volume: 2, content: '乙' }] }, 0).text, /^## 第2卷$/m);
+    });
+});
+
+describe('卷标题识别收紧', () => {
+    test('「第一卷～第三卷：少年篇」这类范围写法不算标题', () => {
+        assert.equal(headingNumber('第一卷～第三卷：少年篇'), null);
+        assert.equal(headingNumber('## 第1卷-第3卷'), null);
+        assert.equal(headingNumber('## 第一卷 起'), 1);
+    });
+
+    test('Markdown 卷标题的总纲里，「第九卷伏笔：玉佩」这种正文短行不开新段', () => {
+        const split = splitOutline('## 第八卷 风\n八卷内容\n第九卷伏笔：玉佩\n## 第九卷 雨\n九卷内容');
+        assert.deepEqual(split.sections.map(section => [section.number, section.lines.length]), [[8, 3], [9, 2]]);
+    });
+
+    test('Markdown 总纲里加粗写的卷标题照样认', () => {
+        const split = splitOutline('## 第一卷 风\n内容\n**第二卷**\n内容');
+        assert.deepEqual(split.sections.map(section => section.number), [1, 2]);
+    });
+
+    test('纯文本总纲不加这道限制', () => {
+        const split = splitOutline('第一卷风起\n内容\n第二卷云涌\n内容');
+        assert.deepEqual(split.sections.map(section => section.number), [1, 2]);
+    });
+});
+
+describe('mergeOutline：分隔行走样', () => {
+    const OLD = '# 总纲\n## 第二卷 承\n二卷内容\n## 第三卷 转\n三卷内容\n## 第四卷 合\n四卷内容';
+
+    test('〔第三卷 转〕、【第4卷】都按卷替换，不贴进已完成的卷', () => {
+        const merged = mergeOutline(OLD, '本卷完成：赵乾没死。\n〔第三卷 转〕：\n新三卷\n【第4卷】\n新四卷', 2);
+        assert.deepEqual(merged.changed, [3, 4]);
+        assert.match(merged.text, /## 第二卷 承（已完成）\n二卷内容\n实际写成：赵乾没死。\n## 第三卷 转\n新三卷\n## 第四卷 合\n新四卷/);
+        assert.deepEqual(merged.warnings, []);
+    });
+
+    test('忘写分隔行：按卷标题替换并提醒', () => {
+        const merged = mergeOutline(OLD, '本卷完成：赵乾没死。\n## 第三卷 转\n新三卷', 2);
+        assert.deepEqual(merged.changed, [3]);
+        assert.equal(merged.warnings.length, 1);
+        assert.doesNotMatch(merged.text, /实际写成：[^\n]*新三卷/);
+    });
+
+    test('以本卷标题开头的说明并回「实际写成」', () => {
+        const merged = mergeOutline(OLD, '第二卷：如期完成，赵乾没死\n〔第3卷〕\n新三卷', 2);
+        assert.equal(merged.note, '如期完成，赵乾没死');
+        assert.deepEqual(merged.changed, [3]);
+        assert.deepEqual(merged.ignored, []);
+        assert.deepEqual(merged.warnings, []);
     });
 });

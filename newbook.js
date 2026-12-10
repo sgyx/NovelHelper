@@ -412,6 +412,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             outline,
             threads: data.threads,
         }));
+        if (specs.skipped) status.dataset.skipped = specs.skipped;
         renderMap(sections, map);
         lastMap = [...map.entries()];
         return specs;
@@ -427,6 +428,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             return;
         }
         clearPreview();
+        delete status.dataset.skipped;
         busy = true;
         refresh();
         try {
@@ -437,8 +439,10 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             renderRows(specs);
             renderSecrets();
             const dropped = Number(status.dataset.dropped) || 0;
+            const skipped = Number(status.dataset.skipped) || 0;
             delete status.dataset.dropped;
-            status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}`;
+            delete status.dataset.skipped;
+            status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}${skipped ? `有 ${skipped} 条人物或设定缺标题或正文，已跳过，需要的话重新生成或在世界书里补。` : ''}`;
             await saveState({ build: { source, specs: currentSpecs(), map: lastMap, at: Date.now() } });
         } catch (error) {
             status.textContent = error.message || '世界书生成失败，请重试。';
@@ -458,7 +462,10 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
         });
         assertWritingChat(chat, getContext());
-        const specs = fromBook ? supplementSpecs(proposedEntries(generated), existing) : proposedEntries(generated);
+        const proposed = proposedEntries(generated);
+        // 跳过的坏条目要让作者知道，不然少了人物也看不出来
+        if (proposed.skipped) status.dataset.skipped = proposed.skipped;
+        const specs = fromBook ? supplementSpecs(proposed, existing) : proposed;
         // 借设定时勾了「带上原作文风」：和续写一样加一条常驻的文风样本，清空就跳过
         if (borrowed?.styleSample) {
             specs.push({ title: STYLE_TITLE, keys: [], constant: true, content: `文风要点：${borrowed.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${borrowed.styleSample}` });

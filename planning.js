@@ -11,6 +11,7 @@ import { formatThreads, isThreadsTitle, readThreads } from './threads.js';
 import { isLoreEntry } from './lore.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { segmentedOutline, splitOutline } from './outline-patch.js';
+import { readJson } from './json-repair.js';
 
 const titleOf = entry => String(entry?.comment ?? '').trim();
 
@@ -87,12 +88,9 @@ function cleanKeys(list, title) {
 
 export function parsePlan(response, book) {
     const text = String(response ?? '');
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
     let data;
     try {
-        if (start < 0 || end <= start) throw new Error('no json');
-        data = JSON.parse(text.slice(start, end + 1));
+        data = readJson(text);
     } catch {
         throw new Error('模型没有返回可读取的规划结果，请重新整理。');
     }

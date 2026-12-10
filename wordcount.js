@@ -60,9 +60,17 @@ function plausible(value) {
     return Number.isFinite(value) && value >= MIN_WORDS && value <= MAX_WORDS ? value : null;
 }
 
+/**
+ * 认数字之前先归一：全角数字（６０００）NFKC 成半角，千分位逗号（6,000）去掉。
+ * 不归一时这两种写法认不出，大纲明明写了字数，界面却说「没写目标字数」，写本章也不注入篇幅要求。
+ */
+function prepNumbers(text) {
+    return String(text ?? '').normalize('NFKC').replace(/(\d)[,，](?=\d{3}(?!\d))/g, '$1');
+}
+
 /** 「字数｜约6000」这一栏：取第一个数字，带不带「字」都行。 */
 export function parseWords(text) {
-    const match = String(text ?? '').match(NUMBER_RE);
+    const match = prepNumbers(text).match(NUMBER_RE);
     return match ? plausible(toNumber(match[1])) : null;
 }
 
@@ -72,7 +80,7 @@ export function parseWords(text) {
  * 否则只有一个「N字」时才认 —— 出现好几个又没说哪个是全章（多半是各重场的配额），宁可不认也不瞎猜。
  */
 export function wordsFromScene(scene) {
-    const text = String(scene ?? '');
+    const text = prepNumbers(scene);
     const keyed = text.match(new RegExp(`(?:目标字数|总字数|全章|本章|合计|共计|总计|共)[^\\d零〇一二三四五六七八九十百千两万]{0,6}(${AR_NUMBER}|${CN_NUMBER})\\s*字`));
     if (keyed) return plausible(toNumber(keyed[1]));
     const all = [...text.matchAll(new RegExp(`(${AR_NUMBER}|${CN_NUMBER})\\s*字`, 'g'))]

@@ -7,11 +7,15 @@
 
 // 比对前去掉空白和标点：模型摘句时常把引号、省略号、全半角标点换掉，
 // 按原样逐字比会把大量真引用判成找不到，反而让「找不到」的提示失去意义。
-const STRIP_RE = /[\s　"'“”‘’「」『』《》〈〉()（）[\]【】{}<>,，.。!！?？;；:：、…—–\-·~～*_#|｜/\\]/g;
+const STRIP_RE = /[\s　"'“”‘’「」『』《》〈〉()（）[\]【】{}<>,，.。!！?？;；:：、…⋯‥—–\-·~～*_#|｜/\\]/g;
 
-/** 去掉空白和标点后的文字，只用来比对。 */
+/**
+ * 去掉空白和标点后的文字，只用来比对。
+ * 先做 NFKC：模型摘句时会把「3号房」写成「３号房」、半角字母写成全角，不归一就判成找不到，
+ * 条目改动因此默认不勾。
+ */
 export function normalizeForMatch(text) {
-    return String(text ?? '').replace(STRIP_RE, '');
+    return String(text ?? '').normalize('NFKC').replace(STRIP_RE, '');
 }
 
 // 去掉标点后不到 4 个字的摘句不算依据：「点头」「是」这种几乎在哪章都找得到，核对通过也说明不了什么。
@@ -22,7 +26,8 @@ export const MIN_QUOTE_CHARS = 4;
  * source 可以传 normalizeForMatch 过的文字（核对很多句时省得每句都重新处理一遍原文）。
  */
 export function quoteFound(quote, source, { normalized = false } = {}) {
-    const parts = String(quote ?? '').split(/…+|\.{3,}/).map(normalizeForMatch).filter(Boolean);
+    // ⋯（数学省略号）、‥（两点）也有模型拿来当省略号用
+    const parts = String(quote ?? '').split(/[…⋯‥]+|\.{3,}/).map(normalizeForMatch).filter(Boolean);
     if (parts.reduce((sum, part) => sum + [...part].length, 0) < MIN_QUOTE_CHARS) return false;
     const haystack = normalized ? source : normalizeForMatch(source);
     let from = 0;
@@ -71,17 +76,50 @@ export const EVIDENCE_LABELS = {
 };
 
 /**
- * 剧情状态的【变化依据】段：每行「变化｜原句」。原句可能带引号，也可能没有。
+ * 剧情状态的【变化依据】段：提示词要的是每行「变化｜原句」，但模型常写成「变化：「原句」」「变化——“原句”」，
+ * 或者一行给好几句「句1」「句2」。只认「｜」时这些整行都会被当成原句去核对，必然找不到，
+ * 假警报一多「找不到原句」这个提醒就没人信了。所以：
+ * - 先按第一个「｜/|」分开变化和原句；没有竖线时，有成对引号就以第一个引号为界，没有引号再按第一个「：/:/——」分；
+ * - 原句部分有成对引号（「」“”『』""）就逐对取，一对一行；没有就整段去掉首尾引号。
  * 写「无」或空段返回空数组。
  */
+const QUOTE_PAIR_RE = /「([^」\n]+)」|“([^”\n]+)”|『([^』\n]+)』|"([^"\n]+)"/g;
+const QUOTE_OPEN_RE = /[「“『"]/;
+
+function quotePairs(text) {
+    return [...text.matchAll(QUOTE_PAIR_RE)].map(match => (match[1] ?? match[2] ?? match[3] ?? match[4]).trim()).filter(Boolean);
+}
+
 export function parseChangeBasis(text) {
     const rows = [];
     for (const raw of String(text ?? '').split('\n')) {
         const line = raw.replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '').trim();
         if (!line || /^无[。.]?$/.test(line)) continue;
-        const split = line.match(/^(.*?)\s*[｜|]\s*(.+)$/);
-        const change = split ? split[1].trim() : '';
-        const quote = (split ? split[2] : line).trim().replace(/^[「“"『]+|[」”"』]+$/g, '').trim();
+        let change = '';
+        let rest = line;
+        const bar = line.match(/^(.*?)\s*[｜|]\s*(.+)$/);
+        if (bar) {
+            change = bar[1];
+            rest = bar[2];
+        } else if (quotePairs(line).length) {
+            const at = line.search(QUOTE_OPEN_RE);
+            change = line.slice(0, at);
+            rest = line.slice(at);
+        } else {
+            const sep = line.match(/^(.*?)\s*(?:——|[:：])\s*(.+)$/);
+            if (sep) {
+                change = sep[1];
+                rest = sep[2];
+            }
+        }
+        // 变化说明末尾残留的分隔符（「变化：」「变化——」）去掉
+        change = change.replace(/[\s:：—–-]+$/, '').trim();
+        const quotes = quotePairs(rest);
+        if (quotes.length) {
+            for (const quote of quotes) rows.push({ change, quote });
+            continue;
+        }
+        const quote = rest.trim().replace(/^[「“"『]+|[」”"』]+$/g, '').trim();
         if (quote) rows.push({ change, quote });
     }
     return rows;

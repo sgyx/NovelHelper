@@ -33,7 +33,9 @@ ${END_MARK}`;
  * 【变化依据】（0.11.0 起）只用来在弹窗里核对，不写进世界书；缺了不算格式错误，旧模型、旧预设照常能用。
  */
 export function splitArchive(text) {
-    const full = String(text ?? '');
+    // 模型常把标记写成「**【剧情状态】**」「## 【本章摘要】：」：行首的 #、*、> 和标记后的 *、冒号不去掉，
+    // 会原样写进世界书（剧情状态开头多一行 **，摘要以「：」开头）。规则和正文结尾的【定稿资料】（archive-tail.js）一致
+    const full = normalizeMarks(text);
     const basisAt = findMark(full, '【变化依据】', { last: true });
     const basis = basisAt >= 0 ? full.slice(basisAt + 6).trim() : '';
     const raw = basisAt >= 0 ? full.slice(0, basisAt) : full;
@@ -43,6 +45,11 @@ export function splitArchive(text) {
     if (summaryAt < 0) return { state: stateAt >= 0 ? raw.slice(stateAt + 6) : raw, summary: '', basis, marked };
     const state = raw.slice(stateAt >= 0 && stateAt < summaryAt ? stateAt + 6 : 0, summaryAt);
     return { state, summary: raw.slice(summaryAt + 6).trim(), basis, marked };
+}
+
+/** 行首标记两边的 Markdown 修饰和冒号去掉，只认这四个标记，正文里的其他【】不动 */
+export function normalizeMarks(text) {
+    return String(text ?? '').replace(/^[ \t#*>]*(【(?:剧情状态|本章摘要|变化依据|完)】)[ \t*：:]*/gm, '$1');
 }
 
 export function chapterFromHeading(text) {

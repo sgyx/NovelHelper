@@ -2,6 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     emptyRun, readRun, appendLog, parseVerdict, dropEchoLines, hasIssues, retryDelay, VERDICT_LABELS,
+    textKey, reviewFits, revisedFits, pendingStillOurs, sentKey,
 } from '../autopilot-logic.js';
 
 describe('readRun', () => {
@@ -146,5 +147,50 @@ describe('报错分类（Gemini 为主）', async () => {
         assert.equal(clampMaxErrors('3'), 3);
         assert.equal(clampMaxErrors(0), 1);
         assert.equal(clampMaxErrors(999), 50);
+    });
+});
+
+describe('审稿记录和正文绑定', () => {
+    test('textKey：同样的正文同样的指纹，改一个字就不同', () => {
+        assert.equal(textKey('第7章 风起\n正文'), textKey('第7章 风起\n正文'));
+        assert.notEqual(textKey('第7章 风起\n正文'), textKey('第7章 风起\n正问'));
+    });
+
+    test('审稿意见只对审的那一版有效；旧版本没记指纹的照旧认', () => {
+        const saved = { text: '意见', hash: textKey('旧稿') };
+        assert.equal(reviewFits(saved, '旧稿'), true);
+        assert.equal(reviewFits(saved, '重新生成的新稿'), false);
+        assert.equal(reviewFits({ text: '意见' }, '任意'), true);
+        assert.equal(reviewFits(undefined, '任意'), false);
+    });
+
+    test('「改过一轮」也跟着正文走；旧版本记的 true 照旧认', () => {
+        assert.equal(revisedFits(textKey('改后稿'), '改后稿'), true);
+        assert.equal(revisedFits(textKey('改后稿'), '回退后重写的稿'), false);
+        assert.equal(revisedFits(true, '任意'), true);
+        assert.equal(revisedFits(undefined, '任意'), false);
+    });
+});
+
+describe('pendingStillOurs', () => {
+    const instruction = '请写第10章。\n本章补充：无';
+    const pending = { kind: 'write', chapter: 10, baseLength: 3, sent: sentKey(instruction) };
+    const base = [{ is_user: false, mes: 'a' }, { is_user: true, mes: 'b' }, { is_user: false, mes: 'c' }];
+
+    test('末尾正是那次发送留下的指令和半截回复：可以删', () => {
+        assert.equal(pendingStillOurs([...base, { is_user: true, mes: instruction }, { is_user: false, mes: '半截' }], pending), true);
+        assert.equal(pendingStillOurs([...base, { is_user: true, mes: ` ${instruction} ` }], pending), true);
+    });
+
+    test('之后又写了几章、指令对不上、中间有隐藏消息：一条都不删', () => {
+        const later = [...base, { is_user: true, mes: instruction }, { is_user: false, mes: '第10章 正文' }, { is_user: true, mes: '写第11章' }, { is_user: false, mes: '第11章' }];
+        assert.equal(pendingStillOurs(later, pending), false);
+        assert.equal(pendingStillOurs([...base, { is_user: true, mes: '别的指令' }], pending), false);
+        assert.equal(pendingStillOurs([...base, { is_user: true, mes: instruction, is_system: true }], pending), false);
+    });
+
+    test('旧版本留下的 pending 没有指令指纹：不删', () => {
+        const { sent, ...old } = pending;
+        assert.equal(pendingStillOurs([...base, { is_user: true, mes: instruction }], old), false);
     });
 });

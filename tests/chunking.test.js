@@ -446,3 +446,49 @@ describe('借设定：borrowInstructions / parseBorrow / leakedNames / borrowMes
         assert.ok(text.includes('\n\n【核心机制】主神空间\n\n【新的题材与风格】\n\n【我的想法】\n'));
     });
 });
+
+describe('decode：零星坏字节', () => {
+    test('长 UTF-8 文本里有一个坏字节，仍按 UTF-8 读，不整本变乱码', () => {
+        const text = makeNovel(6);
+        const bytes = new TextEncoder().encode(text);
+        const broken = new Uint8Array(bytes.length + 1);
+        broken.set(bytes);
+        broken[bytes.length] = 0xE6; // 末尾截掉半个汉字
+        const result = decode(broken.buffer);
+        assert.equal(result.charset, 'UTF-8');
+        assert.ok(result.text.startsWith(text));
+    });
+
+    test('UTF-8 BOM 去掉', () => {
+        const bytes = new Uint8Array([0xEF, 0xBB, 0xBF, ...new TextEncoder().encode('林远')]);
+        assert.deepEqual(decode(bytes.buffer), { text: '林远', charset: 'UTF-8' });
+    });
+});
+
+describe('tailStart：番外不占「最后 n 章」', () => {
+    test('正文后面跟着完本感言和十几篇番外，从正文倒数第 n 章开始', () => {
+        let text = makeNovel(10);
+        text += '完本感言\n谢谢大家。\n\n';
+        for (let i = 1; i <= 12; i++) text += `番外${i} 小事\n　　一些日常。\n\n`;
+        const story = findChapters(text).filter(c => !/^(?:番外|完本感言)/.test(c.title));
+        assert.equal(tailStart(text, 3), story[7].pos);
+    });
+});
+
+describe('makeChunks：硬切的边界', () => {
+    test('不把代理对（扩展区生僻字）切开', () => {
+        const text = '𠀀'.repeat(5000);
+        const chunks = makeChunks(text, 3001);
+        for (const chunk of chunks) {
+            const code = text.charCodeAt(chunk.end - 1);
+            assert.ok(chunk.end === text.length || !(code >= 0xD800 && code <= 0xDBFF), `切在 ${chunk.end}`);
+        }
+        assert.equal(chunks.map(chunk => text.slice(chunk.start, chunk.end)).join(''), text);
+    });
+
+    test('标题后面紧跟一大段不换行的正文：不切出只有标题的一小段', () => {
+        const text = `第一章 开始\n${'字'.repeat(20000)}`;
+        const chunks = makeChunks(text, 8000);
+        assert.ok(chunks.every(chunk => chunk.chars > 100), chunks.map(chunk => chunk.chars).join(','));
+    });
+});

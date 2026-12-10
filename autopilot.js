@@ -27,7 +27,7 @@ import { buildRoutePicker } from './route-picker.js';
 import { keepAliveState, onKeepAliveChange, startKeepAlive, stopKeepAlive } from './keepalive.js';
 import {
     MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, RUN_KEY, VERDICT_LABELS, appendLog, clampMaxErrors, classifyError, dropEchoLines,
-    hasIssues, parseVerdict, quotaDelay, readRun, retryDelay,
+    hasIssues, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, textKey,
 } from './autopilot-logic.js';
 
 const STOP_NAME = 'NovelAutopilotStop';
@@ -143,8 +143,13 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         changed();
     }
 
+    /**
+     * 运行记录只改内存，跟下一次 saveRun 一起存：每次 saveMetadata 都要把整个聊天上传一遍，
+     * 一章写下来记十来条，卷写到后半手机上每章要传几十 MB。停下时 lastStop 那次保存会把它带上。
+     */
     async function log(text, tone = '', chapter = null) {
-        await saveRun({ log: appendLog(run.log, { text, tone, chapter }) });
+        run = { ...run, log: appendLog(run.log, { text, tone, chapter }) };
+        changed();
     }
 
     function sleep(seconds) {
@@ -211,7 +216,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         // 酒馆没连上接口时 generate 直接返回、什么都不发，只会表现成「模型没有回复」，这里先说清楚
         if (context.onlineStatus === 'no_connection') throw new RetryableError('酒馆显示没有连接到接口（顶部「API 连接」里点连接，或切一次连接配置）');
         const baseLength = context.chat.length;
-        await saveRun({ pending: { kind, chapter: card.number, baseLength } });
+        await saveRun({ pending: { kind, chapter: card.number, baseLength, sent: sentKey(text) } });
         let failure = null;
         mainBusy = true;
         const release = captureToasts();
@@ -251,8 +256,13 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const pending = run.pending;
         if (!pending) return;
         if (context.chat.length > pending.baseLength && !checkReply(context, pending.chapter, pending.baseLength).reply) {
-            await trimTo(pending.baseLength);
-            await log(`第 ${pending.chapter} 章上次${pending.kind === 'write' ? '写' : '改'}到一半停了，已删掉半截的消息重来`, 'warn', pending.chapter);
+            if (pendingStillOurs(context.chat, pending)) {
+                await trimTo(pending.baseLength);
+                await log(`第 ${pending.chapter} 章上次${pending.kind === 'write' ? '写' : '改'}到一半停了，已删掉半截的消息重来`, 'warn', pending.chapter);
+            } else {
+                // 之后对话又有了别的变化（手动写过、定稿过、回退过），对不上就一条都不删
+                await log(`第 ${pending.chapter} 章上次停在半路的记录已经对不上现在的对话，没有删任何消息`, 'warn', pending.chapter);
+            }
         }
         await saveRun({ pending: null });
     }
@@ -266,25 +276,26 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     async function reviewStep(volume, card, reply) {
         const key = String(card.number);
-        let saved = run.reviews[key];
+        // 审稿意见只对审的那一版正文有效：回退、手动重新生成之后正文换了，旧意见作废重审
+        let saved = reviewFits(run.reviews[key], reply.text) ? run.reviews[key] : null;
         if (!saved) {
             setPhase(card, '审稿');
             const result = await model(() => runReview(getContext(), target, reply.text, formatCard(volume, card), signal()));
             const verdict = parseVerdict(result.text);
             const cleaned = dropEchoLines(result.text, futureEchoes(result.text, result.futureSources));
-            saved = { text: cleaned.text, verdict, dropped: cleaned.dropped, at: new Date().toISOString() };
+            saved = { text: cleaned.text, verdict, dropped: cleaned.dropped, hash: textKey(reply.text), at: new Date().toISOString() };
             await saveRun({ reviews: { ...run.reviews, [key]: saved } });
             await log(`审稿：${VERDICT_LABELS[verdict]}${cleaned.dropped ? `；去掉了 ${cleaned.dropped} 行照抄后续章节卡的意见` : ''}`, verdict === 'rewrite' ? 'warn' : '', card.number);
         }
         if (saved.verdict === 'ok' || !hasIssues(saved.text)) {
-            await saveRun({ revised: { ...run.revised, [key]: true } });
+            await saveRun({ revised: { ...run.revised, [key]: textKey(reply.text) } });
             await log('审稿没有要改的，直接定稿', '', card.number);
             return;
         }
         setPhase(card, '按审稿意见修改');
         const text = await prepareMain(withChatExtra(revisionPrompt(saved.text, cardWords(card)), getPromptExtra(getContext(), 'revise')));
-        const { count } = await sendAndCheck('revise', card, text);
-        await saveRun({ revised: { ...run.revised, [key]: true } });
+        const { count, reply: revisedReply } = await sendAndCheck('revise', card, text);
+        await saveRun({ revised: { ...run.revised, [key]: textKey(revisedReply.text) } });
         await log(`已按审稿意见改完（约 ${count} 字）`, '', card.number);
     }
 
@@ -353,6 +364,11 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             batchFrom: batch?.from ?? null,
         });
         finalizeCache = null;
+        // 世界书写好了、本卷进度没记上：再跑一轮会把同一章重新定稿一遍（变化叠两次），只能停下让作者处理
+        if (!result.volumeSaved) {
+            await log(`定稿：${result.report.join('；')}`, 'warn', card.number);
+            throw new Error(`第 ${card.number} 章的定稿已写进世界书，但本卷进度没保存上，自动写作先停下。${result.report.at(-1)}`);
+        }
         // 定稿了就清掉这几章的审稿记录：以后回退到这章重写，新写的那版要重新审，不能被「审过了」跳过
         const reviews = { ...run.reviews };
         const revised = { ...run.revised };
@@ -420,7 +436,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         await recoverPending(context);
         const reply = latestChapterReply(getContext(), card.number);
         if (!reply) return void await writeStep(volume, card);
-        if (run.review && !run.revised[String(card.number)]) return void await reviewStep(volume, card, reply);
+        if (run.review && !revisedFits(run.revised[String(card.number)], reply.text)) return void await reviewStep(volume, card, reply);
         if (light) return void await markStep(volume, card);
         if (every > 1) return void await markWrittenStep(volume, card, every);
         await finalizeStep(volume, card, reply);
@@ -512,8 +528,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             setProgress(null);
             const reason = finished || stopReason || '已停止';
             try {
-                await saveRun({ lastStop: { reason, at: new Date().toISOString() } });
+                // 先记日志再存：log 只改内存，这次 saveRun 把整段运行记录一起写下去
                 await log(reason, finished ? '' : 'warn');
+                await saveRun({ lastStop: { reason, at: new Date().toISOString() } });
             } catch (error) {
                 console.warn('[novel-writing-workflow] 保存自动写作记录失败。', error);
             }

@@ -5,6 +5,7 @@
 // 和那边的区别：那边要的是查阅用的大纲，这里要的是续写资料，所以档案多一栏「文风要点」，
 // 最后也不合并成一份大纲，而是转成世界书条目、前情提要和剧情状态。
 import { parseNumber } from './volume.js';
+import { readJson } from './json-repair.js';
 
 export const MARK_OUTLINE = '〓本段大纲〓';
 export const MARK_ARCHIVE = '〓更新档案〓';
@@ -18,16 +19,27 @@ const LEARN_MIN_CAP = 30000;
 
 const wan = n => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n));
 
-/** 只认 UTF-8 / UTF-16 / GB18030（含 GBK），国内常见 txt 都能读对。 */
+/**
+ * 只认 UTF-8 / UTF-16 / GB18030（含 GBK），国内常见 txt 都能读对。
+ * 为什么不用「UTF-8 严格解码，失败就 GB18030」：网上下载的 UTF-8 txt 常在末尾截掉半个汉字或夹一两个坏字节，
+ * 严格解码会因为这一个字节把整本按 GB18030 解成乱码（「绗竴绔」），界面只显示「认出 0 章」，照跑就白花一整轮补档的钱。
+ * 所以按 UTF-8 宽松解码数替换符：只有零星几个（一本书里占比极低）仍按 UTF-8；多了才是真的 GBK 文件。
+ * 导入大纲（draft-dialog.js）也用这个，两处规则一致。
+ */
+const REPLACEMENT_RE = /\uFFFD/g;
+const countReplacements = text => (text.match(REPLACEMENT_RE) || []).length;
+
 export function decode(buffer) {
     const bytes = new Uint8Array(buffer);
     if (bytes[0] === 0xFF && bytes[1] === 0xFE) return { text: new TextDecoder('utf-16le').decode(buffer), charset: 'UTF-16LE' };
     if (bytes[0] === 0xFE && bytes[1] === 0xFF) return { text: new TextDecoder('utf-16be').decode(buffer), charset: 'UTF-16BE' };
-    try {
-        return { text: new TextDecoder('utf-8', { fatal: true }).decode(buffer), charset: 'UTF-8' };
-    } catch {
-        return { text: new TextDecoder('gb18030').decode(buffer), charset: 'GB18030' };
-    }
+    const utf8 = new TextDecoder('utf-8').decode(buffer);
+    const bad = countReplacements(utf8);
+    // 「≤3 个」只对够长的文本成立：短短一句 GBK 按 UTF-8 解也就两三个替换符，不加长度条件会被当成 UTF-8
+    if (!bad || bad / utf8.length < 0.0001 || (bad <= 3 && utf8.length >= 3000)) return { text: utf8, charset: 'UTF-8' };
+    const gb = new TextDecoder('gb18030').decode(buffer);
+    // GB18030 几乎什么字节都能映射，替换符一般比 UTF-8 少得多；两边都很多（多半不是文本文件）时取少的那个
+    return countReplacements(gb) <= bad ? { text: gb, charset: 'GB18030' } : { text: utf8, charset: 'UTF-8' };
 }
 
 /** 断点续跑用的书的指纹。不用 crypto.subtle：云酒馆走 http 时那不是安全上下文，取不到。 */
@@ -134,9 +146,11 @@ export function makeChunks(text, size, from = 0, firstIdx = 1) {
                 if (best < 0 || Math.abs(c.pos - want) < Math.abs(best - want)) best = c.pos;
             }
             if (best < 0 || best - s < even * 0.5) {
+                // 换行离段首太近（标题后面紧跟一大段不换行的正文时，落在标题行末尾）会切出只有几个字的一段，宁可硬切
+                const tooClose = at => at <= s || at - s < even * 0.3;
                 let nl = text.lastIndexOf('\n', want);
-                if (nl <= s) nl = text.lastIndexOf('\n', hi - 1);
-                e = nl > s ? nl + 1 : hi;
+                if (tooClose(nl)) nl = text.lastIndexOf('\n', hi - 1);
+                e = tooClose(nl) ? safeCut(text, hi) : nl + 1;
             } else {
                 e = best;
             }
@@ -153,10 +167,23 @@ export function makeChunks(text, size, from = 0, firstIdx = 1) {
     return chunks;
 }
 
-/** 方式 B 只补最后几章：从倒数第 n 章的标题处开始。认不出章节时退回最后 6 万字。 */
+/** 硬切时别把一对代理字符（扩展区生僻字、emoji）切开：孤立的半个字符发给接口可能被直接 400 拒掉 */
+function safeCut(text, at) {
+    const code = text.charCodeAt(at - 1);
+    return code >= 0xD800 && code <= 0xDBFF ? at - 1 : at;
+}
+
+/**
+ * 方式 B 只补最后几章：从故事正文倒数第 n 章的标题处开始。认不出章节时退回最后 6 万字。
+ * 番外、后记、完本感言不算章：书末跟着十几篇番外时，按全部标题数会从「番外3」开始补，
+ * 正文最后几章一章都没进档案，而续写的接续点（bookInfo）取的却是正文最后一章，两边对不上。
+ * 起点之后的番外照样在补档范围里（一直补到文末），只是不占「最后 n 章」的名额。
+ */
 export function tailStart(text, lastChapters) {
     const chapters = findChapters(text).filter(c => c.volume === null);
-    if (chapters.length) return chapters[Math.max(0, chapters.length - lastChapters)].pos;
+    const story = chapters.filter(c => !NON_STORY_RE.test(c.title));
+    const pool = story.length ? story : chapters;
+    if (pool.length) return pool[Math.max(0, pool.length - lastChapters)].pos;
     return Math.max(0, text.length - DEFAULT_CHUNK);
 }
 
@@ -323,12 +350,9 @@ style：原作的文风要点，200 字以内。
 /** 解析转成世界书的结果。不要求每个字段都有，缺的留空由用户在预览里补。 */
 export function parseContinuation(response) {
     const text = String(response ?? '');
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
     let data;
     try {
-        if (start < 0 || end <= start) throw new Error('no json');
-        data = JSON.parse(text.slice(start, end + 1));
+        data = readJson(text);
     } catch {
         throw new Error('模型没有返回可读取的世界书结构，请重新生成。');
     }

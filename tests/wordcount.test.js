@@ -144,3 +144,12 @@ describe('expandPrompt / compressPrompt', () => {
         for (const prompt of [expand, compress]) assert.ok(prompt.endsWith('之后只输出' + (prompt === expand ? '扩写' : '压缩') + '后的完整正文。'));
     });
 });
+
+describe('数字写法归一', () => {
+    test('千分位逗号和全角数字', () => {
+        assert.equal(parseWords('约6,000字'), 6000);
+        assert.equal(parseWords('约６０００字'), 6000);
+        assert.equal(parseWords('12，500'), 12500);
+        assert.equal(wordsFromScene('重场：对峙；全章约 6,000 字'), 6000);
+    });
+});

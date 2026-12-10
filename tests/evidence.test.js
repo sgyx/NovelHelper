@@ -145,3 +145,34 @@ describe('futureEchoes', () => {
         assert.deepEqual(futureEchoes('。，', future), []);
     });
 });
+
+describe('依据格式走样', () => {
+    test('全角数字、全角字母和半角等价；⋯ ‥ 也当省略号', () => {
+        assert.equal(quoteFound('他走进３号房', '他走进3号房，坐下。'), true);
+        assert.equal(quoteFound('ＡＢ组的人', 'AB组的人来了'), true);
+        assert.equal(quoteFound('林远在演武场上⋯⋯赵乾捂着胸口', SOURCE), true);
+        assert.equal(quoteFound('林远在演武场上‥赵乾捂着胸口', SOURCE), true);
+    });
+
+    test('「变化：「原句」」「变化——“原句”」', () => {
+        assert.deepEqual(parseChangeBasis('林远与赵乾结仇：「林远，你给我等着！」\n苏晴离开——“她转身走进了藏经阁。”'), [
+            { change: '林远与赵乾结仇', quote: '林远，你给我等着！' },
+            { change: '苏晴离开', quote: '她转身走进了藏经阁。' },
+        ]);
+    });
+
+    test('一行几对引号逐对拆开，各自核对', () => {
+        assert.deepEqual(parseChangeBasis('结仇｜「林远，你给我等着！」「恨恨道」'), [
+            { change: '结仇', quote: '林远，你给我等着！' },
+            { change: '结仇', quote: '恨恨道' },
+        ]);
+    });
+
+    test('没有引号时按第一个冒号或破折号分开', () => {
+        assert.deepEqual(parseChangeBasis('苏晴进藏经阁：她转身走进了藏经阁'), [{ change: '苏晴进藏经阁', quote: '她转身走进了藏经阁' }]);
+    });
+
+    test('变化说明里带引号、用竖线分隔时以竖线为准', () => {
+        assert.deepEqual(parseChangeBasis('林远得到「玄铁剑」｜「一掌击退赵乾」'), [{ change: '林远得到「玄铁剑」', quote: '一掌击退赵乾' }]);
+    });
+});

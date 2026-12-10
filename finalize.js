@@ -19,7 +19,7 @@ import { journalRecord } from './history.js';
 import { EVIDENCE_LABELS, checkEvidence, normalizeForMatch, parseChangeBasis, quoteFound } from './evidence.js';
 import { END_RULE, takeEnd } from './endmark.js';
 import { buildRoutePicker } from './route-picker.js';
-import { clearDraft, draftUsable, readDraft, saveDraft } from './finalize-draft.js';
+import { DRAFT_KEY, draftUsable, readDraft, saveDraft } from './finalize-draft.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -147,19 +147,15 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
     const context = getContext();
     assertSameChat(target, context);
     const current = await readBook(context, target.name);
-    assertSameChat(target, getContext());
+    const live = getContext();
+    assertSameChat(target, live);
     // 剧情状态被别处改过会在这里抛错，整次写回作废，不会出现「条目写了、状态没写」的半截状态。
     updateState(current, original, content, createWorldInfoEntry, setWIOriginalDataValue);
     const lore = applyLoreChanges(current, picked, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
-    await saveBook(context, target.name, current);
 
-    const report = [`已写回剧情状态${lore.applied.length ? `和 ${lore.applied.length} 个条目` : ''}`];
-    if (lore.skipped.length) report.push(`跳过：${lore.skipped.join('、')}`);
-
-    // 本卷数据：进度只前进不后退；摘要按章号存；旧状态进历史。
+    // 本卷数据（进度 / 摘要 / 撤销记录）在写世界书之前就算好：世界书一旦写成功，后面就不能再有会抛错的步骤，
+    // 否则界面报「失败」、世界书却已经改了，作者再点一次会把同一章的变化叠加两遍，回退也找不到撤销记录。
     const number = chapterNumberIn(chapterName);
-    const live = getContext();
-    assertSameChat(target, live);
     const volume = readVolume(live);
     // 一次定稿多章：摘要按章拆开存；撤销记录照常记在最后一章上，archivedBefore 就是这一批之前的进度，
     // 回退到这一批中间某章时按它退到这一批的起点（见 rollback.js）
@@ -169,7 +165,6 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
     const record = number === null ? null : journalRecord({
         chapter: number,
         archivedBefore: volume.archivedThrough,
-        summaryBefore: volume.summaries[number],
         stateBefore: original ? oldState : null,
         stateAfter: content,
         lore: lore.records,
@@ -182,40 +177,69 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
         stateHistory: oldState ? [...volume.stateHistory, { content: oldState, at: new Date().toISOString() }].slice(-STATE_HISTORY) : volume.stateHistory,
         journal: record ? [...volume.journal, record] : volume.journal,
     };
+
+    await saveBook(context, target.name, current);
+
+    // ---- 以下世界书已经写好，每一步失败都只记进报告，不再往外抛 ----
+    const report = [`已写回剧情状态${lore.applied.length ? `和 ${lore.applied.length} 个条目` : ''}`];
+    if (lore.skipped.length) report.push(`跳过：${lore.skipped.join('、')}`);
+    if (batch && Object.keys(summaries).length === 1 && summaries[batch.to] !== undefined) {
+        report.push(`摘要没能按章拆开，整段记在第 ${batch.to} 章上（收卷时第 ${batch.from}～${batch.to - 1} 章会显示没有摘要）`);
+    }
+    let volumeSaved = false;
+    // 写世界书要走网络，这段时间切了对话的话，updateChatMetadata 会写进别的对话：只能不写，告诉作者
+    const after = getContext();
+    if (!sameChat(target, after)) {
+        report.push(`对话已切换，本卷进度没记上（世界书里已是第 ${number ?? '?'} 章定稿后的状态）。回到这个对话后，在「本卷大纲」里把「已定稿至」改成第 ${next.archivedThrough} 章`);
+        return { report, skipped: lore.skipped, applied: lore.applied, volumeSaved, warning: true };
+    }
     try {
-        await writeVolume(live, next);
+        // 草稿和本卷数据一起改、一次保存：每次 saveMetadata 都要把整个聊天上传一遍，手机上很慢
+        after.updateChatMetadata({ [DRAFT_KEY]: null });
+        await writeVolume(after, next);
+        volumeSaved = true;
     } catch (error) {
-        report.push(`本卷进度未更新：${error.message}`);
+        report.push(`本卷进度未更新：${error.message}。回到「本卷大纲」里把「已定稿至」改成第 ${next.archivedThrough} 章`);
     }
 
     // 只在大纲已保存时隐藏：否则排纲那条回复也会被藏掉，而它此时还没有被注入。
     if (hide && number !== null) {
-        // 隐藏只是给消息打标记、不删，下标不变，几章挨个处理不会互相错位
-        for (let chapter = batch ? batch.from : number; chapter <= number; chapter++) {
-            const drafts = draftRangeFor(live.chat, chapter, message => messageText(live, message));
-            if (drafts) {
-                await hideChatMessageRange(drafts[0], drafts[1], false);
-                report.push(`已隐藏第 ${chapter} 章的旧版本`);
+        try {
+            const ranges = [];
+            // 隐藏只是给消息打标记、不删，下标不变，几章挨个处理不会互相错位
+            for (let chapter = batch ? batch.from : number; chapter <= number; chapter++) {
+                const drafts = draftRangeFor(after.chat, chapter, message => messageText(after, message));
+                if (drafts) ranges.push({ range: drafts, note: `已隐藏第 ${chapter} 章的旧版本` });
             }
-        }
-        if (!next.cards.length) {
-            report.push('本卷大纲未保存，暂不隐藏旧章节');
-        } else {
-            const end = hideEndFor(live.chat, number - keepChapters + 1, message => messageText(live, message));
-            if (end >= 0) {
-                await hideChatMessageRange(0, end, false);
-                report.push(`已隐藏第 ${number - keepChapters} 章及之前的消息`);
+            if (!next.cards.length) {
+                report.push('本卷大纲未保存，暂不隐藏旧章节');
+            } else {
+                const end = hideEndFor(after.chat, number - keepChapters + 1, message => messageText(after, message));
+                if (end >= 0) ranges.push({ range: [0, end], note: `已隐藏第 ${number - keepChapters} 章及之前的消息` });
             }
+            for (const { range, note } of ranges) {
+                // hideChatMessageRange 作用于当前对话：每次之前都确认没切走，切走了宁可不藏
+                if (!sameChat(target, getContext())) {
+                    report.push('对话已切换，旧章节没有隐藏');
+                    break;
+                }
+                await hideChatMessageRange(range[0], range[1], false);
+                report.push(note);
+            }
+        } catch (error) {
+            report.push(`隐藏旧章节失败：${error.message}`);
         }
     }
+    return { report, skipped: lore.skipped, applied: lore.applied, volumeSaved, warning: !volumeSaved || report.some(line => line.startsWith('隐藏旧章节失败')) };
+}
 
-    // 写回了就不再需要草稿；清不掉也无妨（剧情状态已变，下次打开会判定为过期），不影响这次写回
+function sameChat(target, context) {
     try {
-        await clearDraft(live);
-    } catch (error) {
-        console.warn('[novel-writing-workflow] 清除定稿草稿失败。', error);
+        assertSameChat(target, context);
+        return true;
+    } catch {
+        return false;
     }
-    return { report, skipped: lore.skipped, applied: lore.applied };
 }
 
 /** batch：{ from, to } 时一次定稿多章（设置里的定稿频率），initialText 是这几章接在一起的正文 */
@@ -665,11 +689,11 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
                 content: row.field.value.trim(),
                 keys: row.keys ? row.keys.value.split(/[、,，\s]+/).map(key => key.trim()).filter(Boolean) : row.change.keys,
             })).filter(change => change.content);
-            const { report, skipped } = await writeFinalize(getContext, {
+            const { report, skipped, warning } = await writeFinalize(getContext, {
                 target, original, oldState, chapterName: chapter.value, content, summary: summary.value, picked, hide: hideBox.checked, keepChapters, batchFrom: batch?.from ?? null,
             });
             finished = true;
-            notice(report.join('；'), skipped.length ? 'warning' : 'success');
+            notice(report.join('；'), skipped.length || warning ? 'warning' : 'success');
             saving = false;
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         } catch (error) {

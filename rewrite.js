@@ -15,7 +15,7 @@ import { applyLoreChanges, diffSentences, isLoreEntry } from './lore.js';
 import { findProfile, runTask } from './llm.js';
 import { bookRegistry, getLimit, getRoute, recordMerge } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
-import { emptyVolume, readVolume, writeVolume } from './volume.js';
+import { VOLUME_KEY, emptyVolume, readVolume, writeVolume } from './volume.js';
 import { latestChapterReply } from './textfilter.js';
 import { endingOf, findByTitle, reviewTitle } from './volume-close.js';
 import { stamp, stripSnapshotInfo, volumeEndLabel } from './history.js';
@@ -26,6 +26,35 @@ import {
 import {
     bookNames, deleteBook, findVolumeEnd, markLaterStale, readSnapshot, saveBookData, saveSnapshot, writeNewBook,
 } from './snapshot.js';
+
+/** 有没有对话还在用这份工作副本（没放弃的重写对话）。读不到对话列表时当作在用：宁可挡住也不删错 */
+async function copyInUse(context, work) {
+    try {
+        const character = context.characters[context.characterId];
+        const response = await fetch('/api/characters/chats', {
+            method: 'POST',
+            headers: context.getRequestHeaders(),
+            body: JSON.stringify({ avatar_url: character.avatar, metadata: true }),
+        });
+        if (!response.ok) return true;
+        const data = await response.json();
+        const chats = Array.isArray(data) ? data : Object.values(data ?? {});
+        if (!chats.some(chat => chat && 'chat_metadata' in chat)) return true;
+        return chats.some(chat => {
+            const rewrite = chat?.chat_metadata?.[VOLUME_KEY]?.rewrite;
+            return rewrite?.work === work && !rewrite.abandoned;
+        });
+    } catch {
+        return true;
+    }
+}
+
+async function confirmPopup(context, text) {
+    if (typeof context.callGenericPopup === 'function' && context.POPUP_TYPE) {
+        return Boolean(await context.callGenericPopup(text, context.POPUP_TYPE.CONFIRM));
+    }
+    return window.confirm(text);
+}
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -91,7 +120,14 @@ export async function showRewriteDialog({ getContext, notice, target }) {
     const book = target.name;
     const names = await bookNames(context);
     const work = workBookName(book, k);
-    if (names.includes(work)) throw new Error(`已经有工作副本「${work}」：到它的重写对话里继续或合并；要重来，先在那个对话里放弃重写。`);
+    if (names.includes(work)) {
+        if (await copyInUse(context, work)) throw new Error(`已经有工作副本「${work}」：到它的重写对话里继续或合并；要重来，先在那个对话里放弃重写。`);
+        // 没有任何对话在用这份副本：上次「开始重写」复制完副本、新对话却没开成（或没绑上）留下的。
+        // 不处理的话会一直被上面那句挡住，而它说的重写对话根本不存在
+        const ok = await confirmPopup(context, `发现上次开始重写时中途失败留下的工作副本「${work}」，没有任何对话在用它。删掉它重新开始？`);
+        if (!ok) throw new Error(`没有删除「${work}」。要重写第 ${k} 卷，需要先删掉这份残留的工作副本。`);
+        await deleteBook(context, work);
+    }
     const stateLimit = getLimit(context, 'stateLimit');
     const recapLimit = getLimit(context, 'recapLimit');
 
@@ -245,6 +281,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
         busy = true;
         refresh();
         let opened = false;
+        let copied = false;
         try {
             const live = getContext();
             assertSameChat(target, live);
@@ -253,6 +290,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
             const data = stripSnapshotInfo(start.data);
             assertNovelBook(data);
             await writeNewBook(live, work, data);
+            copied = true;
             const rewrite = {
                 source: book, volume: k, mode: mode(), work, startSnapshot: start.name,
                 targetEnd: mode() === 'keep' ? targetField.value.trim() : '',
@@ -278,7 +316,18 @@ export async function showRewriteDialog({ getContext, notice, target }) {
             notice(`已开重写对话，绑定工作副本「${work}」。点「开卷排纲」开始重写第 ${k} 卷。`, 'success');
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         } catch (error) {
-            status.textContent = opened ? `新对话已创建。${error.message}` : error.message || '开始重写失败。';
+            // 副本建好了、新对话没开成：删掉副本，不然下次会被「已经有工作副本」挡住
+            let cleanup = '';
+            if (copied && !opened) {
+                try {
+                    await deleteBook(getContext(), work);
+                } catch {
+                    cleanup = `（工作副本「${work}」没删掉，下次开始重写时会提示清理）`;
+                }
+            }
+            status.textContent = opened
+                ? `新对话已创建，但没能设好：${error.message}。回到原来的卷对话重新点「重写本卷」，会提示清掉这次留下的工作副本。`
+                : `${error.message || '开始重写失败。'}${cleanup}`;
         } finally {
             busy = false;
             refresh();

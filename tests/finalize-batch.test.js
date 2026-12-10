@@ -38,6 +38,23 @@ describe('一次定稿多章', () => {
         assert.deepEqual(batchSummaries('', 5, 7), {});
     });
 
+    test('分章摘要加粗、带卷号、列表符号都能拆开', () => {
+        assert.deepEqual(batchSummaries('**第5章**：甲\n第二卷第6章：乙\n- 第7章｜丙', 5, 7), { 5: '甲', 6: '乙', 7: '丙' });
+        assert.deepEqual(batchSummaries('### 第五章：甲\n**第六章：乙**', 5, 6), { 5: '甲', 6: '乙' });
+    });
+
+    test('chapterTexts：后来的回复比已有版本短一半以上时不顶掉正文', () => {
+        const body = `第5章 风起\n${'正文'.repeat(300)}`;
+        const chat = [
+            { is_user: false, mes: body },
+            { is_user: true, mes: '这章怎么样' },
+            { is_user: false, mes: '第5章 风起\n挺好' },
+        ];
+        assert.equal(chapterTexts(chat, 5, 5)[0].text, body);
+        const rewritten = `第5章 风起\n${'新稿'.repeat(250)}`;
+        assert.equal(chapterTexts([...chat, { is_user: false, mes: rewritten }], 5, 5)[0].text, rewritten);
+    });
+
     test('取这几章的正文：同一章取最后一版，隐藏的也算，排卡回复不算', () => {
         const chat = [
             { is_user: true, mes: '写第5章' },

@@ -288,6 +288,11 @@ export async function showClosingDialog({ getContext, notice, target }) {
                         notes.push(`第 ${merged.shrunk.join('、')} 卷的新写法比原来短了四成以上，可能丢了内容，请对照下方对比核对`);
                         outlineWarn = true;
                     }
+                    // 模型没写〔第N卷〕分隔行、按卷标题认出来的段，或者「本卷完成」说明写得太长：内容没丢，但要人看一眼
+                    if (merged.warnings?.length) {
+                        notes.push(...merged.warnings);
+                        outlineWarn = true;
+                    }
                     outlineNote = `${notes.join('；')}。勾选后才写入。`;
                 } else {
                     fill(outline, parts.outline, oldOutline);

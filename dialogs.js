@@ -3,7 +3,7 @@ import { FINALIZE_EVERY, LIMITS, finalizeEvery, getLimit, getSettings, saveLimit
 import { buildRoutePicker, describeMainModel } from './route-picker.js';
 import { buildPromptPage } from './prompt-dialog.js';
 import {
-    applyInjection, mergeCards, nextCard, outlineText, parseOutline, readVolume, volumeNumberIn, writeVolume,
+    applyInjection, mergeCards, nextCard, outlineText, parseOutline, progressThrough, readVolume, volumeNumberIn, writeVolume,
 } from './volume.js';
 import { activeChat } from './world-state.js';
 import { cardWords } from './wordcount.js';
@@ -48,7 +48,7 @@ function mergedOutline(base, parsed) {
         goal: parsed.goal || base.goal,
         style: parsed.style || base.style,
         arrange: parsed.arrange || base.arrange,
-        cards: mergeCards(base.cards, parsed.cards, base.archivedThrough),
+        cards: mergeCards(base.cards, parsed.cards, progressThrough(base)),
     };
 }
 
@@ -153,9 +153,13 @@ export async function showOutlineDialog(getContext, notice) {
             if (now.avatar !== chat.avatar || now.chatId !== chat.chatId) throw new Error('对话已切换，请在卷对话里重新打开本卷大纲。');
             // 合并而不是整体替换：摘要和剧情状态历史也存在这里，改大纲不能把它们抹掉。
             const before = readVolume(live);
-            const merged = { ...before, ...volume, cards: mergeCards(before.cards, volume.cards, volume.archivedThrough) };
+            // 「已定稿至」只在作者真的改了这一栏时才写：弹窗开着的时候进度可能已经往前走了（定稿、自动写作），
+            // 拿打开时预填的旧值写回去会把进度退回去，下一章又从已定稿的那章开始
+            const editedArchived = volume.archivedThrough !== saved.archivedThrough;
+            const merged = { ...before, ...volume, archivedThrough: editedArchived ? volume.archivedThrough : before.archivedThrough };
             // 手动改了「已定稿至第几章」：写完没定稿的进度跟着它走，不然改小了以后下一章还停在原来写到的地方
-            if (volume.archivedThrough !== before.archivedThrough) merged.writtenThrough = volume.archivedThrough;
+            if (editedArchived) merged.writtenThrough = volume.archivedThrough;
+            merged.cards = mergeCards(before.cards, volume.cards, progressThrough(merged));
             // 重排的大纲存进来了，「下一步」不再提示重排
             if (merged.replanFrom && merged.cards.some(card => card.number === merged.replanFrom)) merged.replanFrom = null;
             await writeVolume(live, merged);

@@ -3,6 +3,7 @@ import { METADATA_KEY } from './st-api.js';
 import { activeChat } from './world-state.js';
 import { readVolume, writeVolume } from './volume.js';
 import { splitDraft } from './draft.js';
+import { decode } from './chunking.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -19,18 +20,11 @@ const MODE_NOTES = {
 };
 
 /**
- * 读文本文件。先按 UTF-8 解，出现乱码替换符再试 GBK：国内常见的 txt 大纲多是 GBK 存的，
- * 直接按 UTF-8 读会整篇乱码，作者还以为是文件坏了。
+ * 读文本文件。编码识别和「续写已有小说」共用 chunking.js 的 decode：
+ * 国内常见的 txt 大纲多是 GBK 存的，记事本存成「Unicode」的是 UTF-16，两处各写一套规则迟早不一致。
  */
 export async function readTextFile(file) {
-    const buffer = await file.arrayBuffer();
-    const utf8 = new TextDecoder('utf-8').decode(buffer);
-    if (!utf8.includes('\uFFFD')) return utf8.replace(/^\uFEFF/, '');
-    try {
-        return new TextDecoder('gbk').decode(buffer);
-    } catch {
-        return utf8;
-    }
+    return decode(await file.arrayBuffer()).text.replace(/^\uFEFF/, '');
 }
 
 /** 第一个一级标题或文件名当书名候选 */

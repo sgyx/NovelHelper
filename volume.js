@@ -53,12 +53,34 @@ export function volumeNumberIn(text) {
     return match ? parseNumber(match[1]) : null;
 }
 
-/** 回复开头是不是章节标题（允许 Markdown 标题、加粗、「第二卷」前缀）。返回章号或 null。 */
+// 「第7章」后面紧跟这些字的是在说这一章（「第7章的节奏有点赶」「第7章写得不错」），不是标题。
+// 只收虚词和标点：「第7章中秋」这种不带分隔的真标题宁可认成标题，漏认正文比把讨论当正文代价大
+const NOT_TITLE_NEXT = /^[的得了是也还都就写，,。、？?！!]/;
+// 句号不会出现在标题里；问号、叹号标题里也有（「第7章 你是谁？」），但那时「章」后面总有空格或冒号隔开，
+// 「第7章有什么问题？」这种紧贴着的才是在提问
+const FULL_STOP = /。/;
+const EXCLAIM = /[？?！!]/;
+const TITLE_GAP = /^[\s:：*、.．-]/;
+
+/**
+ * 回复开头是不是章节标题（允许 Markdown 标题、加粗、「第二卷」前缀）。返回章号或 null。
+ * 只看前三行里第一个以「第N章」开头的行，而且这一行得像标题：短、没有句末标点、「章」后面不是「的」这类虚词。
+ * 不这样卡的话，聊天里一句「第7章有点赶……」会被当成第 7 章的一个版本，定稿时把真正的正文藏掉。
+ */
 export function leadingChapter(text) {
-    const head = String(text ?? '').trimStart().split('\n', 3).join('\n');
+    const lines = String(text ?? '').trimStart().split('\n', 3);
     // 后面紧跟「｜」的是章节卡（「第13章｜大比开幕」），不是正文标题：排纲回复的第三行常常就是第一张卡
-    const match = head.match(new RegExp(`^\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*(?:第\\s*${NUMBER}\\s*卷\\s*)?第\\s*(${NUMBER})\\s*章(?!\\s*[｜|])`, 'm'));
-    return match ? parseNumber(match[1]) : null;
+    const re = new RegExp(`^\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*(?:第\\s*${NUMBER}\\s*卷\\s*)?第\\s*(${NUMBER})\\s*章(?!\\s*[｜|])`);
+    for (const line of lines) {
+        const match = line.match(re);
+        if (!match) continue;
+        const rest = line.slice(match[0].length);
+        const plain = line.replace(/[*#]/g, '').trim();
+        if (NOT_TITLE_NEXT.test(rest) || FULL_STOP.test(plain) || [...plain].length > 50) return null;
+        if (EXCLAIM.test(plain) && rest && !TITLE_GAP.test(rest)) return null;
+        return parseNumber(match[1]);
+    }
+    return null;
 }
 
 function cleanLine(line) {
@@ -263,11 +285,12 @@ export function batchSummaries(text, from, to) {
     const result = {};
     let current = null;
     for (const line of String(text ?? '').split('\n')) {
-        const match = line.match(new RegExp(`^\\s*[-*•]?\\s*(?:第\\s*(${NUMBER})\\s*章)\\s*[｜|:：]?\\s*(.*)$`));
+        // 模型常把章号加粗、加列表符号，或照着定稿章节名带上卷号（「第二卷第5章：」），这些都要认
+        const match = line.match(new RegExp(`^[\\s*#>•-]*(?:第\\s*${NUMBER}\\s*卷\\s*)?第\\s*(${NUMBER})\\s*章[\\s*]*[｜|:：]?[\\s*]*(.*)$`));
         const number = match ? parseNumber(match[1]) : null;
         if (number !== null && number >= from && number <= to) {
             current = number;
-            result[current] = match[2].trim();
+            result[current] = match[2].replace(/\*\*/g, '').trim();
         } else if (current !== null && line.trim()) {
             result[current] = `${result[current]}\n${line.trim()}`.trim();
         }
@@ -283,7 +306,10 @@ export function chapterTexts(chat, from, to, textOf = message => message.mes) {
         if (message.is_user) continue;
         const text = String(textOf(message) ?? '');
         const number = leadingChapter(text);
-        if (number !== null && number >= from && number <= to && !parseOutline(text).cards.length) chapters.set(number, text);
+        if (number === null || number < from || number > to || parseOutline(text).cards.length) continue;
+        // 后来的版本比已有的短一半以上，多半是聊这一章的回复而不是重写稿，不拿它顶掉正文
+        const before = chapters.get(number);
+        if (!before || text.length >= before.length / 2) chapters.set(number, text);
     }
     return [...chapters.entries()].sort((a, b) => a[0] - b[0]).map(([number, text]) => ({ number, text }));
 }
@@ -378,10 +404,12 @@ export function injectionText(volume, extra = '') {
  * 保存大纲时和旧卡合并：从第 N 章起重排的回复只有第 N 章往后的卡，
  * 前面已定稿的卡要留着 —— 收卷写卷回顾按卡取各章摘要，进度显示也按卡数算。
  */
-export function mergeCards(oldCards, newCards, archivedThrough) {
+export function mergeCards(oldCards, newCards, through) {
     if (!newCards.length) return oldCards;
     const start = Math.min(...newCards.map(card => card.number));
-    const kept = (oldCards ?? []).filter(card => card.number < start && card.number <= archivedThrough);
+    // through 要传 progressThrough（写完没定稿的也算）：攒几章一起定稿时第 6～8 章写完还没定稿，
+    // 这时从第 9 章重排，只按已定稿留卡会把 6～8 章的卡丢掉，收卷时这几章的摘要就静默缺了
+    const kept = (oldCards ?? []).filter(card => card.number < start && card.number <= through);
     return [...kept, ...newCards].sort((a, b) => a.number - b.number);
 }
 

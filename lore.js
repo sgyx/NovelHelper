@@ -5,6 +5,7 @@
 import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { evidenceList } from './evidence.js';
 import { RECENT_MARK, importedUids, splitRecent, withRecent } from './wb-check.js';
+import { readJson } from './json-repair.js';
 
 export const MAX_CANDIDATES = 30;
 export const ENTRY_LIMIT = 300;
@@ -112,12 +113,9 @@ function cleanKeywords(list, title) {
  */
 export function parseLoreResponse(response, candidates, book) {
     const text = String(response ?? '');
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
     let data;
     try {
-        if (start < 0 || end <= start) throw new Error('no json');
-        data = JSON.parse(text.slice(start, end + 1));
+        data = readJson(text);
     } catch {
         throw new Error('模型没有返回可读取的条目更新，请重新生成。');
     }

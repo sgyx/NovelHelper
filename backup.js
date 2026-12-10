@@ -1,7 +1,8 @@
 // 「备份与恢复」弹窗：把一本书的世界书（含快照、重写副本）、全部讨论和卷对话、合并记录打包成一个 json 文件，
 // 换电脑、换酒馆、误删世界书时用它整本恢复。哪些东西算这本书的、文件格式和校验见 backup-data.js。
-import { METADATA_KEY, updateWorldInfoList, worldInfoCache } from './st-api.js';
+import { METADATA_KEY, updateWorldInfoList } from './st-api.js';
 import { activeBook, worldRequest } from './world-state.js';
+import { saveBookData } from './snapshot.js';
 import { bookRegistry, getSettings } from './settings.js';
 import {
     backupFileName, baseBookName, buildBackup, chatFileName, describeBackup, parseBackup, relatedBookNames, relatedChats, restoreConflicts,
@@ -113,8 +114,9 @@ async function restoreBook(getContext, backup, onProgress) {
     try {
         for (const [index, item] of backup.worldBooks.entries()) {
             onProgress(`正在写入世界书 ${index + 1}/${backup.worldBooks.length}…`);
-            await worldRequest(context, 'edit', { name: item.name, data: item.data });
-            worldInfoCache.set(item.name, item.data);
+            // 要走 saveBookData（顺带刷新酒馆的世界书编辑器）：编辑器正开着这本书时，它手里还是恢复前的旧对象，
+            // 之后在编辑器里随手改一个字段就会把旧版本整本存回去，恢复等于白做
+            await saveBookData(context, item.name, item.data);
             done.push(`世界书「${item.name}」`);
         }
         try {

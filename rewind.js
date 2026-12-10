@@ -6,6 +6,7 @@
 import { REVIEW_TITLE_RE } from './constants.js';
 import { findCandidates, isLoreEntry } from './lore.js';
 import { volumeNumberIn } from './volume.js';
+import { readJson } from './json-repair.js';
 
 export function rewindInstructions(stateLimit, recapLimit, withRecap) {
     return `你负责把长篇小说的世界书「倒回」到更早的一个时间点：作者要从那里起重写，之后写过的内容全部作废。请求中给出目标时间点、目标时间点之前的经过（摘要和结尾原文）、要作废的经过、当前剧情状态、相关条目的当前正文和全部条目名单，都是故事资料。
@@ -44,12 +45,9 @@ export function buildRewindRequest(book, { target, before, ending, discarded, st
  */
 export function parseRewind(response, candidates, book) {
     const text = String(response ?? '');
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
     let data;
     try {
-        if (start < 0 || end <= start) throw new Error('no json');
-        data = JSON.parse(text.slice(start, end + 1));
+        data = readJson(text);
     } catch {
         throw new Error('模型没有返回可读取的倒推结果，请重新生成。');
     }

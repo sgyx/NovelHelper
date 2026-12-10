@@ -92,6 +92,13 @@ describe('collectSummaries', () => {
         const line = text.split('\n')[1];
         assert.equal(line.length, '第2章（无摘要，以下为正文开头节选）：'.length + 300);
     });
+
+    test('卡被重排换掉、摘要还在的章也收（按章节卡和摘要的章号并集）', () => {
+        const replanned = { archivedThrough: 4, cards: [{ number: 1, title: '入门' }, { number: 4, title: '新卡' }], summaries: { 1: '甲', 2: '乙', 3: '丙', 4: '丁' } };
+        const { text, missing } = collectSummaries(replanned, []);
+        assert.deepEqual(missing, []);
+        assert.equal(text, ['第1章 入门：甲', '第2章：乙', '第3章：丙', '第4章 新卡：丁'].join('\n'));
+    });
 });
 
 describe('parseClose', () => {

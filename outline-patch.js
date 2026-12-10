@@ -10,17 +10,35 @@ const NUMBER = '[\\d零〇一二三四五六七八九十百千两]+';
 // 卷标题行：行首（允许 Markdown 标题、加粗、括号）就是「第N卷」，整行不长，也不以句号收尾。
 // 正文里以「第三卷……」开头的句子一般更长或以句号结束，不会被当成标题。
 const HEAD_RE = new RegExp(`^[ \\t#*>【\\[（(「]*第\\s*(${NUMBER})\\s*卷`);
-// 模型输出里「要改这一卷」的分隔行。用〔〕而不是【】：【】是收卷回复里三大段的标记，混用会拆错
-const PATCH_RE = new RegExp(`^[ \\t#*>]*〔\\s*第\\s*(${NUMBER})\\s*卷\\s*〕[ \\t*]*$`, 'm');
+// 模型输出里「要改这一卷」的分隔行。插件发出去的是〔第N卷〕（不用【】：【】是收卷回复里三大段的标记）。
+// 但模型常顺手在〔〕里带上卷名（〔第三卷 转〕〔第十二卷：风起〕）、后面跟冒号，或者写成独占一行的【第N卷】；
+// 认不出时整段新写法会被当成「本卷完成」的说明，贴进已完成的那一卷，以后再也改不动，所以都要认。
+// 独占一行的【第N卷】不会和三大段标记（【卷回顾】【前情提要】【总纲修订】）混：那几个是按名字找的。
+const PATCH_RE = new RegExp(`^[ \\t#*>]*(?:〔\\s*第\\s*(${NUMBER})\\s*卷[^〕\\n]{0,30}〕|【\\s*第\\s*(${NUMBER})\\s*卷\\s*】)[ \\t*:：]*$`);
+// 「第一卷～第三卷：少年篇」是几卷合起来的说明，不是第一卷的标题；当成标题会把真正的「## 第一卷」挤成续行
+const RANGE_RE = new RegExp(`^[ \\t#*>【\\[（(「]*第\\s*${NUMBER}\\s*卷\\s*[～~至到—–-]+\\s*第?\\s*${NUMBER}\\s*卷`);
+// 「像标题」：卷号后面紧跟行尾、空白或标点，而不是接着说话（「第九卷伏笔：玉佩」「第三卷的决战推迟了」）
+const TITLE_LIKE_RE = new RegExp(`^[ \\t#*>【\\[（(「]*第\\s*${NUMBER}\\s*卷(?:$|[\\s:：、·.,，*】\\]）)」｜|（(—–-])`);
+// 「本卷完成」说明超过这么多行，多半是混进了没认出来的分卷新写法，要提醒作者看一眼
+const NOTE_MAX_LINES = 8;
+
+/** 分隔行的卷号；不是分隔行返回 null */
+export function patchNumber(line) {
+    const match = String(line ?? '').match(PATCH_RE);
+    return match ? parseNumber(match[1] ?? match[2]) : null;
+}
 
 export function headingNumber(line) {
     const text = String(line ?? '').trim();
     if (!text || [...text].length > 60 || /[。！？…]$/.test(text)) return null;
     // 「第8卷之后：待定」是收尾说明，不是卷标题；当成标题会切出一个不存在的第 8 卷
     if (new RegExp(`^[ \\t#*>]*第\\s*${NUMBER}\\s*卷之后`).test(text)) return null;
+    if (RANGE_RE.test(text)) return null;
     const match = text.match(HEAD_RE);
     return match ? parseNumber(match[1]) : null;
 }
+
+const titleLike = line => TITLE_LIKE_RE.test(String(line ?? '').trim());
 
 /**
  * 按卷标题切开总纲。返回 { head, sections: [{ number, lines }] }，head 是第一个卷标题之前的部分（全书主线、设定等）。
@@ -31,8 +49,14 @@ export function splitOutline(text) {
     const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
     const head = [];
     const sections = [];
+    // 总纲用 Markdown 标题写卷名时，正文里「第九卷伏笔：玉佩」这种短行也像标题，会提前开出第 9 段，
+    // 之后整段替换第 9 卷就会把真正的「## 第九卷」连同夹在中间的第 8 卷内容一起换掉。
+    // 所以有 Markdown 卷标题的总纲里，不是 Markdown 标题的行还得「像标题」（卷号后面紧跟空白或标点）才算。
+    // 纯文本总纲不加这道限制：那种总纲里卷标题本来就没有统一样式，收紧了反而切不开。
+    const markdown = lines.some(line => headingNumber(line) !== null && mdLevel(line) !== null);
     for (const line of lines) {
-        const number = headingNumber(line);
+        let number = headingNumber(line);
+        if (number !== null && markdown && mdLevel(line) === null && !titleLike(line)) number = null;
         const current = sections.at(-1);
         if (number !== null && (!current || number > current.number)) sections.push({ number, lines: [line] });
         else if (current) current.lines.push(line);
@@ -56,15 +80,39 @@ export function segmentedOutline(text) {
 
 /** 收卷回复里【总纲修订】那一段：「本卷完成：…」的说明 + 若干「〔第N卷〕」开头的整卷新写法。 */
 export function parseOutlineRevision(text) {
-    const parts = String(text ?? '').split(new RegExp(PATCH_RE.source, 'm'));
-    const note = parts[0].replace(/^[\s*#>]*本卷完成[\s*]*[:：]\s*/, '').trim();
+    const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+    // 分段的起点：分隔行；以及第一个分隔行之前、「像标题」的卷标题行 ——
+    // 模型忘了写〔〕直接写「## 第四卷 …」时，那是它想给的新写法，不能当成「本卷完成」的说明贴进已完成的卷。
+    // 第一个分隔行之后的卷标题不算起点：模型常在新写法开头再写一遍卷标题。
+    const marks = [];
+    let patched = false;
+    lines.forEach((line, at) => {
+        const patch = patchNumber(line);
+        if (patch !== null) {
+            marks.push({ at, number: patch, skip: 1 });
+            patched = true;
+            return;
+        }
+        if (patched) return;
+        const heading = titleLike(line) ? headingNumber(line) : null;
+        // 同一卷连着写两遍标题（「第四卷」再「## 第四卷 风起」）算同一段
+        if (heading !== null && marks.at(-1)?.number !== heading) marks.push({ at, number: heading, skip: 0, loose: true });
+    });
+    const noteEnd = marks.length ? marks[0].at : lines.length;
+    const note = lines.slice(0, noteEnd).join('\n').replace(/^[\s*#>]*本卷完成[\s*]*[:：]\s*/, '').trim();
     const revised = new Map();
-    for (let i = 1; i + 1 < parts.length; i += 2) {
-        const number = parseNumber(parts[i]);
-        const body = parts[i + 1].trim();
-        if (number !== null && body) revised.set(number, body);
+    marks.forEach((mark, index) => {
+        const end = index + 1 < marks.length ? marks[index + 1].at : lines.length;
+        const body = lines.slice(mark.at + mark.skip, end).join('\n').trim();
+        if (mark.number !== null && body) revised.set(mark.number, body);
+    });
+    const warnings = [];
+    // 没写分隔行、按卷标题认出来的卷：提醒交给 mergeOutline 去说（它知道哪一卷是本卷，本卷那段会并回说明）
+    const loose = marks.filter(mark => mark.loose).map(mark => mark.number);
+    if (note.split('\n').filter(line => line.trim()).length > NOTE_MAX_LINES) {
+        warnings.push(`「本卷完成」的说明有 ${note.split('\n').filter(line => line.trim()).length} 行，偏长，可能混进了没认出来的分卷新写法，请看一眼本卷末尾的「实际写成」。`);
     }
-    return { note, revised };
+    return { note, revised, warnings, loose };
 }
 
 function splitTrailing(lines) {
@@ -117,7 +165,21 @@ function withAppendix(lines, appendix) {
 export function mergeOutline(oldText, revisionText, closing) {
     const split = splitOutline(oldText);
     if (!split) return null;
-    const { note, revised } = parseOutlineRevision(revisionText);
+    const parsed = parseOutlineRevision(revisionText);
+    const { revised, warnings } = parsed;
+    let { note } = parsed;
+    // 没写分隔行、以本卷标题开头的那段（「第三卷：主线如期完成……」）其实是本卷的说明，不是新写法：并回说明里
+    if (parsed.loose.includes(closing) && revised.has(closing)) {
+        const body = revised.get(closing).split('\n');
+        if (headingNumber(body[0]) === closing) {
+            const rest = body[0].replace(new RegExp(`^[ \\t#*>【\\[（(「]*第\\s*${NUMBER}\\s*卷[^:：]*[:：]?\\s*`), '');
+            body[0] = rest;
+        }
+        note = [note, body.join('\n').trim()].filter(Boolean).join('\n');
+        revised.delete(closing);
+    }
+    const guessed = parsed.loose.filter(number => number !== closing && revised.has(number));
+    if (guessed.length) warnings.push(`总纲修订里第 ${guessed.join('、')} 卷没写分隔行〔第N卷〕，按卷标题认成了这几卷的新写法，请核对。`);
     const changed = [];
     const shrunk = [];
     const keptBlocks = [];
@@ -156,7 +218,7 @@ export function mergeOutline(oldText, revisionText, closing) {
     const known = new Set(split.sections.map(section => section.number));
     const ignored = [...revised.keys()].filter(number => number <= closing || !known.has(number));
     const text = [...split.head, ...sections.flat()].join('\n').trim();
-    return { text, note, changed, shrunk, ignored, keptBlocks, foundClosing };
+    return { text, note, changed, shrunk, ignored, keptBlocks, foundClosing, warnings };
 }
 
 /** 总纲里出现过的卷号（标题行或正文里的「第N卷」都算）。整份替换时用来查「新总纲把哪一卷弄丢了」。 */

@@ -34,6 +34,51 @@ export function readRun(saved) {
     };
 }
 
+/**
+ * 正文的指纹（FNV-1a，够用来认「是不是同一版正文」，不用于安全）。
+ * 审稿结果、「改过一轮」都和正文绑在一起：回退、手动重新生成、swipe 之后正文换了，旧的审稿意见不能拿去改新正文。
+ */
+export function textKey(text) {
+    const value = String(text ?? '');
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < value.length; i++) {
+        hash ^= value.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return `${value.length}:${hash.toString(36)}`;
+}
+
+/** 这条审稿记录还对得上现在的正文吗。没记指纹的是旧版本留下的，照旧认 */
+export function reviewFits(saved, text) {
+    return Boolean(saved) && (!saved.hash || saved.hash === textKey(text));
+}
+
+/** 这一章现在这版正文是不是已经按审稿改过（或审过没要改的）。旧版本记的是 true，照旧认 */
+export function revisedFits(mark, text) {
+    return mark === true || (typeof mark === 'string' && mark === textKey(text));
+}
+
+/**
+ * 上次停在半路的那次发送，现在聊天末尾的还是不是它留下的。只有确定是才删：
+ * 页面被杀后 pending 会留下来，之后作者手动写了、定稿了好几章（旧章还被隐藏了），
+ * 只看「消息变多了、找不到第 N 章」就从末尾删，会把后来写好的正文删掉。
+ * 要求：指令那条还在 baseLength 上且内容对得上、后面最多一条回复、中间没有隐藏消息。
+ */
+export function pendingStillOurs(chat, pending) {
+    if (!pending || !pending.sent) return false;
+    const tail = (chat ?? []).slice(pending.baseLength);
+    if (!tail.length || tail.length > 2) return false;
+    const [instruction] = tail;
+    if (!instruction?.is_user) return false;
+    if (tail.some(message => message.is_system)) return false;
+    return sentKey(instruction.mes) === pending.sent;
+}
+
+/** 记在 pending 里的指令指纹：只取开头一段、去掉空白差异（酒馆发送时会 trim） */
+export function sentKey(text) {
+    return textKey(String(text ?? '').replace(/\s+/g, '').slice(0, 300));
+}
+
 export function appendLog(log, entry) {
     return [...log, { at: new Date().toISOString(), ...entry }].slice(-LOG_LIMIT);
 }

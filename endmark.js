@@ -39,9 +39,10 @@ const TAIL_SLACK = 12;
 export function takeEnd(text) {
     const raw = String(text ?? '');
     const at = raw.lastIndexOf(END_MARK);
-    const tail = at >= 0 ? raw.slice(at + END_MARK.length).replace(/[\s`。.]/g, '') : '';
+    // 模型常把标记加粗（**【完】**）或当标题（### 【完】）：标记两边的 *、#、> 也算收尾，不然 ** 会留在最后一段里
+    const tail = at >= 0 ? raw.slice(at + END_MARK.length).replace(/[\s`。.*#>]/g, '') : '';
     const complete = at >= 0 && tail.length <= TAIL_SLACK;
-    const body = complete ? raw.slice(0, at) : raw;
+    const body = complete ? raw.slice(0, at).replace(/[ \t#*>]*$/, '') : raw;
     return { text: body.split(END_MARK).join('').trimEnd(), complete };
 }
 

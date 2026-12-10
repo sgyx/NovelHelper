@@ -5,6 +5,7 @@ import { BUDGET_EXEMPT_TITLES, OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from
 import { chatTitle, isDefaultChatName, uniqueChatName } from './chatname.js';
 import { BOOK_RULES_TITLE, formatRules, hasRules, isRulesTitle } from './book-rules.js';
 import { THREADS_TITLE, formatThreads, isThreadsTitle, mergeThreads } from './threads.js';
+import { readJson } from './json-repair.js';
 
 export { OUTLINE_KEY };
 
@@ -35,12 +36,9 @@ export const BORROW_BUILD_NOTE = `补充：这本书借用了另一部小说的�
 export function proposedEntries(response) {
     // 模型常在 JSON 前后多说一句话或包上代码块，只取第一个 { 到最后一个 } 之间的部分。
     const text = String(response ?? '');
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
     let data;
     try {
-        if (start < 0 || end <= start) throw new Error('no json');
-        data = JSON.parse(text.slice(start, end + 1));
+        data = readJson(text);
     } catch {
         throw new Error('模型未返回可读取的世界书结构，请重新生成。');
     }
@@ -48,15 +46,18 @@ export function proposedEntries(response) {
         throw new Error('生成结果缺少世界书字段，请重新生成。');
     }
     const entries = [];
+    // 单条坏掉（缺标题、缺正文）只跳过这一条并计数，不让整份作废：建书是大请求，重来一次要重付一次钱
+    let skipped = 0;
     if (data.foundation.trim()) entries.push({ title: '核心设定', content: data.foundation.trim(), keys: [], constant: true });
     for (const item of data.lore) {
-        if (typeof item?.title !== 'string' || !Array.isArray(item.keywords) || typeof item.content !== 'string') {
-            throw new Error('人物或设定条目的格式有误，请重新生成。');
+        if (typeof item?.title !== 'string' || typeof item.content !== 'string' || !item.title.trim() || !item.content.trim()) {
+            skipped++;
+            continue;
         }
         const title = item.title.trim();
         const content = item.content.trim();
         // 单字关键词几乎每章都会误触发，和定稿、续写时的条目一样丢掉；一个都不剩时退回用条目名
-        const keys = [...new Set(item.keywords.filter(key => typeof key === 'string').map(key => key.trim()).filter(key => [...key].length >= 2))];
+        const keys = [...new Set(keywordList(item.keywords).map(key => key.trim()).filter(key => [...key].length >= 2))];
         if (title === '当前剧情状态' || title === '全书总纲' || isRulesTitle(title) || isThreadsTitle(title)) {
             throw new Error('生成结果把剧情进度或总纲放进了设定条目，请重新生成。');
         }
@@ -76,7 +77,16 @@ export function proposedEntries(response) {
         entries.push({ title: THREADS_TITLE, content: formatThreads(threads), keys: [], constant: false, disable: true });
     }
     if (!entries.length) throw new Error('资料中没有生成可用条目，请补充已经确认的设定或大纲。');
+    // 挂在数组上而不是改返回形状：调用方和测试都把结果当条目数组用
+    if (skipped) entries.skipped = skipped;
     return entries;
+}
+
+/** 模型常把 keywords 写成一个字符串（「张三、老张」）：按常见分隔符拆开，而不是整条判成格式错误 */
+function keywordList(value) {
+    if (Array.isArray(value)) return value.filter(key => typeof key === 'string');
+    if (typeof value === 'string') return value.split(/[、,，;；/\s]+/);
+    return [];
 }
 
 export function assertWritingChat(expected, context) {
