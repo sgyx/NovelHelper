@@ -1,7 +1,8 @@
 // 独立审稿：单独发一次请求，不带聊天记录，结果显示在弹窗里，不进对话。
 // 审稿意见可以一键插进输入框，让写作模型在原对话里按意见改。
 import { assertSameChat, readBook } from './world-state.js';
-import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, reviewLength, revisionPrompt } from './discussion.js';
+import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, reviewContext, reviewLength, revisionPrompt } from './discussion.js';
+import { messageText } from './textfilter.js';
 import { futureEchoes, normalizeForMatch, quoteFound, reviewQuotes } from './evidence.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
@@ -74,16 +75,26 @@ export async function runReview(context, target, chapterText, cardText, signal =
     const number = leadingChapter(chapterText) ?? nextCard(volume)?.number ?? null;
     const future = futurePlan(book, volume, number);
     const settings = await bookSettings(context, target.name, book);
-    const request = buildReviewRequest(book, chapterText, cardText, guide, future.text, { ...settings, style: volume.style });
+    const continuity = reviewContext({ chat: context.chat, volume, number, textOf: message => messageText(context, message) });
+    const request = buildReviewRequest(book, chapterText, cardText, guide, future.text, {
+        ...settings, style: volume.style, setting: future.setting,
+        previousEnding: continuity.previousEnding, recent: continuity.recent, pending: continuity.pending,
+    });
     let raw = '';
     const text = String(await runTask(context, 'review', {
         system: settings.light ? LIGHT_REVIEW_INSTRUCTIONS : REVIEW_INSTRUCTIONS, user: request.user, signal, onRaw: value => { raw = value; },
-        format: '按严重程度逐条列出问题（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。',
+        format: '逐条列出问题，必查项在前、同类按严重程度（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。',
     })).trim();
     const extras = [`${request.related} 个相关条目`];
     extras.push(guide.length ? `${guide.length} 条写作规范` : '没有找到写作规范');
+    if (future.setting) extras.push('全书设定与时间线');
     if (future.hasOutline || future.cards) extras.push(`后续安排（${[future.hasOutline ? '总纲' : '', future.cards ? `${future.cards} 张后续章节卡` : ''].filter(Boolean).join('、')}）`);
-    return { text, raw, futureSources: future.sources, extras };
+    if (continuity.previousEnding) extras.push('上一章结尾');
+    if (continuity.recent) extras.push(`${continuity.recent.split('\n').length} 章摘要`);
+    if (continuity.pendingChapters.length) extras.push(`还没定稿的第 ${continuity.pendingChapters.join('、')} 章`);
+    // 截掉的常常正是排在后面的时间线、和现实不同的设定：审稿可能把作者有意的设定当成错误，要让作者知道
+    const warnings = future.settingCut ? [`全书总纲第一卷之前的设定太长，后面约 ${future.settingCut} 字没带给审稿；和现实、史实不同的设定最好精简后放进核心设定`] : [];
+    return { text, raw, futureSources: future.sources, extras, warnings };
 }
 
 export async function showReviewDialog({ getContext, notice, target, chapterText, insertRevision }) {
@@ -91,7 +102,7 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
     root.className = 'novel-workflow-archive';
     root.innerHTML = `
         <h3>独立审稿</h3>
-        <p class="novel-workflow-hint">单独发一次请求：只给本章正文、章节卡、作品设定、本章涉及的条目和你的写作规范（写作角色绑的主世界书），不带聊天记录。
+        <p class="novel-workflow-hint">单独发一次请求：只给本章正文、章节卡、作品设定、本章涉及的条目和你的写作规范（写作角色绑的主世界书），以及上一章结尾、本卷前几章摘要、还没定稿的章节，不带聊天过程。
         审稿模型看不到写作过程，才不会顺着写作时的思路替正文找理由。建议在下面「模型」一行给它选一个和写正文不同的模型。</p>
         <p class="novel-workflow-hint">另外附上「后续安排」（全书总纲和本卷本章之后的章节卡），只给审稿模型看，用来查人物有没有提前知道暗线、正文有没有提前写出后面的事；写作模型看不到这部分。</p>
         <label>待审正文<textarea data-text class="text_pole" rows="6"></textarea></label>
@@ -204,7 +215,8 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
             review.value = result.text;
             rawText.value = result.raw;
             rawBox.hidden = !result.raw;
-            runStatus.textContent = `审稿完成（附带了 ${result.extras.join('，')}）。`;
+            runStatus.textContent = `审稿完成（附带了 ${result.extras.join('，')}）。${result.warnings.length ? ` ${result.warnings.join('；')}。` : ''}`;
+            runStatus.dataset.tone = result.warnings.length ? 'warn' : '';
             runChecks();
         } catch (error) {
             runStatus.textContent = error.message || '审稿失败，请重试。';

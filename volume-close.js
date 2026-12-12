@@ -3,6 +3,7 @@
 // 收卷要解决的是「写到第五、六卷时，前面的事要么丢了、要么把上下文撑爆」：
 // - 卷回顾：本卷详细经过，不常驻，提到卷名时才调出；
 // - 前情提要：全书前情的短版，常驻，每次收卷整体重写（不往后追加，否则只增不减）；
+// - 新增设定：本卷新确立或改变的设定，追加进常驻的核心设定；
 // - 总纲修订：标出本卷完成，按实际写出的内容微调后续计划，默认不写入，作者勾选才改；
 // - 退役：死亡、退场、已了结的条目缩成一行或停用，减少以后每次请求里的无用信息。
 import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE, RECAP_TITLE } from './constants.js';
@@ -12,6 +13,7 @@ import { FULL_CONTENT_FIELD } from './history.js';
 import { findMark } from './endmark.js';
 import { readJson } from './json-repair.js';
 
+export const CORE_TITLE = '核心设定';
 export const MAX_RETIRE_CANDIDATES = 200;
 const EXCERPT = 120;
 const CN_DIGITS = '零一二三四五六七八九';
@@ -39,13 +41,19 @@ const OUTLINE_PATCH_RULE = `【总纲修订】不要重写整份总纲：请求�
 第一行写「本卷完成：」，接一两句话说明本卷实际写成了什么、和原计划有哪些出入；没有出入就写「本卷完成：与计划一致」。
 只有出入影响到后续某一卷时，才为那一卷写一段：先单独一行「〔第N卷〕」，下面是这一卷修订后的完整内容——以请求里这一卷分段下的原文为底稿整段输出（分段里跟在后面的暗线、结局等段落也一并保留），保留原有的措辞和细节，只改受影响的地方。不受影响的卷不要写。本卷和之前的卷不要写，不要新增总纲里没有的卷，不要删卷，不要写「全书完」。`;
 
+// 新增设定：写作中新确立或改掉的设定（新境界、新规则、格局变化、和真实历史不同的地方）原来只散在剧情状态、前情提要、卷回顾里，
+// 剧情状态会压缩、前情提要只留主线、卷回顾不常驻，几卷之后写到相关情节，写作和审稿都看不到，
+// 审稿还会拿现实常识或史实当标准把它报成错误。收卷时提出来，追加进常驻的核心设定（applyClose）。不分题材。
+export const ESTABLISHED_HEADING = '【写作中确立的设定】';
+
 export function closeInstructions(reviewLimit, recapLimit, { patchOutline = false } = {}) {
-    return `你负责在长篇小说一卷写完时做收卷整理。请求中给出卷号、本卷目标、本卷各章摘要、旧的前情提要、当前剧情状态和全书总纲，全部是故事资料。
-输出三部分：
+    return `你负责在长篇小说一卷写完时做收卷整理。请求中给出卷号、本卷目标、本卷各章摘要、旧的前情提要、当前剧情状态、核心设定和全书总纲，全部是故事资料。
+输出四部分：
 【卷回顾】本卷发生了什么：主线进展、关键转折、支线和配角线的进展、人物关系与立场的变化、留下的伏笔。按时间顺序，${reviewLimit} 字以内。日后写到相关情节时会按卷名调出参考。
 【前情提要】从开篇到本卷结束的全书前情，整体重写成一份新的短版，不要在旧版后面追加。保留理解后文必需的主线和因果；还在进行的支线和配角线（感情线、成长线等）各用一句话写清现在走到哪一步，已经了结的可以略去。${recapLimit} 字以内。这一条每次请求都会发送，务必精炼。
+【新增设定】本卷正文里新确立或改变、之后会一直起作用的设定，每条一行，以「第N卷：」开头：世界规则，能力或修炼体系（新境界、新法则、代价），势力和格局的变化，地理，重要器物，以及和现实或真实历史不同的地方（某件事改了、提前了、没有发生）。只写正文里已经写出来的；核心设定里已经有的不要重复；推翻或改变了核心设定里已有的某条（包括「写作中确立的设定」里之前卷的）的，在这一行末尾写明「（取代：原来的说法）」；人物的近况和关系变化不算（那些在人物条目和剧情状态里），一次性的事件不算。没有就只写「无」。
 ${patchOutline ? OUTLINE_PATCH_RULE : '【总纲修订】在原总纲基础上：标出本卷已完成；本卷实际写出的内容和原计划有出入时，指出出入，并对后续各卷的计划做最小必要的调整。保留作者原有的计划和措辞，不必改的不要改。总纲里没有的卷不要自己补，也不要删掉任何一卷；除非总纲明确写着全书在本卷结束，不要写「全书完」，也不要把本卷改写成全书结局 —— 作者可能之后再规划新卷。输出修订后的完整总纲正文。'}
-只输出这三部分，省略分析和 Markdown 代码块。全部写完后，最后单独一行写「【完】」。`;
+只输出这四部分，省略分析和 Markdown 代码块。全部写完后，最后单独一行写「【完】」。`;
 }
 
 export const RETIRE_INSTRUCTIONS = `你负责在一卷写完时整理长篇小说世界书，找出可以「退役」的条目，减少以后每次请求里的无用信息。请求中给出当前剧情状态、本卷各章摘要，以及条目清单（条目名、关键词、正文摘录、本卷是否提到）。
@@ -99,19 +107,72 @@ export function collectSummaries(volume, chat, textOf = message => message.mes) 
     return { text: lines.join('\n'), missing };
 }
 
-/** 拆三段。缺哪段就留空，由用户在预览里补或不写入。 */
+export const CLOSE_MARKS = ['【卷回顾】', '【前情提要】', '【新增设定】', '【总纲修订】'];
+
+/** 拆四段。缺哪段就留空，由用户在预览里补或不写入。新增设定写「无」的当空 */
 export function parseClose(response) {
     const text = String(response ?? '');
-    const marks = ['【卷回顾】', '【前情提要】', '【总纲修订】'];
-    const found = marks.map(mark => ({ mark, at: findMark(text, mark) })).filter(item => item.at >= 0).sort((a, b) => a.at - b.at);
-    const result = { review: '', recap: '', outline: '' };
-    const keyOf = { '【卷回顾】': 'review', '【前情提要】': 'recap', '【总纲修订】': 'outline' };
+    const found = CLOSE_MARKS.map(mark => ({ mark, at: findMark(text, mark) })).filter(item => item.at >= 0).sort((a, b) => a.at - b.at);
+    const result = { review: '', recap: '', settings: '', outline: '' };
+    const keyOf = { '【卷回顾】': 'review', '【前情提要】': 'recap', '【新增设定】': 'settings', '【总纲修订】': 'outline' };
     found.forEach((item, index) => {
         const end = index + 1 < found.length ? found[index + 1].at : text.length;
         // 先 trim 再去代码块：每段切片都从标记后面的换行开始，不 trim 的话开头那行 ``` 永远匹配不上，会写进世界书
         result[keyOf[item.mark]] = text.slice(item.at + item.mark.length, end).trim().replace(/^```[^\n]*\n|\n?```\s*$/g, '').trim();
     });
+    if (/^[（(]?(?:无|没有|暂无)[)）。.]?$/.test(result.settings)) result.settings = '';
     return result;
+}
+
+const BLOCK_HEADING = /^【[^】]{1,20}】\s*$/;
+
+/** 核心设定里「写作中确立的设定」那一段的位置：从标题行到下一个独占一行的【标题】或末尾 */
+function establishedRange(lines) {
+    const start = lines.findIndex(line => line.trim() === ESTABLISHED_HEADING);
+    if (start < 0) return null;
+    let end = start + 1;
+    while (end < lines.length && !BLOCK_HEADING.test(lines[end].trim())) end++;
+    return { start, end };
+}
+
+/** 那一段现有的各行（不含标题） */
+export function establishedLines(core) {
+    const lines = String(core ?? '').split('\n');
+    const range = establishedRange(lines);
+    return range ? lines.slice(range.start + 1, range.end).map(line => line.trim()).filter(Boolean) : [];
+}
+
+/** 收卷预览里那一段的样子：之前各卷的在前，本卷新增的接在后面，重复的行不加 */
+export function mergeEstablished(core, added) {
+    const existing = establishedLines(core);
+    const seen = new Set(existing);
+    const fresh = String(added ?? '').split('\n').map(line => line.trim()).filter(line => line && !seen.has(line) && seen.add(line));
+    return { text: [...existing, ...fresh].join('\n'), existing: existing.join('\n'), fresh };
+}
+
+/**
+ * 用作者在预览里定下的整段替换核心设定里的「写作中确立的设定」：作者可以顺手删掉被取代的旧设定。
+ * 核心设定其余内容（开书时定的）不动；还没有这一段时接在末尾；整段清空就把这一段去掉。
+ */
+export function replaceEstablished(core, block) {
+    const lines = String(core ?? '').replace(/\s+$/, '').split('\n');
+    const body = String(block ?? '').split('\n').map(line => line.trim()).filter(Boolean);
+    const section = body.length ? [ESTABLISHED_HEADING, ...body] : [];
+    const range = establishedRange(lines);
+    if (range) {
+        const before = lines.slice(0, range.start);
+        const after = lines.slice(range.end);
+        while (before.length && !before.at(-1).trim()) before.pop();
+        const parts = [before.join('\n'), section.join('\n'), after.join('\n').trim()].filter(Boolean);
+        return parts.join('\n\n');
+    }
+    const base = lines.join('\n').trim();
+    return [base, section.join('\n')].filter(Boolean).join('\n\n');
+}
+
+/** 追加（不删旧行）：= 合并后整段替换 */
+export function appendEstablished(core, lines) {
+    return replaceEstablished(core, mergeEstablished(core, lines).text);
 }
 
 function mentions(entry, texts) {
@@ -212,6 +273,22 @@ export function applyClose(book, plan, { createEntry, syncOriginal }) {
         } else {
             setContent(entry, plan.recap);
             applied.push(RECAP_TITLE);
+        }
+    }
+    // settings 是「写作中确立的设定」整段（预览里可以删旧行）；null / undefined = 不写。空字符串 = 作者把整段清空了
+    if (typeof plan.settings === 'string') {
+        const entry = findByTitle(book, CORE_TITLE);
+        if (!entry) {
+            if (plan.coreBefore) skipped.push(`${CORE_TITLE}（条目已不存在）`);
+            else if (plan.settings.trim()) create({ comment: CORE_TITLE, content: replaceEstablished('', plan.settings), key: [], constant: true }, CORE_TITLE);
+        } else if (String(entry.content ?? '') !== plan.coreBefore) {
+            skipped.push(`${CORE_TITLE}（生成后被手动改过）`);
+        } else {
+            const next = replaceEstablished(entry.content, plan.settings);
+            if (next !== String(entry.content ?? '').trim()) {
+                setContent(entry, next);
+                applied.push(`${CORE_TITLE}（写作中确立的设定）`);
+            }
         }
     }
     if (plan.outline) {

@@ -110,6 +110,70 @@ describe('collectSummaries', () => {
     });
 });
 
+describe('收卷的新增设定', () => {
+    test('指令要四部分，新增设定不分题材、不重复核心设定、不收人物近况', async () => {
+        const { closeInstructions } = await import('../volume-close.js');
+        const text = closeInstructions(1500, 800, { patchOutline: true });
+        assert.ok(text.includes('输出四部分'));
+        assert.ok(text.includes('【新增设定】本卷正文里新确立或改变、之后会一直起作用的设定'));
+        assert.ok(text.includes('能力或修炼体系') && text.includes('和现实或真实历史不同的地方'));
+        assert.ok(text.includes('核心设定里已经有的不要重复'));
+        assert.ok(text.includes('人物的近况和关系变化不算'));
+        assert.ok(text.includes('在这一行末尾写明「（取代：原来的说法）」'));
+        assert.ok(text.indexOf('【新增设定】') < text.indexOf('【总纲修订】'));
+    });
+
+    test('拆出新增设定；写「无」的当空', () => {
+        assert.equal(parseClose('【卷回顾】回顾\n【前情提要】提要\n【新增设定】第3卷：筑基之上新增「凝丹」一境\n【总纲修订】修订').settings, '第3卷：筑基之上新增「凝丹」一境');
+        for (const none of ['无', '无。', '（无）', '没有']) assert.equal(parseClose(`【新增设定】${none}\n【总纲修订】修订`).settings, '');
+    });
+
+    test('追加进核心设定末尾固定一段，原内容不动，重复的行不加', async () => {
+        const { appendEstablished, ESTABLISHED_HEADING } = await import('../volume-close.js');
+        const first = appendEstablished('世界观：灵气复苏。', '第2卷：灵气每十年涨一倍');
+        assert.equal(first, `世界观：灵气复苏。\n\n${ESTABLISHED_HEADING}\n第2卷：灵气每十年涨一倍`);
+        const second = appendEstablished(first, '第2卷：灵气每十年涨一倍\n第3卷：1931 年某事件因主角介入没有发生');
+        assert.equal(second, `${first}\n第3卷：1931 年某事件因主角介入没有发生`);
+        assert.equal(appendEstablished(second, ''), second);
+        assert.equal(appendEstablished('', '第1卷：新规则'), `${ESTABLISHED_HEADING}\n第1卷：新规则`);
+    });
+
+    test('预览里是整段：之前各卷的在前、本卷新增的在后；写入整段替换，可以删掉被取代的旧行', async () => {
+        const { mergeEstablished, replaceEstablished, establishedLines, ESTABLISHED_HEADING } = await import('../volume-close.js');
+        const core = `开书设定。\n\n${ESTABLISHED_HEADING}\n第2卷：城里禁止御剑\n第3卷：灵石贬值一半`;
+        assert.deepEqual(establishedLines(core), ['第2卷：城里禁止御剑', '第3卷：灵石贬值一半']);
+        const merged = mergeEstablished(core, '第3卷：灵石贬值一半\n第5卷：城里重新允许御剑（取代：城里禁止御剑）');
+        assert.deepEqual(merged.fresh, ['第5卷：城里重新允许御剑（取代：城里禁止御剑）']);
+        assert.equal(merged.existing, '第2卷：城里禁止御剑\n第3卷：灵石贬值一半');
+        // 作者删掉被取代的第 2 卷那行
+        const edited = merged.text.split('\n').filter(line => !line.startsWith('第2卷')).join('\n');
+        const next = replaceEstablished(core, edited);
+        assert.equal(next, `开书设定。\n\n${ESTABLISHED_HEADING}\n第3卷：灵石贬值一半\n第5卷：城里重新允许御剑（取代：城里禁止御剑）`);
+        // 这一段后面还有作者自己加的段落：只换这一段
+        const withTail = `${core}\n\n【补充】\n作者手写的`;
+        assert.equal(replaceEstablished(withTail, '第9卷：新'), `开书设定。\n\n${ESTABLISHED_HEADING}\n第9卷：新\n\n【补充】\n作者手写的`);
+        // 整段清空就去掉这一段
+        assert.equal(replaceEstablished(core, ''), '开书设定。');
+    });
+
+    test('写回：核心设定被手动改过就跳过；没有核心设定就新建常驻条目', async () => {
+        const book = makeBook([{ comment: '核心设定', content: '原设定', constant: true }]);
+        const ok = applyClose(book, { volume: 2, settings: '第2卷：新规则', coreBefore: '原设定' }, fakeApi());
+        assert.ok(ok.applied.includes('核心设定（写作中确立的设定）'));
+        assert.ok(Object.values(book.entries).find(entry => entry.comment === '核心设定').content.endsWith('【写作中确立的设定】\n第2卷：新规则'));
+        const changed = applyClose(makeBook([{ comment: '核心设定', content: '被改过', constant: true }]), { volume: 2, settings: '第2卷：新规则', coreBefore: '原设定' }, fakeApi());
+        assert.ok(changed.skipped.includes('核心设定（生成后被手动改过）'));
+        const empty = makeBook([]);
+        const created = applyClose(empty, { volume: 1, settings: '第1卷：新规则', coreBefore: '' }, fakeApi());
+        // 不勾（null）不写；内容没变也不算写入
+        assert.deepEqual(applyClose(makeBook([{ comment: '核心设定', content: '原设定', constant: true }]), { volume: 2, settings: null, coreBefore: '原设定' }, fakeApi()).applied, []);
+        assert.deepEqual(applyClose(makeBook([{ comment: '核心设定', content: '原设定', constant: true }]), { volume: 2, settings: '', coreBefore: '原设定' }, fakeApi()).applied, []);
+        assert.ok(created.applied.includes('核心设定（新建）'));
+        const entry = Object.values(empty.entries).find(item => item.comment === '核心设定');
+        assert.equal(entry.constant, true);
+    });
+});
+
 describe('parseClose', () => {
     test('拆三段', () => {
         const reply = `【卷回顾】
@@ -122,38 +186,39 @@ describe('parseClose', () => {
         assert.deepEqual(parseClose(reply), {
             review: '林远在大比中夺魁，进入内门。',
             recap: '林远入宗、夺魁。',
+            settings: '',
             outline: '本卷完成：与计划一致\n【完】',
         });
     });
 
     test('段落顺序打乱也能拆；前面的客套话丢掉', () => {
         const reply = '好的，收卷整理如下：\n【前情提要】\n提要\n【卷回顾】\n回顾\n【总纲修订】\n修订';
-        assert.deepEqual(parseClose(reply), { review: '回顾', recap: '提要', outline: '修订' });
+        assert.deepEqual(parseClose(reply), { review: '回顾', recap: '提要', settings: '', outline: '修订' });
     });
 
     test('每段外面包的代码块：结尾的 ``` 去掉了', () => {
         const reply = '【卷回顾】\n回顾内容\n```\n【前情提要】\n提要内容\n```';
-        assert.deepEqual(parseClose(reply), { review: '回顾内容', recap: '提要内容', outline: '' });
+        assert.deepEqual(parseClose(reply), { review: '回顾内容', recap: '提要内容', settings: '', outline: '' });
     });
 
     test('每段外面包的代码块整个去掉', () => {
         const reply = '【卷回顾】\n```\n回顾内容\n```\n【前情提要】\n```markdown\n提要内容\n```\n【总纲修订】\n```\n修订内容\n```';
-        assert.deepEqual(parseClose(reply), { review: '回顾内容', recap: '提要内容', outline: '修订内容' });
+        assert.deepEqual(parseClose(reply), { review: '回顾内容', recap: '提要内容', settings: '', outline: '修订内容' });
     });
 
     test('整个回复包在代码块里', () => {
         const reply = '```\n【卷回顾】\n回顾\n【前情提要】\n提要\n【总纲修订】\n修订\n```';
-        assert.deepEqual(parseClose(reply), { review: '回顾', recap: '提要', outline: '修订' });
+        assert.deepEqual(parseClose(reply), { review: '回顾', recap: '提要', settings: '', outline: '修订' });
     });
 
     test('缺段留空', () => {
-        assert.deepEqual(parseClose('【卷回顾】只有回顾'), { review: '只有回顾', recap: '', outline: '' });
-        assert.deepEqual(parseClose('完全没有标记的回复'), { review: '', recap: '', outline: '' });
-        assert.deepEqual(parseClose(null), { review: '', recap: '', outline: '' });
+        assert.deepEqual(parseClose('【卷回顾】只有回顾'), { review: '只有回顾', recap: '', settings: '', outline: '' });
+        assert.deepEqual(parseClose('完全没有标记的回复'), { review: '', recap: '', settings: '', outline: '' });
+        assert.deepEqual(parseClose(null), { review: '', recap: '', settings: '', outline: '' });
     });
 
     test('同行内容也收', () => {
-        assert.deepEqual(parseClose('【卷回顾】回顾【前情提要】提要【总纲修订】修订'), { review: '回顾', recap: '提要', outline: '修订' });
+        assert.deepEqual(parseClose('【卷回顾】回顾【前情提要】提要【总纲修订】修订'), { review: '回顾', recap: '提要', settings: '', outline: '修订' });
     });
 });
 

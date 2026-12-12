@@ -312,7 +312,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
                 reviews: { ...run.reviews, [key]: saved },
                 reviewLog: appendReviewLog(run.reviewLog, { chapter: card.number, verdict, sent: cleaned.text, raw: result.raw, dropped: cleaned.dropped }),
             });
-            await log(`审稿：${VERDICT_LABELS[verdict]}${cleaned.dropped ? `；去掉了 ${cleaned.dropped} 行照抄后续章节卡的意见` : ''}`, verdict === 'rewrite' ? 'warn' : '', card.number);
+            await log(`审稿：${VERDICT_LABELS[verdict]}${cleaned.dropped ? `；去掉了 ${cleaned.dropped} 行照抄后续章节卡的意见` : ''}${result.warnings?.length ? `；${result.warnings.join('；')}` : ''}`, verdict === 'rewrite' || result.warnings?.length ? 'warn' : '', card.number);
         }
         if (saved.verdict === 'ok' || !hasIssues(saved.text)) {
             await saveRun({ revised: { ...run.revised, [key]: textKey(reply.text) } });

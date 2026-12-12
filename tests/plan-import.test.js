@@ -146,3 +146,27 @@ describe('配套检查：模型不碰大纲', () => {
         assert.throws(() => parsePlan('{"created":[]}', book), /没有总纲/);
     });
 });
+
+describe('全书性设定改动的去处', () => {
+    test('整理进总纲：定下的全书性设定改动也写进总纲开头（按卷合并和整份两种都有）', async () => {
+        const { planExtendInstructions } = await import('../planning.js');
+        assert.ok(planExtendInstructions(3, { patch: true }).includes('除了写进相关的卷，也写进开头的设定部分，保留开头原有的内容'));
+        assert.ok(planExtendInstructions(3).includes('除了写进相关的卷，也写进总纲开头的设定部分'));
+    });
+
+    test('剧情状态压缩时不删本卷新确立的设定变化', async () => {
+        const source = (await import('node:fs')).readFileSync(new URL('../world-state.js', import.meta.url), 'utf8');
+        assert.ok(source.includes('也不要删本卷新确立、之后一直起作用的设定变化'));
+    });
+});
+
+describe('开书和导入大纲：和现实不同的地方进核心设定', () => {
+    test('foundation 末尾列和现实、真实历史不同的清单，照现实写的书不用列', async () => {
+        const { FOUNDATION_RULE } = await import('../book-workflow.js');
+        assert.ok(FOUNDATION_RULE.includes('书的世界和现实或真实历史不一样的地方'));
+        assert.ok(FOUNDATION_RULE.includes('被改掉或不会发生的历史事件'));
+        assert.ok(FOUNDATION_RULE.includes('完全照现实写的书不用列'));
+        const { DRAFT_BUILD_INSTRUCTIONS } = await import('../draft.js');
+        assert.ok(DRAFT_BUILD_INSTRUCTIONS.includes('书的世界和现实或真实历史不一样的地方'), '导入大纲建书也用这条');
+    });
+});

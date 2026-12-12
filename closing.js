@@ -12,7 +12,7 @@ import { getLimit, getRoute } from './settings.js';
 import { readVolume, writeVolume } from './volume.js';
 import { latestChapterReply, messageText } from './textfilter.js';
 import {
-    RETIRE_INSTRUCTIONS, applyClose, buildRetireRequest, closeInstructions, collectSummaries, endingOf, findByTitle, findOutlineEntry,
+    CLOSE_MARKS, CORE_TITLE, RETIRE_INSTRUCTIONS, mergeEstablished, applyClose, buildRetireRequest, closeInstructions, collectSummaries, endingOf, findByTitle, findOutlineEntry,
     parseClose, parseRetire, reviewTitle, stripOutlinePrefix,
 } from './volume-close.js';
 import { saveSnapshot } from './snapshot.js';
@@ -113,6 +113,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
 
     const review = section('卷回顾', '新建或更新本卷的回顾条目，用卷名触发，不常驻。', true);
     const recap = section(RECAP_TITLE, '常驻条目，整体替换旧的前情提要。', true);
+    const settingsPart = section('新增设定', '框里是常驻的「核心设定」里「【写作中确立的设定】」这一整段：之前各卷记下的在前，本卷新增的接在后面。写正文和审稿都会看到它。不对的、不算设定的（人物近况、一次性事件）删掉；被本卷取代的旧设定（新行末尾写着「取代：……」）也顺手删掉。写入时整段替换这一段，核心设定其他内容不动。', true);
     const outline = section('全书总纲修订', '作者确认的计划，默认不改；核对对比后勾选才写入。', false);
     // 故事线：进度由模型按本卷摘要写，「最后推进」由插件按章节卡的线索栏算（见 threads.js 开头为什么在收卷时更新）
     const threadsPart = section('故事线', '各条线截至本卷结束走到了哪一步；「最后推进」按本卷章节卡的「线索」栏算。', true);
@@ -128,7 +129,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
     let busy = false;
     let saving = false;
     let ready = false;
-    let before = { review: '', recap: '', outline: '' };
+    let before = { review: '', recap: '', core: '', outline: '' };
     /** @type {{item: object, box: HTMLInputElement, action: HTMLSelectElement, field: HTMLTextAreaElement}[]} */
     let retireRows = [];
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
@@ -146,7 +147,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
         recap.count.dataset.tone = ready && charCount(recap.field.value) > recapLimit ? 'warn' : '';
     }
 
-    for (const part of [review, recap, outline, threadsPart]) {
+    for (const part of [review, recap, settingsPart, outline, threadsPart]) {
         part.field.addEventListener('input', () => {
             if (!part.diff.hidden) renderDiff(part.diff, part.diffBefore, part.field.value);
             refresh();
@@ -222,6 +223,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
             before = {
                 review: findByTitle(book, reviewTitle(number))?.content ?? '',
                 recap: findByTitle(book, RECAP_TITLE)?.content ?? '',
+                core: findByTitle(book, CORE_TITLE)?.content ?? '',
                 outline: outlineEntry?.content ?? '',
             };
             // 总纲能按卷切开：模型只写要改的卷，插件合并；切不开才让它整份输出（写回前查有没有丢卷）
@@ -241,10 +243,11 @@ export async function showClosingDialog({ getContext, notice, target }) {
                         本卷各章摘要: summaryField.value,
                         旧的前情提要: before.recap,
                         当前剧情状态: state,
+                        核心设定: before.core || '（没有）',
                         全书总纲: patchOutline ? segmentedOutline(oldOutline) : oldOutline,
                     }),
-                    format: `依次写「【卷回顾】」「【前情提要】」「【总纲修订】」三个标记，每个标记下面写对应内容。${END_RULE}`,
-                    markers: ['【卷回顾】', '【前情提要】', '【总纲修订】'],
+                    format: `依次写「【卷回顾】」「【前情提要】」「【新增设定】」「【总纲修订】」四个标记，每个标记下面写对应内容。${END_RULE}`,
+                    markers: CLOSE_MARKS,
                 }),
                 retireRequest.candidates.length
                     ? runTask(live, 'retire', { system: RETIRE_INSTRUCTIONS, user: retireRequest.user, json: true, format: '只输出一个 JSON 对象：{"retire":[…]}，不要任何其他文字。' })
@@ -267,13 +270,24 @@ export async function showClosingDialog({ getContext, notice, target }) {
             ]);
             assertSameChat(target, getContext());
 
-            results.replaceChildren(review.box, recap.box, outline.box, ...(oldThreads.length ? [threadsPart.box] : []), retireBox);
+            results.replaceChildren(review.box, recap.box, settingsPart.box, outline.box, ...(oldThreads.length ? [threadsPart.box] : []), retireBox);
             const problems = [];
             if (closeResult.status === 'fulfilled') {
                 const end = takeEnd(closeResult.value);
                 const parts = parseClose(end.text);
                 fill(review, parts.review, before.review);
                 fill(recap, parts.recap, before.recap);
+                // 整段编辑：之前各卷的 + 本卷新增的。没有新增时照样可以在这里删改旧的，只是默认不勾
+                const established = mergeEstablished(before.core, parts.settings);
+                fill(settingsPart, established.text, established.existing);
+                if (!established.fresh.length) {
+                    settingsPart.toggle.checked = false;
+                    settingsPart.note.textContent = established.text
+                        ? '本卷没有新增设定。要删改之前各卷记下的，在框里改完再勾上。'
+                        : '本卷没有新增设定（或模型没写这一部分）。';
+                } else if (established.existing) {
+                    settingsPart.note.textContent = `${settingsPart.hint}（本卷新增 ${established.fresh.length} 条）`;
+                }
                 let outlineNote = '';
                 let outlineWarn = false;
                 if (patchOutline && parts.outline) {
@@ -309,7 +323,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
                 // 没看到结束标记 = 可能被截断。截断只伤最后一段，把它取消勾选：
                 // 最后一段通常是总纲修订，残缺的总纲写回去，后面每一卷排纲都跟着缺
                 if (!end.complete) {
-                    const marks = { '【卷回顾】': [review, '卷回顾'], '【前情提要】': [recap, '前情提要'], '【总纲修订】': [outline, '总纲修订'] };
+                    const marks = { '【卷回顾】': [review, '卷回顾'], '【前情提要】': [recap, '前情提要'], '【新增设定】': [settingsPart, '新增设定'], '【总纲修订】': [outline, '总纲修订'] };
                     const last = marks[lastSection(end.text, Object.keys(marks))];
                     if (last && last[0].field.value) {
                         last[0].toggle.checked = false;
@@ -323,7 +337,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
                     outline.toggle.disabled = true;
                     outline.note.textContent = '世界书里没有全书总纲条目，修订结果仅供参考。';
                 }
-                ready = Boolean(parts.review || parts.recap || parts.outline);
+                ready = Boolean(parts.review || parts.recap || parts.settings || parts.outline);
                 if (!ready) problems.push('整理结果里没有找到【卷回顾】【前情提要】【总纲修订】标记，请重新生成');
             } else {
                 problems.push(`整理生成失败：${closeResult.reason?.message ?? closeResult.reason}`);
@@ -396,6 +410,8 @@ export async function showClosingDialog({ getContext, notice, target }) {
                 reviewBefore: before.review,
                 recap: recap.toggle.checked ? recap.field.value.trim() : '',
                 recapBefore: before.recap,
+                settings: settingsPart.toggle.checked ? settingsPart.field.value.trim() : null,
+                coreBefore: before.core,
                 outline: outline.toggle.checked ? outline.field.value.trim() : '',
                 outlineBefore: before.outline,
                 retire: retireRows.filter(row => row.box.checked).map(row => ({
