@@ -84,6 +84,22 @@ export function findChapters(text) {
     return out.length >= 5 ? out : [];
 }
 
+/**
+ * 只用到第 n 章：截掉第 n 章之后的全部内容（改走向时从这里续写）。
+ * 按标题里的章号找，不按第几个标题数：书里常夹着序章、番外、卷标题，数出来的和作者说的「第 120 章」对不上。
+ * 同一个章号出现多次（分卷后章号重新从 1 编）时取第一个，并返回 repeated 让界面提醒。
+ * 返回 { text, title, repeated } 或 { error }。
+ */
+export function cutAtChapter(text, n) {
+    const chapters = findChapters(text);
+    if (!chapters.length) return { error: '这本书没认出章节标题，没法按章截。' };
+    const hits = chapters.filter(c => c.volume === null && c.number === n);
+    if (!hits.length) return { error: `没找到标题是「第${n}章」的一章。` };
+    const chapter = hits[0];
+    const next = chapters.find(c => c.pos > chapter.pos);
+    return { text: next ? text.slice(0, next.pos).replace(/\s+$/, '\n') : text, title: chapter.title, repeated: hits.length > 1 };
+}
+
 /** 从结尾往前截一段，尽量从段落开头截，免得开头是半句话。 */
 export function tailOf(text, length) {
     const chars = [...String(text ?? '').trim()];

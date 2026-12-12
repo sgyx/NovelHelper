@@ -54,7 +54,7 @@ class RetryableError extends Error {
 const toastSinks = new Set();
 let realToastError = null;
 
-function captureToasts() {
+export function captureToasts() {
     const toastr = globalThis.toastr;
     if (!toastr || typeof toastr.error !== 'function') return () => [];
     if (!toastSinks.size) {

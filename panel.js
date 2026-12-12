@@ -25,6 +25,12 @@ export const GROUPS = [
                 desc: '导入原作 txt，全书逐段整理或用现成大纲补最后几章，生成续写用的世界书，再开续写卷；也可以只借原作的设定开一本新书',
             },
             {
+                id: 'spiceBook',
+                icon: 'fa-pepper-hot',
+                label: '原作加料',
+                desc: '在写完的书上加料：长篇找出一笔带过的场面一处处写出来（只看那一处附近，几百万字也不用整本补档）；短篇整本加情节、改走向。原文其余部分一字不动，导出加料版 txt',
+            },
+            {
                 id: 'lightBook',
                 scope: 'start',
                 icon: 'fa-bolt',

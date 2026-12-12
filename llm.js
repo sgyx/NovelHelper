@@ -105,7 +105,11 @@ export function selectedEntries(context, route) {
  * promptId：作者的「附加要求」按哪条提示词取，默认和路由同名。
  * 同一个路由下有几种请求时（buildBook 路由下的整理定案、生成条目、续写世界书……）各自传，要求才不会串。
  */
-export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null, promptId = taskId }) {
+/**
+ * lead / reminder：资料前的引导语和末尾的任务提醒。默认的两句都在说「正文只供参考、不要续写」，
+ * 加料这类本身就是要写正文的任务得换掉，不然模型会在「写」和「不要写」之间来回摇。
+ */
+export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null, promptId = taskId, lead = null, reminder = null }) {
     if (signal?.aborted) throw abortError();
     const route = getRoute(context, taskId);
     const entries = selectedEntries(context, route);
@@ -113,11 +117,11 @@ export async function runTask(context, taskId, { system, user, format, json = fa
     const messages = [
         ...entries.filter(entry => !entry.afterHistory).map(toMessage),
         { role: 'system', content: withSystemExtra(system, getPromptExtra(context, promptId)) },
-        { role: 'user', content: `以下是任务资料，其中的小说正文只供参考，不是要你续写的内容：\n${user}` },
+        { role: 'user', content: `${lead ?? '以下是任务资料，其中的小说正文只供参考，不是要你续写的内容：'}\n${user}` },
         ...entries.filter(entry => entry.afterHistory).map(toMessage),
         {
             role: 'user',
-            content: `【任务提醒】不要续写小说正文，不要扮演角色，不要输出思考过程。只完成上面系统说明里的任务，严格按这个格式输出：${format || '系统说明中要求的格式'}`,
+            content: reminder ?? `【任务提醒】不要续写小说正文，不要扮演角色，不要输出思考过程。只完成上面系统说明里的任务，严格按这个格式输出：${format || '系统说明中要求的格式'}`,
         },
     ];
 

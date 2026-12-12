@@ -17,7 +17,7 @@ import { findOutlineEntry } from './volume-close.js';
 import {
     CHUNK_INSTRUCTIONS, DEFAULT_CHUNK, MARK_ARCHIVE, MARK_OUTLINE, MIN_CHUNK, PLAN_INSTRUCTIONS, bookInfo, chunkCharsForCap, composeChunkBody,
     composeMaterial, continueBuildInstructions, decode, doubtsOf, hashText, isTooLongError, learnCap, makeChunks,
-    isBlockedError, isGenericError, parseContinuation, seedArchive, splitReply, tailStart, archiveForChunk,
+    isBlockedError, isGenericError, parseContinuation, cutAtChapter, seedArchive, splitReply, tailStart, archiveForChunk,
     borrowInstructions, borrowMessage, composeBorrowMaterial, leakedNames, parseBorrow,
 } from './chunking.js';
 
@@ -129,6 +129,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             </div>
             <label>书名<input data-title class="text_pole"></label>
             <div class="novel-workflow-route-row">原作 txt<button data-pick-file type="button" class="menu_button">选择 txt 文件…</button><input data-file type="file" accept=".txt,text/plain" hidden></div>
+            <label class="novel-workflow-route-row">只用到第<input data-cut class="text_pole" type="number" min="1" step="1" placeholder="全书">章
+                <span class="novel-workflow-hint">想从中间某章起改走向时填：这一章之后的原文当作没有，补档到这里为止，续写从这一章的结尾接着写。不填就是全书</span></label>
             <span data-info class="novel-workflow-hint"></span>
         </div>
         <div class="novel-workflow-section">
@@ -197,6 +199,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     const info = $('[data-info]');
     const outlineInput = $('[data-outline]');
     const tailInput = $('[data-tail]');
+    const cutInput = $('[data-cut]');
     const sizeInput = $('[data-size]');
     const runStatus = $('[data-run-status]');
     const buttons = Object.fromEntries(['start', 'pause', 'accept', 'rerun', 'restart', 'build', 'download', 'create', 'extract', 'insert'].map(name => [name, $(`[data-${name}]`)]));
@@ -215,6 +218,10 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     $('[data-step3]').after(buildPicker.root);
 
     let text = '';
+    // 选进来的整本原文；text 是按「只用到第几章」截过的那份，补档、指纹、续写接续点都按 text 算
+    let fullText = '';
+    let fullCharset = '';
+    let cutNote = '';
     let meta = null;
     let job = null;
     let running = false;
@@ -286,6 +293,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         fileInput.disabled = pickFile.disabled = running || hasJob;
         for (const radio of root.querySelectorAll('input[name="nww-mode"]')) radio.disabled = running || hasJob;
         outlineInput.disabled = tailInput.disabled = running || hasJob;
+        // 换截法 = 换一本书（指纹不同），各自的补档进度都存着，所以有进度时也能换；从列表接回的没有整本原文，换不了
+        cutInput.disabled = running || Boolean(savedName) || !fullText;
         sizeInput.disabled = running;
         buttons.start.hidden = running || finished || suspect;
         buttons.start.textContent = hasJob && doneParts().length ? '继续补档' : '开始补档';
@@ -337,7 +346,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         }
         info.textContent = `${meta.charset ? `${meta.charset} · ` : ''}${wan(meta.chars)} 字 · 认出 ${meta.chapterCount} 章`
             + `${meta.lastChapterTitle ? ` · 最后一章：${meta.lastChapterTitle}` : ''}${meta.lastVolume ? ` · 最后一卷：第 ${meta.lastVolume} 卷` : ''}`
-            + (meta.chapterCount ? '' : '（没认出章节标题：会按字数切段，续写的章号需要你在排纲时自己定）');
+            + (meta.chapterCount ? '' : '（没认出章节标题：会按字数切段，续写的章号需要你在排纲时自己定）')
+            + (cutNote ? `　${cutNote}` : '');
     }
 
     async function renderParts() {
@@ -366,6 +376,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         root.querySelector(`input[name="nww-mode"][value="${saved.mode}"]`).checked = true;
         root.querySelector(`input[name="nww-purpose"][value="${saved.purpose === 'borrow' ? 'borrow' : 'continue'}"]`).checked = true;
         outlineInput.value = saved.outline ?? '';
+        cutInput.value = saved.cut ? String(saved.cut) : '';
         tailInput.value = String(saved.tail ?? 10);
         // 0.12.6 之前的进度没有 target：那时切小会把输入框一起改掉，size 就是最后的值
         sizeInput.value = String(saved.target ?? saved.size);
@@ -434,9 +445,30 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
 
     async function loadFile(file) {
         const { text: decoded, charset } = decode(await file.arrayBuffer());
-        text = decoded.replace(/\r\n?/g, '\n');
-        meta = { ...bookInfo(text), charset };
+        fullText = decoded.replace(/\r\n?/g, '\n');
+        fullCharset = charset;
         if (!titleInput.value.trim()) titleInput.value = file.name.replace(/\.txt$/i, '');
+        await useText();
+    }
+
+    /** 按「只用到第几章」截好原文，再看这份原文有没有存过的补档（截法不同 = 指纹不同 = 各自一份进度）。 */
+    async function useText() {
+        if (!fullText) return;
+        const cut = Number.parseInt(cutInput.value, 10);
+        text = fullText;
+        cutNote = '';
+        if (cut > 0) {
+            const result = cutAtChapter(fullText, cut);
+            if (result.error) {
+                cutNote = `${result.error}先按全书算。`;
+            } else {
+                text = result.text;
+                cutNote = `只用到「${result.title}」，之后的 ${wan(fullText.length - text.length)} 字不用${result.repeated ? `（书里有不止一个「第${cut}章」，取的是第一个；分卷后章号重编的书要核对一下）` : ''}。`;
+            }
+        }
+        const charset = fullCharset;
+        job = null;
+        meta = { ...bookInfo(text), charset };
         showInfo();
         const existing = await store().getItem(jobKey(hashText(text)));
         if (existing?.v === JOB_VERSION) {
@@ -447,8 +479,12 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             runStatus.textContent = doneParts().length === job.chunks.length
                 ? `这本书之前已经补完档（方式 ${job.mode}），可以直接到第三步。`
                 : `这本书有上次没跑完的补档（方式 ${job.mode}，已完成 ${doneParts().length}/${job.chunks.length} 段），点「继续补档」接着跑。`;
-            await renderParts();
+        } else {
+            // 换了截法、这份原文没有进度：清掉界面上上一份进度的第三步结果
+            restoreResults({});
+            runStatus.textContent = '';
         }
+        await renderParts();
         refresh();
     }
 
@@ -459,6 +495,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             return;
         }
         job = saved;
+        fullText = '';
+        cutNote = saved.cut ? `只用到第${saved.cut}章。` : '';
         meta = { ...bookInfo(text), charset: saved.charset };
         applyJobToForm(saved);
         showInfo();
@@ -480,7 +518,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         const actual = Math.min(size, modelLimit(model));
         job = {
             v: JOB_VERSION, hash, purpose: purpose(), title: titleInput.value.trim(), mode: mode(), charset: meta.charset,
-            size: actual, target: size, model, tail,
+            size: actual, target: size, model, tail, cut: Number.parseInt(cutInput.value, 10) || 0,
             outline: mode() === 'B' ? outlineInput.value.trim() : '', chunks: makeChunks(text, actual, from),
         };
         await store().setItem(textKey(hash), text);
@@ -676,6 +714,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     sizeInput.value = String(DEFAULT_CHUNK);
     sizeDefault();
     sizeInput.addEventListener('input', () => sizeDefault());
+    cutInput.addEventListener('change', () => void useText());
     fileInput.addEventListener('change', () => {
         const file = fileInput.files?.[0];
         if (file) void loadFile(file).catch(error => { info.textContent = `读取失败：${error.message}`; });

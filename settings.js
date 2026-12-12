@@ -48,6 +48,13 @@ export const TASKS = [
         maxTokens: 16384,
     },
     {
+        id: 'spice',
+        kind: 'side',
+        label: '原作加料：扩写场面、加情节、改走向',
+        hint: '每处一次，只发就地资料（本章、前后几段、人物摘录）；短篇整本一次。要写正文，用写正文的强模型，预设要能破限。',
+        maxTokens: 12288,
+    },
+    {
         id: 'review',
         kind: 'side',
         label: '独立审稿',

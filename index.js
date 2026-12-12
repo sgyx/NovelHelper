@@ -18,6 +18,7 @@ import { isChapterInstruction, withTailHook } from './archive-tail.js';
 import { showNewBookDialog } from './newbook.js';
 import { showReviewDialog } from './review.js';
 import { showLookupDialog } from './lookup.js';
+import { showSpiceDialog } from './spice-dialog.js';
 import { showOverviewDialog } from './overview.js';
 import { createAutopilot, showAutopilotDialog } from './autopilot.js';
 import { showExportDialog } from './export-dialog.js';
@@ -1120,6 +1121,21 @@ async function openLookup() {
     }
 }
 
+let spiceOpen = false;
+
+// 原作加料不碰对话和世界书（结果只导出成 txt），所以哪个对话里都能开，也不用等自动写作停下
+async function openSpice() {
+    if (spiceOpen) return;
+    spiceOpen = true;
+    try {
+        await showSpiceDialog({ getContext, notice });
+    } catch (error) {
+        notice(error.message || '无法打开原作加料。', 'error');
+    } finally {
+        spiceOpen = false;
+    }
+}
+
 let closingOpen = false;
 
 async function openCloseVolume() {
@@ -1531,6 +1547,7 @@ function mount() {
             bookRules: openBookRules,
             threads: openThreads,
             importDraft: openImportDraft,
+            spiceBook: openSpice,
             lightBook: openLightBook,
             fromWorldbook: openFromWorldbook,
             checkBook: openCheckBook,
