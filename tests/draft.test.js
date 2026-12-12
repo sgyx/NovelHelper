@@ -1,11 +1,12 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    DRAFT_BUILD_INSTRUCTIONS, assembleOutline, draftForModel, draftInjection, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
+    DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, draftInjection, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
     revisionStatus, revisionSummary, secretsBlock, splitDraft,
 } from '../draft.js';
 import { splitOutline } from '../outline-patch.js';
 import { promptSetFor, PLAN_PROMPT_SETS, firstBlank } from '../plan-prompts.js';
+import { draftVolumeCheck } from '../draft.js';
 
 const sample = [
     '# 栖迟 大纲',
@@ -220,6 +221,53 @@ describe('讨论时', () => {
         assert.equal(promptSetFor({ volume: 1, cards: [], draft: { text: 'x' } }), null);
         const edit = PLAN_PROMPT_SETS.draft.items.find(item => item.key === 'draftEdit').text;
         assert.equal(edit.slice(firstBlank(edit)), '');
+    });
+
+    test('分卷提示词：落在底稿已有节点上、引用不照抄、卷标题能被总纲切分认出', () => {
+        const keys = PLAN_PROMPT_SETS.draft.items.map(item => item.key);
+        assert.deepEqual(keys, ['draftReview', 'draftVolumes', 'draftSpice', 'draftEdit', 'draftFill']);
+        const text = PLAN_PROMPT_SETS.draft.items.find(item => item.key === 'draftVolumes').text;
+        assert.match(text, /「## 第N卷：卷名」/);
+        assert.match(text, /范围｜/);
+        assert.match(text, /不漏不重/);
+        assert.match(text, /引用底稿而不照抄/);
+        assert.equal(text.slice(firstBlank(text)), '\n【必须保留】\n\n【不想要】');
+        // 按提示词写出来的分卷放在底稿最后，总纲能按卷切开，前面的设定节都留在开头
+        const outline = ['## 一、作品概述', '穿越到 1928 年。', '## 十二、完整时间线', '### 1928 年', '入伍。', '### 1933 年', '上台。',
+            '## 第1卷：入局', '范围｜时间线 1928–1932 年', '目标｜站稳脚跟', '## 第2卷：上升', '范围｜时间线 1933–1936 年'].join('\n');
+        const split = splitOutline(outline);
+        assert.deepEqual(split.sections.map(section => section.number), [1, 2]);
+        assert.ok(split.head.join('\n').includes('### 1933 年'));
+    });
+
+    test('加料提示词：先给加法再整卷写出，原句保留', () => {
+        const text = PLAN_PROMPT_SETS.draft.items.find(item => item.key === 'draftSpice').text;
+        assert.match(text, /2～3 种加法/);
+        assert.match(text, /等我选定以后/);
+        assert.match(text, /原句逐字保留/);
+        assert.match(text, /没涉及的卷不要输出/);
+        assert.ok(firstBlank(text) !== null);
+    });
+
+    test('导入时检查分卷：认得出 / 写法不对 / 没分卷', () => {
+        const ok = draftVolumeCheck('# 书\n## 设定\n略\n## 第1卷：入局\n目标｜x\n## 第2卷：上升\n目标｜y');
+        assert.deepEqual(ok.volumes, [1, 2]);
+        assert.equal(ok.tone, '');
+        assert.match(ok.note, /第 1～2 卷/);
+        const other = draftVolumeCheck('## 设定\n略\n## 卷一 入局\n目标\n## 卷二 上升');
+        assert.equal(other.tone, 'warn');
+        assert.match(other.note, /「## 卷一 入局」/);
+        assert.match(draftVolumeCheck('## 第一部 风起\n略').note, /认不出/);
+        assert.match(draftVolumeCheck('## 第十一部分 被改变的事件\n略').note, /没有分卷大纲/);
+        const none = draftVolumeCheck('## 一、作品概述\n穿越。\n## 十二、完整时间线\n### 1928 年\n入伍。');
+        assert.equal(none.tone, 'warn');
+        assert.match(none.note, /「分卷」/);
+        // 正文里顺口提到「第三卷」的长句不算卷标题，也不误报写法不对
+        assert.match(draftVolumeCheck('## 设定\n这一段写到第三卷时主角会回来，届时再说明全部的来龙去脉和代价。').note, /没有分卷大纲/);
+    });
+
+    test('落修改的指令：分卷放在最后一节后面', () => {
+        assert.match(DRAFT_REVISE_INSTRUCTIONS, /分卷大纲.*一律放在底稿最后一节后面/);
     });
 
     test('readJson 跳过前后的话', () => {

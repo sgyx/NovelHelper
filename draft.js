@@ -10,7 +10,7 @@
 //
 // 底稿存在开书讨论对话自己的 chat_metadata 里（volume.draft，和借设定的素材一样跟着对话走）。
 // 纯逻辑，不碰酒馆接口，方便单独测试；导入弹窗在 draft-dialog.js，建书在 newbook.js。
-import { headingNumber } from './outline-patch.js';
+import { headingNumber, splitOutline } from './outline-patch.js';
 import { readJson as readJsonObject } from './json-repair.js';
 import { FOUNDATION_RULE, LORE_RULE, SETTINGS_RULE, THREADS_BUILD_RULE } from './book-workflow.js';
 
@@ -298,6 +298,27 @@ export function secretsBlock(secrets) {
         : '';
 }
 
+// 别处写的大纲常用的卷标题写法，插件不认（只认「第N卷」）：认出来时提醒作者改，而不是只说「没分卷」
+const OTHER_VOLUME_HEADING = /^\s*(?:#{1,6}\s*)?(?:\*\*)?\s*(?:卷\s*[\d一二三四五六七八九十百]+|第\s*[\d一二三四五六七八九十百]+\s*[部篇册](?!分)|(?:part|volume|vol\.?|book)\s*\d+)/i;
+
+/**
+ * 导入时检查底稿有没有插件认得出的分卷。返回 { volumes: 卷号数组, other: 认不出的卷标题样例, note, tone }。
+ * 为什么导入时就要说：建书后总纲靠「第N卷」标题切卷 —— 开卷排纲找本卷计划、收卷修订总纲、规划后续卷只改相关几卷都靠它；
+ * 切不开的话后两步只能让模型整份重写总纲，长总纲一定被压缩。等写到收卷才发现就晚了。
+ */
+export function draftVolumeCheck(text) {
+    const split = splitOutline(text);
+    const volumes = split ? [...new Set(split.sections.map(section => section.number))] : [];
+    const other = String(text ?? '').split(/\r?\n/).filter(line => [...line.trim()].length <= 40 && OTHER_VOLUME_HEADING.test(line)).map(line => line.trim()).slice(0, 3);
+    if (volumes.length) {
+        return { volumes, other, tone: '', note: `认出 ${volumes.length} 卷分卷大纲（第 ${volumes[0]}～${volumes.at(-1)} 卷）。导入后想加料、改某一卷，用「规划提示词」里的「加料」「改一处」。` };
+    }
+    if (other.length) {
+        return { volumes, other, tone: 'warn', note: `像是有分卷，但卷标题（比如「${other[0]}」）插件认不出：插件只认每卷单独一行、以「第N卷」开头的标题（如「## 第1卷：入局」）。建议导入前在框里把卷标题改成这种写法，不然建书后总纲没法按卷切分。` };
+    }
+    return { volumes, other, tone: 'warn', note: '没有分卷大纲（没找到以「第N卷」开头的卷标题）。导入后先用「规划提示词」里的「分卷」把卷分好，再新建小说世界书：总纲不分卷的话，开卷排纲找不到本卷计划，收卷和规划后续卷时只能整份重写总纲，长的内容会被压缩。' };
+}
+
 /** 取模型回复里的 JSON 对象。前后多说的话、代码块围栏都跳过 */
 export function readJson(response) {
     try {
@@ -319,7 +340,8 @@ export const DRAFT_REVISE_INSTRUCTIONS = `作者导入了一份自己写好的�
 判断标准：作者明确同意、采纳，或者后来的讨论以它为前提继续推进的，算定下的修改；作者否定的、被后来方案替换的、只是 AI 提议而作者没有回应的都不算。前后矛盾时以最后确认的为准。作者作为附件上传的资料（标着「【附件《文件名》开始】」）和作者自己说的话同等对待。
 只改讨论里定下要改的地方，输出：
 - changes：要改的节，每项 {"id": 节号, "content": "这一节修改后的完整内容"}：以这一节原文为底稿整节写出，标题行照原样，没要改的句子逐字保留，不要润色、不要压缩。讨论改了某个人物或事件时，其他节里跟着要改的地方（人物戏份、时间线、信息差、后面几卷的安排）也要各自给出。讨论没提到的节不要写，插件会逐字保留。
-- added：讨论里新加、底稿里没有地方放的内容，每项 {"after": 插在第几节后面（0 表示最前面）, "content": "带标题的完整内容"}。
+- added：讨论里新加、底稿里没有地方放的内容，每项 {"after": 插在第几节后面（0 表示最前面）, "content": "带标题的完整内容"}。照讨论里最后定下的写全，不要压缩。
+  讨论里定下的分卷大纲（每卷一行「## 第N卷：卷名」开头）一律放在底稿最后一节后面（after 写最后一节的节号），按卷号顺序，各卷栏目照讨论写全：分卷集中放在最后，总纲按「第N卷」标题切卷最稳。
 - removed：讨论明确决定删掉的整节，写节号。
 - open：讨论过但还没有定论的事，每条一句话，写明分歧点。
 只返回 JSON：{"changes":[{"id":0,"content":""}],"added":[{"after":0,"content":""}],"removed":[],"open":[""]}`;

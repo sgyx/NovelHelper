@@ -2,7 +2,7 @@
 import { METADATA_KEY } from './st-api.js';
 import { activeChat } from './world-state.js';
 import { readVolume, writeVolume } from './volume.js';
-import { splitDraft } from './draft.js';
+import { draftVolumeCheck, splitDraft } from './draft.js';
 import { decode } from './chunking.js';
 
 function el(tag, className, text) {
@@ -77,6 +77,7 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
     textRow.append(el('b', '', '大纲原文'), el('span', 'novel-workflow-hint', '导入的就是这里的内容，可以先删掉不想要的部分。'), area);
     const summary = el('p', 'novel-workflow-hint');
     summary.setAttribute('role', 'status');
+    const volumeNote = el('p', 'novel-workflow-hint');
     const outlineList = el('details');
     const sectionsList = el('ol', 'novel-workflow-draft-sections');
     outlineList.append(el('summary', '', '分节结果'), sectionsList);
@@ -89,7 +90,7 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
     const status = el('span', 'novel-workflow-hint');
     status.setAttribute('role', 'status');
     actions.append(importButton, removeButton, status);
-    root.append(fileRow, titleRow, textRow, summary, outlineList, actions);
+    root.append(fileRow, titleRow, textRow, summary, volumeNote, outlineList, actions);
 
     if (volume.draft) {
         area.value = volume.draft.text;
@@ -103,6 +104,7 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
         sectionsList.replaceChildren();
         if (!text.trim()) {
             summary.textContent = '还没有内容。';
+            volumeNote.textContent = '';
             importButton.disabled = true;
             return;
         }
@@ -110,6 +112,9 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
         for (const section of sections) sectionsList.append(el('li', '', `${section.title}（${charCount(section.text.trim())} 字）`));
         summary.textContent = `约 ${charCount(text)} 字，${MODE_NOTES[mode]}，共 ${sections.length} 节。`;
         summary.dataset.tone = mode === 'chunk' ? 'warn' : '';
+        const check = draftVolumeCheck(text);
+        volumeNote.textContent = check.note;
+        volumeNote.dataset.tone = check.tone;
         importButton.disabled = busy;
     }
     area.addEventListener('input', render);
