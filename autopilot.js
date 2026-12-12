@@ -28,7 +28,7 @@ import { keepAliveState, onKeepAliveChange, startKeepAlive, stopKeepAlive } from
 import { notificationSupport, notifyDone, prepareNotify } from './notify.js';
 import {
     MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, REVIEW_LOG_LIMIT, RUN_KEY, VERDICT_LABELS, appendLog, appendReviewLog, clampMaxErrors, classifyError, dropEchoLines,
-    hasIssues, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, textKey,
+    hasIssues, looksLikeReview, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, textKey,
 } from './autopilot-logic.js';
 
 const STOP_NAME = 'NovelAutopilotStop';
@@ -305,6 +305,10 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         if (!saved) {
             setPhase(card, '审稿');
             const result = await model(() => runReview(getContext(), target, reply.text, formatCard(volume, card), signal()));
+            if (!looksLikeReview(result.text)) {
+                const head = result.text.replace(/\s+/g, ' ').slice(0, 40);
+                throw new RetryableError(`审稿回复不像审稿意见（没有总体判断，也没列问题）：「${head}」`);
+            }
             const verdict = parseVerdict(result.text);
             const cleaned = dropEchoLines(result.text, futureEchoes(result.text, result.futureSources));
             saved = { text: cleaned.text, verdict, dropped: cleaned.dropped, hash: textKey(reply.text), at: new Date().toISOString() };

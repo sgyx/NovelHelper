@@ -4,11 +4,18 @@ import { getPromptExtra, withSystemExtra } from './prompt-extras.js';
 import { filterOutput } from './textfilter.js';
 import { currentModel, recordTask } from './usage.js';
 
+// 回空不报错的话，下游会把空串当成「没意见 / 没变化」：自动写本卷就因此把空审稿当成通过直接定稿了。
+// 措辞里不带「过滤」「超时」这类词：自动写本卷按报错文字分类，这句要落到默认的「可重试」。
+export const EMPTY_REPLY = '模型返回了空内容（多半是接口偶发问题），已自动重试过一次，请再试一次；总是这样的话换个模型';
+/** 回空时自动重发几次。空回复多是接口偶发（Gemini 尤其常见），重发一般就有了；只多一次，免得接口真出问题时白等 */
+export const EMPTY_RETRIES = 1;
+
 /**
  * 所有后台任务的输出都在这里清理一遍（酒馆正则 + 思考标签），下游拿到的都是干净正文。
- * 只剩思考、没有正文时报错，而不是把空内容写进世界书。
+ * 只剩思考、没有正文时报错，而不是把空内容写进世界书；整个回空也报错（见 EMPTY_REPLY）。
  */
 function finish(context, raw, taskId, options) {
+    if (!String(raw ?? '').trim()) throw new Error(EMPTY_REPLY);
     const text = filterOutput(context, raw, options);
     if (!text && String(raw ?? '').trim()) {
         const { maxTokens } = getRoute(context, taskId);
@@ -134,40 +141,57 @@ export async function runTask(context, taskId, { system, user, format, json = fa
         const onAbort = () => context.eventSource?.emit?.(context.eventTypes?.GENERATION_STOPPED ?? 'generation_stopped');
         signal?.addEventListener('abort', onAbort, { once: true });
         const model = currentModel(context);
-        let raw;
         try {
-            raw = await untilAborted(context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false }), signal);
-        } catch (error) {
-            // 中止的不记：多半是用户点了暂停，请求有没有发到接口都说不准
-            if (signal?.aborted) throw abortError();
-            recordTask(context, { task: taskId, model, messages, failed: true });
-            throw error;
+            const raw = await untilNotEmpty(async () => {
+                let reply;
+                try {
+                    reply = await untilAborted(context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false }), signal);
+                } catch (error) {
+                    // 中止的不记：多半是用户点了暂停，请求有没有发到接口都说不准
+                    if (signal?.aborted) throw abortError();
+                    recordTask(context, { task: taskId, model, messages, failed: true });
+                    throw error;
+                }
+                recordTask(context, { task: taskId, model, messages, reply });
+                return String(reply ?? '');
+            }, signal);
+            onRaw?.(raw);
+            return finish(context, raw, taskId, { json, markers });
         } finally {
             signal?.removeEventListener('abort', onAbort);
         }
-        recordTask(context, { task: taskId, model, messages, reply: raw });
-        onRaw?.(String(raw ?? ''));
-        return finish(context, raw, taskId, { json, markers });
     }
 
     const profile = findProfile(context, route.profileId);
     if (!profile) throw new Error('这一步指定的连接配置已被删除，请在弹窗的「模型」一行里重选。');
     const service = context.ConnectionManagerRequestService;
-    let raw;
-    try {
-        const prompt = service.constructPrompt(messages, profile.id);
-        const result = await untilAborted(service.sendRequest(profile.id, prompt, route.maxTokens, { includePreset: true, includeInstruct: true, signal }), signal);
-        raw = String(result?.content ?? '');
-    } catch (error) {
-        if (signal?.aborted) throw abortError();
-        recordTask(context, { task: taskId, model: profile.model || profile.name, messages, failed: true });
-        // 酒馆把真正的原因包在 cause 里，外层只有一句 API request failed。
-        const reason = error?.cause?.message || error?.message || '未知错误';
-        throw new Error(`用「${profile.name}」请求失败：${reason}`);
-    }
-    recordTask(context, { task: taskId, model: profile.model || profile.name, messages, reply: raw });
+    const raw = await untilNotEmpty(async () => {
+        let reply;
+        try {
+            const prompt = service.constructPrompt(messages, profile.id);
+            const result = await untilAborted(service.sendRequest(profile.id, prompt, route.maxTokens, { includePreset: true, includeInstruct: true, signal }), signal);
+            reply = String(result?.content ?? '');
+        } catch (error) {
+            if (signal?.aborted) throw abortError();
+            recordTask(context, { task: taskId, model: profile.model || profile.name, messages, failed: true });
+            // 酒馆把真正的原因包在 cause 里，外层只有一句 API request failed。
+            const reason = error?.cause?.message || error?.message || '未知错误';
+            throw new Error(`用「${profile.name}」请求失败：${reason}`);
+        }
+        recordTask(context, { task: taskId, model: profile.model || profile.name, messages, reply });
+        return reply;
+    }, signal);
     onRaw?.(raw);
     return finish(context, raw, taskId, { json, markers });
+}
+
+/** 回空就重发，最多 EMPTY_RETRIES 次；还是空的原样返回，由 finish 报错。报错（非空的失败）不在这里重试 */
+async function untilNotEmpty(send, signal) {
+    for (let attempt = 0; ; attempt++) {
+        const raw = await send();
+        if (raw.trim() || attempt >= EMPTY_RETRIES) return raw;
+        if (signal?.aborted) throw abortError();
+    }
 }
 
 export const ABORT_NAME = 'NovelWorkflowAbort';

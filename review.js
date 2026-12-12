@@ -13,6 +13,7 @@ import { isLight, positionText, readRules } from './book-rules.js';
 import { LIGHT_REVIEW_INSTRUCTIONS, readLooks } from './light.js';
 import { baseBookName } from './backup-data.js';
 import { countChars, parseWords } from './wordcount.js';
+import { looksLikeReview } from './autopilot-logic.js';
 
 const GUIDE_LIMIT = 8000;
 
@@ -215,8 +216,10 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
             review.value = result.text;
             rawText.value = result.raw;
             rawBox.hidden = !result.raw;
-            runStatus.textContent = `审稿完成（附带了 ${result.extras.join('，')}）。${result.warnings.length ? ` ${result.warnings.join('；')}。` : ''}`;
-            runStatus.dataset.tone = result.warnings.length ? 'warn' : '';
+            // 自动写本卷遇到这种回复会重审；手动时交给作者判断，但要说出来，别让人以为「没意见」
+            const warnings = looksLikeReview(result.text) ? result.warnings : ['回复里没有总体判断，也没列出问题，可能没审完，建议看一下原始输出后重审', ...result.warnings];
+            runStatus.textContent = `审稿完成（附带了 ${result.extras.join('，')}）。${warnings.length ? ` ${warnings.join('；')}。` : ''}`;
+            runStatus.dataset.tone = warnings.length ? 'warn' : '';
             runChecks();
         } catch (error) {
             runStatus.textContent = error.message || '审稿失败，请重试。';

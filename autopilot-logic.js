@@ -135,6 +135,14 @@ export function hasIssues(text) {
     return rest.join('').replace(/\s/g, '').length >= 10;
 }
 
+/**
+ * 回复算不算一份审稿意见：有总体判断，或者列了问题。两样都没有（「好的」、半句话、被截在开头）时
+ * 不能当成「没有要改的」直接定稿 —— 那等于没审，要重审。
+ */
+export function looksLikeReview(text) {
+    return parseVerdict(text) !== 'unknown' || hasIssues(text);
+}
+
 /** 第 n 次连续出错后等几秒再试：越错越慢，接口限流时别一直撞；最多半分钟。 */
 export function retryDelay(errors) {
     return Math.min(5 * Math.max(1, errors), 30);
