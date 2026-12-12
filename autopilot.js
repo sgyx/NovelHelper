@@ -27,7 +27,7 @@ import { buildRoutePicker } from './route-picker.js';
 import { keepAliveState, onKeepAliveChange, startKeepAlive, stopKeepAlive } from './keepalive.js';
 import { notificationSupport, notifyDone, prepareNotify } from './notify.js';
 import {
-    MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, RUN_KEY, VERDICT_LABELS, appendLog, clampMaxErrors, classifyError, dropEchoLines,
+    MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, REVIEW_LOG_LIMIT, RUN_KEY, VERDICT_LABELS, appendLog, appendReviewLog, clampMaxErrors, classifyError, dropEchoLines,
     hasIssues, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, textKey,
 } from './autopilot-logic.js';
 
@@ -308,7 +308,10 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             const verdict = parseVerdict(result.text);
             const cleaned = dropEchoLines(result.text, futureEchoes(result.text, result.futureSources));
             saved = { text: cleaned.text, verdict, dropped: cleaned.dropped, hash: textKey(reply.text), at: new Date().toISOString() };
-            await saveRun({ reviews: { ...run.reviews, [key]: saved } });
+            await saveRun({
+                reviews: { ...run.reviews, [key]: saved },
+                reviewLog: appendReviewLog(run.reviewLog, { chapter: card.number, verdict, sent: cleaned.text, raw: result.raw, dropped: cleaned.dropped }),
+            });
             await log(`审稿：${VERDICT_LABELS[verdict]}${cleaned.dropped ? `；去掉了 ${cleaned.dropped} 行照抄后续章节卡的意见` : ''}`, verdict === 'rewrite' ? 'warn' : '', card.number);
         }
         if (saved.verdict === 'ok' || !hasIssues(saved.text)) {
@@ -317,7 +320,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             return;
         }
         setPhase(card, '按审稿意见修改');
-        const text = await prepareMain(withChatExtra(revisionPrompt(saved.text, cardWords(card)), getPromptExtra(getContext(), 'revise')));
+        const text = await prepareMain(withChatExtra(revisionPrompt(saved.text, cardWords(card), countChars(reply.text)), getPromptExtra(getContext(), 'revise')));
         const { count, reply: revisedReply } = await sendAndCheck('revise', card, text);
         await saveRun({ revised: { ...run.revised, [key]: textKey(revisedReply.text) } });
         await log(`已按审稿意见改完（约 ${count} 字）`, '', card.number);
@@ -624,7 +627,11 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
             <button data-stop type="button" class="menu_button" hidden>停止</button>
             <span data-status role="status" aria-live="polite"></span>
         </div>
-        <details data-log-box open><summary>运行记录</summary><div data-log class="novel-workflow-evidence"></div></details>`;
+        <details data-log-box open><summary>运行记录</summary><div data-log class="novel-workflow-evidence"></div></details>
+        <details data-reviews-box><summary>审稿记录（最近 ${REVIEW_LOG_LIMIT} 次）</summary>
+            <p class="novel-workflow-hint">每次审稿的模型原文，和处理后的意见（去掉思考过程、过酒馆正则、删掉照抄后续章节卡的行；按意见修改时交给写作模型的就是它）。定稿后也留着，可以回头对照。</p>
+            <div data-reviews></div>
+        </details>`;
     const $ = selector => root.querySelector(selector);
     const untilInput = $('[data-until]');
     const reviewBox = $('[data-review]');
@@ -635,6 +642,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     const stopButton = $('[data-stop]');
     const status = $('[data-status]');
     const logBox = $('[data-log]');
+    const reviewsBox = $('[data-reviews]');
     const picker = buildRoutePicker(getContext, ['main', 'review', 'archive', 'lore'], { busy: () => false });
     startButton.parentElement.before(picker.root);
 
@@ -696,7 +704,43 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         }
     }
 
+    // 只在多了新记录时重画：运行中每一步都会调 render，整块重画会把作者正展开看的那条收起来
+    let reviewsKey = null;
+    function renderReviews() {
+        const list = (autopilot.currentRun() ?? autopilot.savedRun()).reviewLog ?? [];
+        const key = list.map(item => item.at).join('|');
+        if (key === reviewsKey) return;
+        reviewsKey = key;
+        reviewsBox.replaceChildren();
+        if (!list.length) {
+            reviewsBox.append(el('span', 'novel-workflow-hint', '还没有审稿记录。'));
+            return;
+        }
+        for (const item of [...list].reverse()) {
+            const box = el('details');
+            const time = item.at ? new Date(item.at).toLocaleString() : '';
+            box.append(el('summary', '', `第${item.chapter}章　${VERDICT_LABELS[item.verdict] ?? ''}　${time}`));
+            const same = item.raw.trim() === item.sent.trim();
+            const field = (label, value) => {
+                const wrap = el('label', '', label);
+                const area = el('textarea', 'text_pole');
+                area.rows = 8;
+                area.readOnly = true;
+                area.value = value;
+                wrap.append(area);
+                return wrap;
+            };
+            if (same) box.append(field('模型原文（处理后没有变化）', item.raw));
+            else {
+                box.append(field(`处理后的意见${item.dropped ? `（删掉了 ${item.dropped} 行照抄后续章节卡的）` : ''}`, item.sent));
+                box.append(field('模型原文', item.raw || '（没有记下原文）'));
+            }
+            reviewsBox.append(box);
+        }
+    }
+
     function render() {
+        renderReviews();
         const running = autopilot.isRunning();
         startButton.hidden = running;
         stopButton.hidden = !running;

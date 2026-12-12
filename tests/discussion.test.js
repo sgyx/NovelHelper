@@ -1,6 +1,6 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { attachedMessages, discussionTranscript, splitDigest, futurePlan, buildReviewRequest, revisionPrompt } from '../discussion.js';
+import { attachedMessages, discussionTranscript, splitDigest, futurePlan, buildReviewRequest, reviewLength, revisionPrompt, REVIEW_INSTRUCTIONS } from '../discussion.js';
 import { makeBook, novelBook } from './fixtures/book.js';
 
 const CHAT = [
@@ -181,12 +181,78 @@ describe('buildReviewRequest', () => {
     });
 });
 
+describe('reviewLength：审稿的字数插件数好给模型', () => {
+    const body = '第1卷第10章 华尔街的牛市泡沫\n\n' + '卓逸之放下咖啡杯，起身走到柜台前。\n\n'.repeat(200);
+    const card = '章号｜第10章\n必达｜下单\n字数｜约3400字\n收章｜格利希';
+
+    test('数正文（不算标题行和空白），和章节卡的字数比', () => {
+        const length = reviewLength(body, card);
+        assert.equal(length.count, 3400);
+        assert.equal(length.words, 3400);
+        assert.equal(length.text, '本章正文实测 3400 字（插件数的：不算空白和章号标题行），章节卡要求约 3400 字，在范围内。');
+    });
+
+    test('多出一成七：标超出；没写字数的卡照样给实测', () => {
+        const longer = body + '多'.repeat(578);
+        const length = reviewLength(longer, card);
+        assert.equal(length.count, 3978);
+        assert.ok(length.text.endsWith('章节卡要求约 3400 字，超出 17%（只查偏短，长了不算问题）。'));
+        assert.equal(length.check.under, false);
+        assert.ok(reviewLength(body.slice(0, 2600), card).text.includes('少 '));
+        assert.ok(!reviewLength(body.slice(0, 2600), card).text.includes('长了不算'));
+        assert.equal(reviewLength(body, '必达｜下单').text, '本章正文实测 3400 字（插件数的：不算空白和章号标题行），章节卡没写目标字数。');
+    });
+
+    test('审稿只查偏短：长了不提、不建议压缩；补的地方不用从别处删', () => {
+        assert.ok(REVIEW_INSTRUCTIONS.includes('只查偏短：实测比章节卡的字数少一成半以上算一个问题'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('正文比章节卡长不算问题，不提篇幅，也不要建议删减压缩'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('要补的地方直接说补什么，不用从别处删出篇幅'));
+        assert.ok(!REVIEW_INSTRUCTIONS.includes('从哪里删出篇幅'));
+    });
+
+    test('写进审稿请求；指令要求以实测为准、不报分场字数', () => {
+        const data = JSON.parse(buildReviewRequest(makeBook([]), body, card).user);
+        assert.ok(data.篇幅.startsWith('本章正文实测 3400 字'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('以请求里「篇幅」一栏的实测字数为准，不要自己数或估算'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('不要写某一场、某一段有多少字'));
+    });
+});
+
 describe('revisionPrompt', () => {
-    test('有目标字数时写明范围', () => {
-        const prompt = revisionPrompt('1. 位置：「……」', 6000);
-        assert.ok(prompt.includes('约6000字（5400～6600字）'));
+    test('原稿偏短：要求补足到范围内', () => {
+        const prompt = revisionPrompt('1. 位置：「……」', 6000, 4800);
+        assert.ok(prompt.includes('原稿约4800字，比章节卡的约6000字短，改完全章要补足到5400～6600字'));
+        assert.ok(prompt.includes('不加新事件，不改收章点'));
         assert.ok(prompt.endsWith('【审稿意见】\n1. 位置：「……」'));
         assert.ok(prompt.includes('第一行写章号与章名作为标题，之后只输出修改后的完整正文。'));
+    });
+
+    test('原稿不短（包括更长）：不设上限，也不要求从别处删', () => {
+        for (const count of [5400, 6000, 9000, null]) {
+            const prompt = revisionPrompt('意见', 6000, count);
+            assert.ok(prompt.includes('意见要补的地方直接补，不用从别处删'), String(count));
+            assert.ok(!prompt.includes('控制在'));
+            assert.ok(!prompt.includes('补足'));
+        }
+    });
+
+    test('改稿守住：全章统一改、新写的不编史实、存疑写笼统、前后道具动作接得上', () => {
+        const prompt = revisionPrompt('意见', 6000, 6000);
+        assert.ok(prompt.includes('不要顺手润色'));
+        assert.ok(prompt.includes('全章提到的地方一起改'));
+        assert.ok(prompt.includes('只写有把握的；拿不准的写得笼统些，不要为了显得具体编造细节'));
+        assert.ok(prompt.includes('意见里点名的具体事实也要先想一想对不对'));
+        assert.ok(prompt.includes('意见标了「存疑」的：不要换成另一个具体说法'));
+        assert.ok(prompt.includes('前一句递出的是什么，后一句推辞、接过的就是什么'));
+        assert.ok(prompt.indexOf('前后一致') < prompt.indexOf('第一行写章号'));
+    });
+
+    test('审稿：按正文时间点核史实，拿不准标存疑；建议不替作者编具体事实', () => {
+        assert.ok(REVIEW_INSTRUCTIONS.includes('按正文所在的时间点核对史实'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('历史人物当时的职务、身份、信仰、立场和行踪'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('拿不准的标「存疑」'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('不要替作者编具体事实'));
+        assert.ok(REVIEW_INSTRUCTIONS.includes('写明全章提到的地方一起改'));
     });
 
     test('没有目标字数', () => {

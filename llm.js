@@ -109,7 +109,9 @@ export function selectedEntries(context, route) {
  * lead / reminder：资料前的引导语和末尾的任务提醒。默认的两句都在说「正文只供参考、不要续写」，
  * 加料这类本身就是要写正文的任务得换掉，不然模型会在「写」和「不要写」之间来回摇。
  */
-export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null, promptId = taskId, lead = null, reminder = null }) {
+// onRaw：拿到模型返回的原文（去思考过程、过正则之前）时回调一次。审稿要把原文给作者看，
+// 对照处理后的意见查有没有被正则或清理吃掉内容；改返回值会牵动所有调用方，所以用回调。
+export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null, promptId = taskId, lead = null, reminder = null, onRaw = null }) {
     if (signal?.aborted) throw abortError();
     const route = getRoute(context, taskId);
     const entries = selectedEntries(context, route);
@@ -144,6 +146,7 @@ export async function runTask(context, taskId, { system, user, format, json = fa
             signal?.removeEventListener('abort', onAbort);
         }
         recordTask(context, { task: taskId, model, messages, reply: raw });
+        onRaw?.(String(raw ?? ''));
         return finish(context, raw, taskId, { json, markers });
     }
 
@@ -163,6 +166,7 @@ export async function runTask(context, taskId, { system, user, format, json = fa
         throw new Error(`用「${profile.name}」请求失败：${reason}`);
     }
     recordTask(context, { task: taskId, model: profile.model || profile.name, messages, reply: raw });
+    onRaw?.(raw);
     return finish(context, raw, taskId, { json, markers });
 }
 

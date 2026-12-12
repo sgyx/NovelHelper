@@ -1,7 +1,7 @@
 // 独立审稿：单独发一次请求，不带聊天记录，结果显示在弹窗里，不进对话。
 // 审稿意见可以一键插进输入框，让写作模型在原对话里按意见改。
 import { assertSameChat, readBook } from './world-state.js';
-import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, revisionPrompt } from './discussion.js';
+import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, reviewLength, revisionPrompt } from './discussion.js';
 import { futureEchoes, normalizeForMatch, quoteFound, reviewQuotes } from './evidence.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
@@ -11,7 +11,7 @@ import { formatCard, leadingChapter, nextCard, readVolume } from './volume.js';
 import { isLight, positionText, readRules } from './book-rules.js';
 import { LIGHT_REVIEW_INSTRUCTIONS, readLooks } from './light.js';
 import { baseBookName } from './backup-data.js';
-import { parseWords } from './wordcount.js';
+import { countChars, parseWords } from './wordcount.js';
 
 const GUIDE_LIMIT = 8000;
 
@@ -75,11 +75,15 @@ export async function runReview(context, target, chapterText, cardText, signal =
     const future = futurePlan(book, volume, number);
     const settings = await bookSettings(context, target.name, book);
     const request = buildReviewRequest(book, chapterText, cardText, guide, future.text, { ...settings, style: volume.style });
-    const text = String(await runTask(context, 'review', { system: settings.light ? LIGHT_REVIEW_INSTRUCTIONS : REVIEW_INSTRUCTIONS, user: request.user, signal, format: '按严重程度逐条列出问题（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。' })).trim();
+    let raw = '';
+    const text = String(await runTask(context, 'review', {
+        system: settings.light ? LIGHT_REVIEW_INSTRUCTIONS : REVIEW_INSTRUCTIONS, user: request.user, signal, onRaw: value => { raw = value; },
+        format: '按严重程度逐条列出问题（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。',
+    })).trim();
     const extras = [`${request.related} 个相关条目`];
     extras.push(guide.length ? `${guide.length} 条写作规范` : '没有找到写作规范');
     if (future.hasOutline || future.cards) extras.push(`后续安排（${[future.hasOutline ? '总纲' : '', future.cards ? `${future.cards} 张后续章节卡` : ''].filter(Boolean).join('、')}）`);
-    return { text, futureSources: future.sources, extras };
+    return { text, raw, futureSources: future.sources, extras };
 }
 
 export async function showReviewDialog({ getContext, notice, target, chapterText, insertRevision }) {
@@ -101,6 +105,10 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
         <label>审稿意见 <span class="novel-workflow-hint">可删掉不同意的条目再插入</span>
             <textarea data-review class="text_pole" rows="10" placeholder="审稿后显示在这里"></textarea>
         </label>
+        <details data-raw-box hidden><summary>审稿模型的原始输出</summary>
+            <p class="novel-workflow-hint">模型返回的原文，没去掉思考过程、没过酒馆正则。上面的审稿意见是处理后的版本，觉得意见缺了一截或不对劲时拿来对照。</p>
+            <textarea data-raw class="text_pole" rows="10" readonly></textarea>
+        </details>
         <div data-checks class="novel-workflow-evidence"></div>
         <div class="novel-workflow-actions">
             <button data-insert type="button" class="menu_button" disabled>插入输入框，让写作模型按意见修改</button>
@@ -115,6 +123,8 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
     const insert = $('[data-insert]');
     const copy = $('[data-copy]');
     const checks = $('[data-checks]');
+    const rawBox = $('[data-raw-box]');
+    const rawText = $('[data-raw]');
     // 本次审稿用到的后续章节卡原句：意见被编辑后插入前要再查一遍有没有照抄
     let futureSources = [];
 
@@ -158,6 +168,9 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
         checks.replaceChildren();
         const opinion = review.value;
         if (!opinion.trim()) return;
+        // 审稿时给模型的就是这个数：意见里说的篇幅和它对不上时，作者一眼能看出来
+        const length = reviewLength(text.value, card.value);
+        note(length.text, length.check.under ? 'warn' : '');
         const haystack = normalizeForMatch(text.value);
         const quotes = reviewQuotes(opinion);
         const missing = quotes.filter(quote => !quoteFound(quote, haystack, { normalized: true }));
@@ -189,6 +202,8 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
             const result = await runReview(context, target, chapter, card.value.trim());
             futureSources = result.futureSources;
             review.value = result.text;
+            rawText.value = result.raw;
+            rawBox.hidden = !result.raw;
             runStatus.textContent = `审稿完成（附带了 ${result.extras.join('，')}）。`;
             runChecks();
         } catch (error) {
@@ -217,7 +232,7 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
         await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         // 字数取自弹窗里的章节卡（用户可能改过），不另去大纲里找
         const words = parseWords(card.value.match(/字数[｜|:：]\s*(.+)/)?.[1]);
-        await insertRevision(withChatExtra(revisionPrompt(review.value.trim(), words), getPromptExtra(getContext(), 'revise')));
+        await insertRevision(withChatExtra(revisionPrompt(review.value.trim(), words, countChars(text.value)), getPromptExtra(getContext(), 'revise')));
     });
 
     copy.addEventListener('click', async () => {

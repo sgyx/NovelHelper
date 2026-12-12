@@ -14,9 +14,13 @@ export const QUOTA_STRIKES = 3;
 // 字数偏多偏少都照常往下走，只拦明显不是一章正文的回复。
 export const MIN_REPLY_CHARS = 200;
 const LOG_LIMIT = 300;
+// 审稿记录：定稿后 reviews 里那章就清掉了（见 autopilot.js 的 finalizeStep），作者想回头对照审稿原文就没处看。
+// 另存最近几次，原文截长：带思考过程的回复可能很长，整份存在聊天元数据里会把聊天文件撑大
+export const REVIEW_LOG_LIMIT = 10;
+const REVIEW_RAW_LIMIT = 30000;
 
 export function emptyRun() {
-    return { until: null, review: true, pending: null, reviews: {}, revised: {}, log: [], lastStop: null };
+    return { until: null, review: true, pending: null, reviews: {}, revised: {}, log: [], reviewLog: [], lastStop: null };
 }
 
 export function readRun(saved) {
@@ -30,6 +34,7 @@ export function readRun(saved) {
         reviews: plain(saved.reviews),
         revised: plain(saved.revised),
         log: Array.isArray(saved.log) ? saved.log.slice(-LOG_LIMIT) : [],
+        reviewLog: Array.isArray(saved.reviewLog) ? saved.reviewLog.filter(item => item && typeof item === 'object').slice(-REVIEW_LOG_LIMIT) : [],
         lastStop: saved.lastStop && typeof saved.lastStop === 'object' ? saved.lastStop : null,
     };
 }
@@ -77,6 +82,16 @@ export function pendingStillOurs(chat, pending) {
 /** 记在 pending 里的指令指纹：只取开头一段、去掉空白差异（酒馆发送时会 trim） */
 export function sentKey(text) {
     return textKey(String(text ?? '').replace(/\s+/g, '').slice(0, 300));
+}
+
+/** 记一次审稿：sent 是处理后的意见（去掉照抄后续章节卡的行，按意见修改时交给写作模型的就是它），raw 是模型原文 */
+export function appendReviewLog(list, { chapter, verdict, sent, raw, dropped = 0 }) {
+    const text = String(raw ?? '');
+    const entry = {
+        at: new Date().toISOString(), chapter, verdict, sent: String(sent ?? ''), dropped,
+        raw: text.length > REVIEW_RAW_LIMIT ? `${text.slice(0, REVIEW_RAW_LIMIT)}\n……（后面还有 ${text.length - REVIEW_RAW_LIMIT} 字，没存）` : text,
+    };
+    return [...(Array.isArray(list) ? list : []), entry].slice(-REVIEW_LOG_LIMIT);
 }
 
 export function appendLog(log, entry) {

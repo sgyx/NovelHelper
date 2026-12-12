@@ -194,3 +194,24 @@ describe('pendingStillOurs', () => {
         assert.equal(pendingStillOurs([...base, { is_user: true, mes: instruction }], old), false);
     });
 });
+
+describe('审稿记录：定稿后也能看审稿原文', () => {
+    test('记下原文和处理后的意见，只留最近 10 次，老存档没有这一项按空的读', async () => {
+        const { appendReviewLog, readRun, emptyRun, REVIEW_LOG_LIMIT } = await import('../autopilot-logic.js');
+        assert.deepEqual(emptyRun().reviewLog, []);
+        assert.deepEqual(readRun({ log: [] }).reviewLog, []);
+        let list = [];
+        for (let i = 1; i <= 12; i++) list = appendReviewLog(list, { chapter: i, verdict: 'minor', sent: `意见${i}`, raw: `<think>想</think>意见${i}`, dropped: 0 });
+        assert.equal(list.length, REVIEW_LOG_LIMIT);
+        assert.equal(list[0].chapter, 3);
+        assert.equal(list.at(-1).raw, '<think>想</think>意见12');
+        assert.equal(list.at(-1).sent, '意见12');
+        assert.equal(readRun({ reviewLog: [...list, null, 'x'] }).reviewLog.length, REVIEW_LOG_LIMIT);
+    });
+
+    test('原文太长截断并注明', async () => {
+        const { appendReviewLog } = await import('../autopilot-logic.js');
+        const [entry] = appendReviewLog(undefined, { chapter: 1, verdict: 'ok', sent: '可以定稿', raw: '想'.repeat(30005) });
+        assert.ok(entry.raw.endsWith('……（后面还有 5 字，没存）'));
+    });
+});
