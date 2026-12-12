@@ -1,7 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    isRetired, planExtendInstructions, buildPlanRequest, parsePlan, applyRestore, planInjection, outlineHasVolume,
+    isRetired, planExtendInstructions, buildPlanRequest, parsePlan, applyRestore, planInjection, outlineHasVolume, outlineVolumeRough,
 } from '../planning.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE } from '../history.js';
 import { toChineseNumber } from '../volume-close.js';
@@ -203,5 +203,16 @@ describe('planInjection / outlineHasVolume', () => {
         assert.equal(outlineHasVolume(book, 3, toChineseNumber), false);
         const arabic = novelBook({ outline: '第1卷\n第2卷\n第3卷' });
         assert.equal(outlineHasVolume(arabic, 3, toChineseNumber), true);
+    });
+
+    test('下一卷是不是粗纲：写着待细化或太短算，写全的不算，切不开的不判断', () => {
+        const full = '目标｜站稳脚跟\n主线｜' + '入伍、结识、立功。'.repeat(20) + '\n支线｜维多利亚初遇\n写法｜以主角视角为主';
+        const book = novelBook({ outline: `全书主线\n## 第1卷：入局\n${full}\n## 第2卷：上升\n范围｜1933–1936\n目标｜进入决策层\n支线｜待细化\n## 第3卷：大战\n范围｜1939\n主线｜开战` });
+        assert.equal(outlineVolumeRough(book, 1), null);
+        assert.equal(outlineVolumeRough(book, 2), '还有栏目写着「待细化」');
+        assert.match(outlineVolumeRough(book, 3), /^除了标题只有 \d+ 字$/);
+        assert.equal(outlineVolumeRough(book, 4), null);
+        assert.equal(outlineVolumeRough(novelBook({ outline: '没有卷标题的一段总纲，待细化。' }), 1), null);
+        assert.equal(outlineVolumeRough(makeBook([]), 2), null);
     });
 });

@@ -46,7 +46,7 @@ import { volumeReviews } from './rewind.js';
 import { showRollbackDialog } from './rollback.js';
 import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
 import { showPlanExtendDialog } from './plan-dialog.js';
-import { outlineHasVolume, planInjection } from './planning.js';
+import { outlineHasVolume, outlineVolumeRough, planInjection } from './planning.js';
 import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
 
 // 规划讨论对话专用的注入：总纲和退役名单。和本卷大纲分开一个键，互不覆盖。
@@ -262,7 +262,7 @@ function describeLength(context, volume) {
     return { length: finalized ? `${length} · 已定稿` : length, lengthShort, lengthTone: check.tone, lengthAction: fix?.run ?? null, lengthActionLabel: fix?.label ?? '' };
 }
 
-function computeNext(context, book, volume, { noNextPlan = false, written = 0 } = {}) {
+function computeNext(context, book, volume, { noNextPlan = false, roughNext = null, written = 0 } = {}) {
     // 只有角色主世界书、本对话又没有任何进度时，多半是新开的讨论对话：
     // 写作角色的主世界书通常是跨书共用的写作规范，不该把人引去直接排纲。
     const onlyCharacterBook = book && !context.chatMetadata?.[METADATA_KEY] && !volume.cards.length && !volume.role;
@@ -330,6 +330,9 @@ function computeNext(context, book, volume, { noNextPlan = false, written = 0 } 
     }
     if (!card && noNextPlan) {
         return { label: '规划后续卷', desc: `全书总纲里没有第 ${volume.volume + 1} 卷的计划：先开个规划讨论定下后面怎么写；已经想好的话，也可以直接点下面的「开下一卷」`, icon: 'fa-map', action: openPlanNext };
+    }
+    if (!card && roughNext) {
+        return { label: `细化第${volume.volume + 1}卷`, desc: `全书总纲里第 ${volume.volume + 1} 卷还只是粗纲（${roughNext}）：先开个规划讨论把它写全（规划提示词里用「细化分卷」，支线、写法、伏笔都补上），再整理进总纲、开卷；觉得够用的话，也可以直接点下面的「开下一卷」`, icon: 'fa-map', action: openPlanNext };
     }
     if (!card) return { label: '开下一卷', desc: '新开对话并沿用同一本世界书，带上本卷结尾原文用于衔接', icon: 'fa-forward-step', action: openNextVolume };
     const done = latestChapterReply(context);
@@ -557,7 +560,7 @@ async function refreshStatusOnce({ readState }) {
         planInjectChat = '';
     }
     const sameChat = stateCache.chatId === context.chatId;
-    showNext(computeNext(context, book, volume, { noNextPlan: sameChat && stateCache.noNextPlan, written: sameChat ? stateCache.written ?? 0 : 0 }));
+    showNext(computeNext(context, book, volume, { noNextPlan: sameChat && stateCache.noNextPlan, roughNext: sameChat ? stateCache.roughNext ?? null : null, written: sameChat ? stateCache.written ?? 0 : 0 }));
 
     const view = { ...describeVolume(context, book, volume), ...describeLength(context, volume) };
     if (!book) {
@@ -593,14 +596,17 @@ async function refreshStatusOnce({ readState }) {
             ? { state: `尚未归档，首次「定稿归档」时创建 · ${usage}`, stateTone: used > budget ? 'warn' : 'muted' }
             : { state: `截至${chapter ?? '（未标章号）'} · ${usage}`, stateTone: used > budget ? 'warn' : 'ok' };
         // 收卷后总纲里找不到下一卷：「下一步」提示先规划，而不是直接开下一卷
-        const noNextPlan = volume.closed && Number.isInteger(volume.volume) && (!volume.rewrite || (volume.rewrite.merged && volume.rewrite.mode === 'change')) && !outlineHasVolume(data, volume.volume + 1, toChineseNumber);
+        const closedHere = volume.closed && Number.isInteger(volume.volume) && (!volume.rewrite || (volume.rewrite.merged && volume.rewrite.mode === 'change'));
+        const noNextPlan = closedHere && !outlineHasVolume(data, volume.volume + 1, toChineseNumber);
+        // 有下一卷但还只是粗纲：「下一步」先提示细化（见 planning.js 的 outlineVolumeRough）
+        const roughNext = closedHere && !noNextPlan ? outlineVolumeRough(data, volume.volume + 1) : null;
         if (isPlanChat) {
             const reused = Number.isInteger(volume.continuation.planFrom);
             planText = planInjection(data, volume.continuation.lastVolume, { reused });
         }
         // 讨论对话要知道书已经写到第几卷（按卷回顾算，便宜，不用去翻快照列表）
         const written = volume.role === 'discussion' ? Math.max(0, ...volumeReviews(data).map(item => item.volume)) : 0;
-        next = { chatId: context.chatId, book: bookLabel, bookTone: 'ok', noNextPlan, written, ...next };
+        next = { chatId: context.chatId, book: bookLabel, bookTone: 'ok', noNextPlan, roughNext, written, ...next };
     } catch (error) {
         next = { chatId: context.chatId, book: bookLabel, bookTone: 'warn', state: error.message || '读取世界书失败', stateTone: 'warn' };
     }
@@ -626,7 +632,7 @@ async function refreshStatusOnce({ readState }) {
     stateCache = { ...next, warning };
     showStatus({ ...stateCache, ...view });
     // 读完世界书再算一次：开卷前后、轻量模式这些都要读到书才知道
-    showNext(computeNext(context, book, volume, { noNextPlan: next.noNextPlan, written: next.written }));
+    showNext(computeNext(context, book, volume, { noNextPlan: next.noNextPlan, roughNext: next.roughNext ?? null, written: next.written }));
 }
 
 /** 正文类指令：按设置先切到写作用的连接，再插入输入框。 */
@@ -1356,7 +1362,16 @@ function openPlanNext() {
         });
         const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'plan', volume: previous.volume + 1 });
         if (renameNote) notice(renameNote, 'warning');
-        notice(`已开规划讨论对话。和 AI 聊聊第 ${previous.volume + 1} 卷往后想怎么写，定下来后点「整理进总纲」。`, 'success');
+        // 下一卷还只是粗纲的话，提示用「细化分卷」（读不到总纲就按普通规划提示）
+        let rough = null;
+        try {
+            rough = outlineVolumeRough(await readBook(getContext(), target.name), previous.volume + 1);
+        } catch {
+            rough = null;
+        }
+        notice(rough
+            ? `已开规划讨论对话。总纲里第 ${previous.volume + 1} 卷还只是粗纲：用输入框上方「规划提示词」里的「细化分卷」把它写全，定下来后点「整理进总纲」。`
+            : `已开规划讨论对话。和 AI 聊聊第 ${previous.volume + 1} 卷往后想怎么写，定下来后点「整理进总纲」。`, 'success');
     });
 }
 

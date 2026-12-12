@@ -186,6 +186,26 @@ export function planInjection(book, written, { reused = false } = {}) {
 }
 
 /** 收卷之后，总纲里有没有下一卷的计划（「第4卷」「第四卷」都认）。认不出就当没有，提示去规划。 */
+/**
+ * 总纲里第 number 卷是不是还只有粗纲。返回 null（不是粗纲或判断不了）或一句原因。
+ * 为什么要判断：几百万字的书不会一开始把每卷都写全，后面的卷先写范围、主线、钩子，其余写「待细化」（规划提示词「分卷」就这么要求），
+ * 写到那里再用「规划后续卷」细化。但收卷后「下一步」原来只看有没有下一卷，有就提示「开下一卷」，
+ * 拿几行粗纲去排章节卡，支线、写法全靠模型现编。
+ * 判断标准：写着「待细化」，或者这一卷除了标题不到 ROUGH_CHARS 字（一卷写全了目标、主线、看点、支线这些，怎么也有几百字）。
+ * 总纲按卷切不开时判断不了，返回 null，不打扰。
+ */
+const ROUGH_CHARS = 200;
+export function outlineVolumeRough(book, number) {
+    const split = splitOutline(stripOutlinePrefix(findOutlineEntry(book)?.content ?? ''));
+    const section = split?.sections.find(item => item.number === number);
+    if (!section) return null;
+    const body = section.lines.slice(1).join('\n').trim();
+    if (body.includes('待细化')) return '还有栏目写着「待细化」';
+    const size = [...body.replace(/\s+/g, '')].length;
+    if (size < ROUGH_CHARS) return `除了标题只有 ${size} 字`;
+    return null;
+}
+
 export function outlineHasVolume(book, number, toChinese) {
     const outline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
     // 只看卷标题行：正文里顺带提到的「番外设想：第三卷可以写……」不算有第三卷的计划。
