@@ -9,6 +9,7 @@ import { buildRoutePicker } from './route-picker.js';
 import { readVolume, writeVolume } from './volume.js';
 import { messageText } from './textfilter.js';
 import { discussionTranscript } from './discussion.js';
+import { attachmentNote, loadAttachments } from './attachments.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { fillOutlineEntry } from './continuation.js';
 import { applyRestore, buildPlanRequest, parsePlan, planExtendInstructions } from './planning.js';
@@ -63,9 +64,11 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     let from = reused ? volume.continuation.planFrom : 0;
     let transcript;
     let earlier;
+    // 消息上的附件要另外取内容（见 attachments.js）。整段对话取一次，本次讨论和早先参考两段都按消息对象查
+    let attached = await loadAttachments(context);
     function measure() {
-        transcript = discussionTranscript(context.chat, textOf, { from });
-        earlier = from ? discussionTranscript(context.chat, textOf, { to: from }) : { text: '', count: 0 };
+        transcript = discussionTranscript(context.chat, textOf, { from, files: attached.files });
+        earlier = from ? discussionTranscript(context.chat, textOf, { to: from, files: attached.files }) : { text: '', count: 0, attachments: 0 };
     }
     measure();
 
@@ -100,8 +103,9 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
 
     function showCounts() {
         scope.textContent = from ? '（从下面选的起点算起，前面的讨论只作参考）' : '';
+        const note = attachmentNote(attached);
         status.textContent = transcript.count
-            ? `本次 ${transcript.count} 条讨论${earlier.count ? `，另有 ${earlier.count} 条早先的讨论作参考` : ''}。`
+            ? `本次 ${transcript.count} 条讨论${earlier.count ? `，另有 ${earlier.count} 条早先的讨论作参考` : ''}。${note}`
             : (reused && earlier.count
                 ? '起点之后还没有讨论：已经聊过后续卷的话，在上面把起点往前选到开始聊的那条。'
                 : '本对话还没有新的讨论内容：先和 AI 聊聊后面几卷想怎么写。');
@@ -203,6 +207,9 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         status.textContent = `正在用${routeLabel(live, 'plan')}整理…`;
         try {
             assertSameChat(target, live);
+            // 弹窗开着时可能刚传了附件，或者上次没读到的这次能读到了
+            attached = await loadAttachments(live);
+            measure();
             const book = await readBook(live, target.name);
             outlineBefore = findOutlineEntry(book)?.content ?? '';
             // 总纲能按卷切开：模型只写改哪几卷、加哪几卷，插件合并，没提到的卷逐字保留；切不开（或还没有总纲）才整份输出

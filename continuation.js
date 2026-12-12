@@ -12,6 +12,7 @@ import { readVolume, writeVolume } from './volume.js';
 import { firstBlank } from './plan-prompts.js';
 import { messageText } from './textfilter.js';
 import { discussionTranscript } from './discussion.js';
+import { attachmentNote, loadAttachments } from './attachments.js';
 import { findOutlineEntry } from './volume-close.js';
 import {
     CHUNK_INSTRUCTIONS, DEFAULT_CHUNK, MARK_ARCHIVE, MARK_OUTLINE, MIN_CHUNK, PLAN_INSTRUCTIONS, bookInfo, chunkCharsForCap, composeChunkBody,
@@ -917,7 +918,9 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
 /** 续写讨论之后：把讨论里定下的续写方向整理成全书总纲，写进世界书。 */
 export async function showPlanDialog({ getContext, notice, target }) {
     const context = getContext();
-    const transcript = discussionTranscript(context.chat, message => messageText(context, message));
+    // 消息上的附件要另外取内容拼进讨论记录，见 attachments.js
+    const attached = await loadAttachments(context);
+    const transcript = discussionTranscript(context.chat, message => messageText(context, message), { files: attached.files });
     const root = el('section', 'novel-workflow-archive');
     root.innerHTML = `
         <h3>整理续写方向</h3>
@@ -932,7 +935,7 @@ export async function showPlanDialog({ getContext, notice, target }) {
     const plan = root.querySelector('[data-plan]');
     const runButton = root.querySelector('[data-run]');
     const saveButton = root.querySelector('[data-save]');
-    status.textContent = transcript.count ? `本对话 ${transcript.count} 条讨论。` : '本对话还没有讨论内容：先和 AI 聊聊想怎么续写。';
+    status.textContent = transcript.count ? `本对话 ${transcript.count} 条讨论。${attachmentNote(attached)}` : '本对话还没有讨论内容：先和 AI 聊聊想怎么续写。';
     runButton.disabled = !transcript.count;
     let before = null;
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;

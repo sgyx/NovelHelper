@@ -3,6 +3,7 @@ import {
     BORROW_BUILD_NOTE, BUILD_BOOK_INSTRUCTIONS, assertWritingChat, bindBook, createNovelBook, nameCurrentChat, proposedEntries,
 } from './book-workflow.js';
 import { BORROW_DIGEST_NOTE, DIGEST_INSTRUCTIONS, discussionTranscript, splitDigest } from './discussion.js';
+import { attachmentNote, loadAttachments } from './attachments.js';
 import { leakedNames } from './chunking.js';
 import { OUTLINE_KEY, STYLE_TITLE } from './constants.js';
 import { BOOK_RULES_TITLE, PACES, formatRules, parseRules } from './book-rules.js';
@@ -37,7 +38,9 @@ const DISABLED_NOTES = {
 };
 
 export async function showNewBookDialog({ getContext, notice, chat, latestReply, onOpenFirstVolume }) {
-    const transcriptOf = context => discussionTranscript(context.chat, message => messageText(context, message));
+    // 消息上的附件（酒馆「附加文件」）要另外取内容拼进讨论记录，见 attachments.js。开弹窗时取一次，每次整理前再取一次
+    let attached = await loadAttachments(getContext());
+    const transcriptOf = context => discussionTranscript(context.chat, message => messageText(context, message), { files: attached.files });
     const draft = readVolume(getContext()).draft;
     // 上次没建完的中间结果（定案资料、生成的条目），见 newbook-state.js
     const saved = readNewBook(readVolume(getContext()).newBook);
@@ -55,6 +58,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         <div class="novel-workflow-section">
             <h4><span data-step1>第一步：整理定案</span> <span data-transcript class="novel-workflow-hint"></span></h4>
             <span data-step1-hint class="novel-workflow-hint">让 AI 通读本对话，只挑出确认过的方案，废案和没定论的事项分开列。也可以跳过这步，直接把定案资料贴到下面。</span>
+            <p data-attach class="novel-workflow-hint" hidden></p>
             <div class="novel-workflow-actions">
                 <button data-digest type="button" class="menu_button">从整段讨论整理定案</button>
                 <span data-digest-status role="status" aria-live="polite"></span>
@@ -109,7 +113,17 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             + '这里只生成缺的：本书设置、全书总纲、故事线和讨论里新加的人物。原书条目里写了隐藏真相的，生成条目后可以把秘密拆进总纲的信息差。';
     }
     if (saved.name) name.value = saved.name;
-    $('[data-transcript]').textContent = transcript.count ? `本对话 ${transcript.count} 条消息、约 ${charCount(transcript.text)} 字` : '本对话还没有讨论内容';
+    function showAttach() {
+        const note = $('[data-attach]');
+        note.textContent = attachmentNote(attached, { suggestDraft: !draft });
+        note.hidden = !note.textContent;
+        note.dataset.tone = attached.failed.length ? 'warn' : '';
+        const live = transcriptOf(getContext());
+        $('[data-transcript]').textContent = live.count
+            ? `本对话 ${live.count} 条消息${live.attachments ? `（含 ${live.attachments} 个附件）` : ''}、约 ${charCount(live.text)} 字`
+            : '本对话还没有讨论内容';
+    }
+    showAttach();
     digest.disabled = !transcript.count;
     // 导入了大纲底稿的对话（draft.js）：第一步把讨论里的修改落到底稿上，第二步按节归位，总纲用原文拼
     if (draft) {
@@ -310,6 +324,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         digestStatus.textContent = `正在用${routeLabel(context, 'buildBook')}通读讨论…`;
         try {
             assertWritingChat(chat, context);
+            await refreshAttachments(context);
             const result = await runTask(context, 'buildBook', { promptId: 'digest',
                 system: borrowed ? `${DIGEST_INSTRUCTIONS}\n${BORROW_DIGEST_NOTE}` : fromBook ? `${DIGEST_INSTRUCTIONS}\n${WB_DIGEST_NOTE}` : DIGEST_INSTRUCTIONS,
                 user: JSON.stringify({ 书名: name.value.trim() || '（未定）', 讨论记录: transcriptOf(context).text }),
@@ -348,6 +363,12 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         $('[data-draft-diff]').hidden = before === after;
     }
 
+    /** 整理前再取一次附件：弹窗开着时可能刚上传过，或者上次没读到的这次能读到了 */
+    async function refreshAttachments(context) {
+        attached = await loadAttachments(context);
+        showAttach();
+    }
+
     /** 导入底稿的第一步：模型只给改了的节，插件合并，没提到的节逐字保留 */
     async function reviseDraft() {
         busy = true;
@@ -356,6 +377,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         digestStatus.textContent = `正在用${routeLabel(context, 'buildBook')}把讨论里的修改落到底稿上…`;
         try {
             assertWritingChat(chat, context);
+            await refreshAttachments(context);
             const before = material.value;
             const { sections } = splitDraft(before);
             const result = await runTask(context, 'buildBook', { promptId: 'digest',

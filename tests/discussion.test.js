@@ -1,6 +1,6 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { discussionTranscript, splitDigest, futurePlan, buildReviewRequest, revisionPrompt } from '../discussion.js';
+import { attachedMessages, discussionTranscript, splitDigest, futurePlan, buildReviewRequest, revisionPrompt } from '../discussion.js';
 import { makeBook, novelBook } from './fixtures/book.js';
 
 const CHAT = [
@@ -12,6 +12,50 @@ const CHAT = [
     { is_user: false, mes: '女主苏晴是内门师姐。' },                // 5
     { is_user: true, mes: '可以，就这么定。' },                     // 6
 ];
+
+describe('discussionTranscript 附件', () => {
+    const upload = { is_user: true, mes: '这是我在别处写好的大纲，看看', extra: { files: [{ url: '/user/files/1_a.txt', name: '大纲.md' }] } };
+    const onlyFile = { is_user: true, mes: '', extra: { files: [{ url: '/user/files/2_b.txt', name: '人物.md' }] } };
+    const chat = [{ is_user: false, mes: '问候' }, upload, { is_user: false, mes: '收到' }, onlyFile];
+    const files = new Map([[upload, [{ name: '大纲.md', text: '第一卷：入门\n第二卷：下山' }]], [onlyFile, [{ name: '人物.md', text: '林远：外门弟子' }]]]);
+
+    test('附件内容拼在这条消息正文前面，带文件名标题', () => {
+        const { text, count, attachments } = discussionTranscript(chat, undefined, { files });
+        assert.equal(count, 3);
+        assert.equal(attachments, 2);
+        assert.ok(text.startsWith('作者：【附件《大纲.md》开始】\n第一卷：入门\n第二卷：下山\n【附件《大纲.md》结束】\n这是我在别处写好的大纲，看看'));
+    });
+
+    test('只有附件、没打字的消息也算一条讨论', () => {
+        const { text } = discussionTranscript(chat, undefined, { files });
+        assert.ok(text.endsWith('作者：【附件《人物.md》开始】\n林远：外门弟子\n【附件《人物.md》结束】'));
+    });
+
+    test('不传 files 时和以前一样（附件读不到，空消息跳过）', () => {
+        const { text, count, attachments } = discussionTranscript(chat);
+        assert.equal(count, 2);
+        assert.equal(attachments, 0);
+        assert.ok(!text.includes('附件'));
+    });
+
+    test('附件内容是空白的不算', () => {
+        const blank = new Map([[onlyFile, [{ name: '空.md', text: '  \n ' }]]]);
+        assert.equal(discussionTranscript(chat, undefined, { files: blank }).count, 2);
+    });
+
+    test('from / to 窗口外的附件不拼', () => {
+        assert.equal(discussionTranscript(chat, undefined, { files, from: 2 }).attachments, 1);
+    });
+
+    test('attachedMessages：只列讨论范围里、带链接或自带文字的附件', () => {
+        const hidden = { is_user: true, is_system: true, mes: 'x', extra: { files: [{ url: '/u/c', name: 'c' }] } };
+        const broken = { is_user: true, mes: 'y', extra: { files: [null, { name: '没链接' }] } };
+        const greeting = { is_user: false, mes: '问候', extra: { files: [{ url: '/u/g', name: 'g' }] } };
+        const list = attachedMessages([greeting, upload, hidden, broken, onlyFile]);
+        assert.deepEqual(list.map(item => item.message), [upload, onlyFile]);
+        assert.deepEqual(attachedMessages([greeting, upload, onlyFile], { from: 2 }).map(item => item.message), [onlyFile]);
+    });
+});
 
 describe('discussionTranscript', () => {
     test('跳过开头问候、隐藏消息和空消息，按「作者 / AI」标注', () => {
@@ -46,7 +90,7 @@ describe('discussionTranscript', () => {
     });
 
     test('空对话', () => {
-        assert.deepEqual(discussionTranscript([]), { text: '', count: 0 });
+        assert.deepEqual(discussionTranscript([]), { text: '', count: 0, attachments: 0 });
     });
 });
 

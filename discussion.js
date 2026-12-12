@@ -9,7 +9,7 @@ import { findMark } from './endmark.js';
  * 模型很容易把废案当定案，所以先单独整理一遍「定案 / 未定」，让作者过目后再拆条目。
  */
 export const DIGEST_INSTRUCTIONS = `你负责把作者和 AI 关于一部长篇小说的讨论记录整理成「定案资料」。讨论里有大量被否定、被替换或还在犹豫的方案。
-判断标准：作者明确同意、采纳，或者后来的讨论以它为前提继续推进的，算定案；作者否定的、被后来方案替换的、只是 AI 提议而作者没有回应的，都不算。作者自己贴进来的整份资料（设定、大纲）也算定案，后面讨论改过的以改过的为准。前后矛盾时以最后确认的为准。
+判断标准：作者明确同意、采纳，或者后来的讨论以它为前提继续推进的，算定案；作者否定的、被后来方案替换的、只是 AI 提议而作者没有回应的，都不算。作者自己贴进来或作为附件上传的整份资料（设定、大纲；附件标着「【附件《文件名》开始】」）也算定案，后面讨论改过的以改过的为准。前后矛盾时以最后确认的为准。
 不要补充讨论里没有的内容，不要润色成小说语言，保留具体的姓名、数字、规则、代价和分卷安排；保留原有的措辞和细节，不要概括压缩。
 按下面的格式输出，省略分析和 Markdown 代码块：
 【定案】
@@ -26,17 +26,41 @@ export const BORROW_DIGEST_NOTE = `补充：讨论里带「【借用设定素材
 /**
  * 讨论记录。跳过已隐藏的消息（用户藏掉的多半是跑题内容），
  * 也跳过开头那条角色问候：它是角色卡自带的，不是讨论。
+ *
+ * files：消息上附加的文件（酒馆「附加文件」）的内容，键是消息对象，值是 [{ name, text }]。
+ * 酒馆把附件存在服务器上、消息里只留链接，正常聊天时每轮现取现拼，所以讨论时 AI 一直看得到；
+ * 但 message.mes 里没有附件内容，不另外取的话整理定案时附件整份丢掉，还不报错（作者多半把写好的大纲当附件传）。
+ * 取文件要发请求，在 attachments.js 里做；这里只负责拼，保持纯逻辑。
+ * 拼法和酒馆一样放在这条消息正文前面，加上标题，好让模型知道这是作者上传的整份资料。
  */
-export function discussionTranscript(chat, textOf = message => message.mes, { from = 0, to = chat.length } = {}) {
+export function discussionTranscript(chat, textOf = message => message.mes, { from = 0, to = chat.length, files = null } = {}) {
     const lines = [];
+    let attachments = 0;
     chat.forEach((message, index) => {
         // from / to：在开书讨论对话里接着规划后续卷时，只把点「规划后续卷」之后的部分当作本次讨论
         if (index < from || index >= to) return;
         if (message.is_system || (index === 0 && !message.is_user)) return;
-        const text = String(textOf(message) ?? '').trim();
-        if (text) lines.push(`${message.is_user ? '作者' : 'AI'}：${text}`);
+        const attached = (files?.get(message) ?? []).filter(file => String(file.text ?? '').trim());
+        const body = String(textOf(message) ?? '').trim();
+        const parts = attached.map(file => `【附件《${file.name || '未命名'}》开始】\n${String(file.text).trim()}\n【附件《${file.name || '未命名'}》结束】`);
+        if (body) parts.push(body);
+        if (!parts.length) return;
+        attachments += attached.length;
+        lines.push(`${message.is_user ? '作者' : 'AI'}：${parts.join('\n')}`);
     });
-    return { text: lines.join('\n\n'), count: lines.length };
+    return { text: lines.join('\n\n'), count: lines.length, attachments };
+}
+
+/** 讨论范围里挂着附件的消息（取附件内容前先列出来）。范围和跳过规则与 discussionTranscript 一致 */
+export function attachedMessages(chat, { from = 0, to = chat.length } = {}) {
+    const list = [];
+    chat.forEach((message, index) => {
+        if (index < from || index >= to) return;
+        if (message.is_system || (index === 0 && !message.is_user)) return;
+        const files = Array.isArray(message?.extra?.files) ? message.extra.files.filter(file => file && (file.url || file.text)) : [];
+        if (files.length) list.push({ message, files });
+    });
+    return list;
 }
 
 export function splitDigest(response) {
