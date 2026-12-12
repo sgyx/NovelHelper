@@ -29,6 +29,7 @@ import { PACES, applyRules, isLight, positionText, readRules, withPlanRules } fr
 import { showBookRulesDialog } from './book-rules-dialog.js';
 import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection, readRevision } from './draft.js';
+import { ensureInjections } from './prompt-guard.js';
 import { showDraftDialog } from './draft-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
 import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
@@ -70,6 +71,11 @@ function recentDiscussion(context, count = 6) {
     // 输入框里还没发出去的那句也算：MESSAGE_SENT 之前点重新生成时它不在聊天记录里
     texts.push(String(document.getElementById('send_textarea')?.value ?? ''));
     return texts.join('\n');
+}
+
+/** 导入大纲的讨论对话要带的底稿；建好书之后不带（内容都进了世界书，再带就是重复发一遍） */
+function draftPrompt(context, volume = readVolume(context)) {
+    return volume.draft && !context.chatMetadata?.[METADATA_KEY] ? draftInjection(volume.draft) : '';
 }
 
 /** 设定资料只在建书之前带：建好之后条目都进了作品世界书，酒馆自己会按关键词调出 */
@@ -536,7 +542,7 @@ async function refreshStatusOnce({ readState }) {
     applyInjection(context, volume);
     // 底稿只在建书之前带：建好之后内容都进了世界书，再带就是重复发一万多字。
     // 放在提示词里（IN_PROMPT）而不是聊天末尾：它是背景资料，不是最新的一句话
-    context.setExtensionPrompt(DRAFT_INJECT_KEY, volume.draft && !context.chatMetadata?.[METADATA_KEY] ? draftInjection(volume.draft) : '', 0, 0, false, 0);
+    context.setExtensionPrompt(DRAFT_INJECT_KEY, draftPrompt(context, volume), 0, 0, false, 0);
     const fromBook = readFromBook(volume.fromBook);
     if (fromBook && !context.chatMetadata?.[METADATA_KEY] && volume.role !== 'discussion') {
         // 每次刷新都读（酒馆自己有缓存，不费事）：讨论途中作者可能重新导入了原书
@@ -1580,6 +1586,28 @@ function mount() {
                     if (live.chat) applyFromBookInjection(live, readVolume(live));
                 } catch (error) {
                     console.warn('[novel-writing-workflow] 更新原书设定注入失败', error);
+                }
+            });
+        }
+        // 「放在提示词里」的注入兜底（见 prompt-guard.js）：只管正式生成（GENERATION_STARTED 之后那一次），
+        // 插件自己跟随当前连接发的请求（generateRaw）也会触发 PROMPT_READY，那些请求自带资料，不能再塞一份底稿。
+        // 底稿现算不读注入：刚导入完马上发消息时，刷新可能还没跑完，注入还是空的
+        let generationPending = false;
+        if (eventTypes.GENERATION_STARTED) eventSource.on(eventTypes.GENERATION_STARTED, (_type, _options, dryRun) => { generationPending = !dryRun; });
+        for (const type of [eventTypes.GENERATION_ENDED, eventTypes.GENERATION_STOPPED]) {
+            if (type) eventSource.on(type, () => { generationPending = false; });
+        }
+        if (eventTypes.CHAT_COMPLETION_PROMPT_READY) {
+            eventSource.on(eventTypes.CHAT_COMPLETION_PROMPT_READY, data => {
+                if (!generationPending || data?.dryRun) return;
+                generationPending = false;
+                try {
+                    const live = getContext();
+                    if (!live.chat) return;
+                    const added = ensureInjections(data?.chat, [draftPrompt(live), live.extensionPrompts?.[WB_INJECT_KEY]?.value]);
+                    if (added) console.info(`[novel-writing-workflow] 预设里没有 Main Prompt，酒馆没带上插件的 ${added} 段资料（底稿 / 原书设定），已补进请求`);
+                } catch (error) {
+                    console.warn('[novel-writing-workflow] 检查底稿注入失败', error);
                 }
             });
         }
