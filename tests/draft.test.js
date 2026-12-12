@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, draftInjection, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
-    revisionStatus, revisionSummary, secretsBlock, splitDraft,
+    reviseRange, revisionStatus, revisionSummary, secretsBlock, splitDraft, DRAFT_REVISE_AGAIN_NOTE,
 } from '../draft.js';
 import { splitOutline } from '../outline-patch.js';
 import { promptSetFor, PLAN_PROMPT_SETS, firstBlank } from '../plan-prompts.js';
@@ -285,7 +285,27 @@ describe('第一步结果存进底稿', () => {
 
     test('缺字段的按默认补齐，before 缺了用原稿', () => {
         const revision = readRevision({ text: '原稿', revised: { text: '改后', open: ['分歧', '', null], count: '3' } });
-        assert.deepEqual(revision, { text: '改后', before: '原稿', open: ['分歧'], notes: '', tone: '', count: 3, at: 0, edited: false });
+        assert.deepEqual(revision, { text: '改后', before: '原稿', open: ['分歧'], notes: '', tone: '', count: 3, through: null, at: 0, edited: false });
+    });
+
+    test('讨论时带落过修改的版本，并说明前面的修改已经落上去了', () => {
+        const plain = draftInjection({ title: '书', text: '原稿内容' });
+        assert.match(plain, /原稿内容$/);
+        assert.doesNotMatch(plain, /已经把作者确认过的修改落上去了/);
+        const revised = draftInjection({ title: '书', text: '原稿内容', revised: { text: '## 第1卷：入局\n改后内容', through: 5 } });
+        assert.match(revised, /已经把作者确认过的修改落上去了/);
+        assert.match(revised, /改后内容$/);
+        assert.doesNotMatch(revised, /原稿内容/);
+    });
+
+    test('再落修改：through 之前的讨论只作参考，没落过就整段', () => {
+        assert.deepEqual(reviseRange(null, 10), { from: 0, earlier: false });
+        assert.deepEqual(reviseRange(readRevision({ text: '原', revised: { text: '改', count: 3 } }), 10), { from: 0, earlier: false });
+        assert.deepEqual(reviseRange(readRevision({ text: '原', revised: { text: '改', through: 6 } }), 10), { from: 6, earlier: true });
+        // 落修改之后删过消息：起点不超过现在的对话长度
+        assert.deepEqual(reviseRange(readRevision({ text: '原', revised: { text: '改', through: 12 } }), 8), { from: 8, earlier: true });
+        assert.equal(readRevision({ text: '原', revised: { text: '改', through: '6' } }).through, null);
+        assert.match(DRAFT_REVISE_AGAIN_NOTE, /不要按它再改一遍、再加一遍/);
     });
 
     test('合并结果的说明', () => {

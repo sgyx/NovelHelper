@@ -20,8 +20,8 @@ import { buildFor, digestStatus as savedDigestStatus, readNewBook } from './newb
 import { messageText } from './textfilter.js';
 import { diffSentences } from './lore.js';
 import {
-    DESTINATIONS, DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
-    revisionStatus, revisionSummary, secretsBlock, splitDraft,
+    DESTINATIONS, DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_AGAIN_NOTE, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
+    reviseRange, revisionStatus, revisionSummary, secretsBlock, splitDraft,
 } from './draft.js';
 
 function routeLabel(context, taskId) {
@@ -40,7 +40,7 @@ const DISABLED_NOTES = {
 export async function showNewBookDialog({ getContext, notice, chat, latestReply, onOpenFirstVolume }) {
     // 消息上的附件（酒馆「附加文件」）要另外取内容拼进讨论记录，见 attachments.js。开弹窗时取一次，每次整理前再取一次
     let attached = await loadAttachments(getContext());
-    const transcriptOf = context => discussionTranscript(context.chat, message => messageText(context, message), { files: attached.files });
+    const transcriptOf = (context, range = {}) => discussionTranscript(context.chat, message => messageText(context, message), { ...range, files: attached.files });
     const draft = readVolume(getContext()).draft;
     // 上次没建完的中间结果（定案资料、生成的条目），见 newbook-state.js
     const saved = readNewBook(readVolume(getContext()).newBook);
@@ -281,7 +281,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 if (revision || previous || text !== volume.draft.text) {
                     const revised = {
                         before: previous?.before ?? volume.draft.text, open: previous?.open ?? [], notes: previous?.notes ?? '', tone: previous?.tone ?? '',
-                        count: previous?.count ?? 0, at: previous?.at ?? 0, edited: previous?.edited ?? false,
+                        count: previous?.count ?? 0, through: previous?.through ?? null, at: previous?.at ?? 0, edited: previous?.edited ?? false,
                         ...(materialEdited ? { edited: true } : {}), ...revision, text,
                     };
                     next.draft = { ...volume.draft, revised };
@@ -380,9 +380,16 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             await refreshAttachments(context);
             const before = material.value;
             const { sections } = splitDraft(before);
+            // 落过一次的：之前的讨论已经在底稿里了，只作参考，见 draft.js 的 reviseRange
+            const through = context.chat.length;
+            const { from, earlier } = reviseRange(readRevision(readVolume(context).draft), through);
+            const current = transcriptOf(context, { from });
+            if (earlier && !current.count) throw new Error('上次落修改之后讨论里还没有新消息，底稿已经是最新的。有新的修改先在对话里说，再点这里。');
             const result = await runTask(context, 'buildBook', { promptId: 'digest',
-                system: DRAFT_REVISE_INSTRUCTIONS,
-                user: JSON.stringify({ 底稿: draftForModel(sections), 讨论记录: transcriptOf(context).text }),
+                system: earlier ? `${DRAFT_REVISE_INSTRUCTIONS}\n${DRAFT_REVISE_AGAIN_NOTE}` : DRAFT_REVISE_INSTRUCTIONS,
+                user: JSON.stringify(earlier
+                    ? { 底稿: draftForModel(sections), 早先的讨论: transcriptOf(context, { to: from }).text, 讨论记录: current.text }
+                    : { 底稿: draftForModel(sections), 讨论记录: current.text }),
                 json: true,
                 format: '只输出一个 JSON 对象：{"changes":[…],"added":[…],"removed":[…],"open":[…]}，不要任何其他文字。',
             });
@@ -401,7 +408,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             status.textContent = '核对下面的大纲后，点「归位并生成条目」。';
             await saveState({ revision: {
                 before: original, open, notes: summary.notes, tone: summary.tone,
-                count: transcriptOf(getContext()).count, at: Date.now(), edited: false,
+                count: transcriptOf(getContext()).count, through, at: Date.now(), edited: false,
             } });
         } catch (error) {
             digestStatus.textContent = error.message || '修改失败，请重试。';

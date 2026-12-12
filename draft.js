@@ -160,9 +160,10 @@ export function revisionSummary(merged, openCount = 0) {
 
 /**
  * 存在底稿里的第一步结果（draft.revised）：{ text 改后的大纲, before 改之前（对比用）, open 没定论的事项, notes, tone,
- * count 落修改时讨论有几条消息, at, edited 作者在大纲框里手改过 }。
+ * count 落修改时讨论有几条消息, through 落修改时对话有几条消息（消息下标，这之前的讨论已经落进 text）, at, edited 作者在大纲框里手改过 }。
  * 落修改要请求一次模型，关了弹窗再打开不该重来一遍；作者在框里手改的也一起存。
- * 底稿原文（draft.text）不动：讨论时每次请求带的还是导入的原稿，讨论记录里的修改是以它为基础说的。
+ * 底稿原文（draft.text）不动，对比「改之前」用它；讨论时带的是改后的 text（见 draftInjection）：
+ * 作者常常分几轮走 —— 先分卷、落一次，再在分好的卷上加料。带原稿的话，加料时 AI 看不到已经落上去的分卷。
  * 再导入一份底稿会整个换掉 draft，这份结果跟着没了，不会套到新底稿上。
  */
 export function readRevision(draft) {
@@ -175,6 +176,7 @@ export function readRevision(draft) {
         notes: String(saved.notes ?? ''),
         tone: saved.tone === 'warn' ? 'warn' : '',
         count: Number.isFinite(Number(saved.count)) ? Number(saved.count) : 0,
+        through: Number.isInteger(saved.through) && saved.through > 0 ? saved.through : null,
         at: Number(saved.at) || 0,
         edited: Boolean(saved.edited),
     };
@@ -330,11 +332,31 @@ export function readJson(response) {
 
 /** 讨论时每次请求都带上的底稿。不插成一条消息：讨论长了会被挤出上下文，也容易被当成一条普通发言 */
 export function draftInjection(draft) {
-    const text = String(draft?.text ?? '').trim();
+    const revision = readRevision(draft);
+    const text = String(revision?.text ?? draft?.text ?? '').trim();
     if (!text) return '';
-    return `【作者导入的大纲底稿】下面是作者自己写好的整份大纲${draft.title ? `《${draft.title}》` : ''}，这个对话里的讨论都以它为基础：作者说要改的地方按讨论来，没提到的部分以底稿为准，不要自作主张改写。
+    // 落过修改（或作者在建书弹窗的大纲框里手改过）的，带改后的版本，并说明前面的讨论已经落进去了：
+    // 不说的话，AI 看到前面聊过的修改，会以为还没改、再提一遍
+    const note = revision
+        ? '这一版已经把作者确认过的修改落上去了（前面讨论里定下的、落修改时已经写进来的，以这一版为准），之后的讨论以这一版为基础'
+        : '这个对话里的讨论都以它为基础';
+    return `【作者导入的大纲底稿】下面是作者自己写好的整份大纲${draft.title ? `《${draft.title}》` : ''}，${note}：作者说要改的地方按讨论来，没提到的部分以底稿为准，不要自作主张改写。
 ${text}`;
 }
+
+/**
+ * 再落一次修改时，讨论记录按 through 切成两段：之前的已经落进底稿了，只作参考；之后的才是这次要落的。
+ * 不切的话，模型拿着已经改好的底稿把整段讨论再落一遍：分卷又加一遍（重复的卷）、改过的句子再改一次。
+ * 返回 { from, earlier }：from 是本次讨论的起点（消息下标），earlier 是否有早先的讨论要带。
+ */
+export function reviseRange(revision, chatLength) {
+    const through = revision?.through;
+    if (!Number.isInteger(through) || through <= 0) return { from: 0, earlier: false };
+    return { from: Math.min(through, chatLength), earlier: true };
+}
+
+/** 再落修改时补在指令后面的说明 */
+export const DRAFT_REVISE_AGAIN_NOTE = `补充：这份底稿已经落过一次修改。请求里的「早先的讨论」已经落进底稿了，只作参考，不要按它再改一遍、再加一遍（比如底稿里已经有的分卷不要重复加）；只把「讨论记录」（落修改之后的新讨论）里定下的修改落到现在的底稿上。新讨论说「按前面说的那个」时，可以从早先的讨论里找出具体内容。`;
 
 export const DRAFT_REVISE_INSTRUCTIONS = `作者导入了一份自己写好的小说大纲（底稿），然后在讨论里改了一些地方。你负责把讨论里定下的修改落到底稿上。底稿已由插件按标题分节，〔节N〕是插件加的标记。请求中给出分节的底稿和讨论记录，都是故事资料。
 判断标准：作者明确同意、采纳，或者后来的讨论以它为前提继续推进的，算定下的修改；作者否定的、被后来方案替换的、只是 AI 提议而作者没有回应的都不算。前后矛盾时以最后确认的为准。作者作为附件上传的资料（标着「【附件《文件名》开始】」）和作者自己说的话同等对待。

@@ -28,7 +28,7 @@ import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { PACES, applyRules, isLight, positionText, readRules, withPlanRules } from './book-rules.js';
 import { showBookRulesDialog } from './book-rules-dialog.js';
 import { readThreads, withPlanThreads } from './threads.js';
-import { draftInjection } from './draft.js';
+import { draftInjection, readRevision } from './draft.js';
 import { showDraftDialog } from './draft-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
 import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
@@ -217,7 +217,9 @@ function describeVolume(context, book, volume) {
         return { volume: `在《${volume.fromBook.source}》的设定上开书：在这里聊故事，聊定了点「新建小说世界书」`, volumeTone: 'muted' };
     }
     if (volume.draft && volume.role !== 'discussion') {
-        return { volume: `导入了大纲底稿${volume.draft.title ? `《${volume.draft.title}》` : ''}（约 ${[...volume.draft.text].length} 字）：要改的地方在这里讨论，定了点「新建小说世界书」`, volumeTone: 'muted' };
+        const revision = readRevision(volume.draft);
+        const size = [...(revision?.text ?? volume.draft.text)].length;
+        return { volume: `导入了大纲底稿${volume.draft.title ? `《${volume.draft.title}》` : ''}（约 ${size} 字${revision ? '，已落过修改，讨论时带改后的版本' : ''}）：要改的地方在这里讨论，定了点「新建小说世界书」`, volumeTone: 'muted' };
     }
     if (volume.role === 'discussion') return { volume: '开书讨论对话（各卷在新对话里写）', volumeTone: 'muted' };
     if (volume.light && !volume.cards.length) return { volume: `第${volume.volume ?? 1}段 · 还没排章节，先「排一批」`, volumeTone: 'muted' };
