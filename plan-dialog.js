@@ -13,7 +13,7 @@ import { attachmentNote, loadAttachments } from './attachments.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { fillOutlineEntry } from './continuation.js';
 import { applyRestore, buildPlanImportRequest, buildPlanRequest, parsePlan, planExtendInstructions, planImportInstructions } from './planning.js';
-import { analyzeImport, mergeImport } from './plan-import.js';
+import { analyzeImport, mergeImport, rangeText } from './plan-import.js';
 import { readTextFile } from './draft-dialog.js';
 import { saveBookData } from './snapshot.js';
 import { lostVolumes, mergePlanOutline, splitOutline } from './outline-patch.js';
@@ -90,6 +90,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             </div>
             <textarea data-import-text class="text_pole" rows="8" placeholder="## 第${written + 1}卷：卷名&#10;……"></textarea>
             <p data-import-note class="novel-workflow-hint"></p>
+            <label data-beyond-wrap class="novel-workflow-history-row" hidden><input data-beyond type="checkbox"> <span data-beyond-label></span></label>
             <label class="novel-workflow-history-row"><input data-import-check type="checkbox" checked> <span>让 AI 对照已写的剧情查冲突，并补新人物条目、更新故事线（多一次请求；不勾就只写总纲）</span></label>
         </div>
         <p data-discuss-hint class="novel-workflow-hint">AI 通读本对话里的规划讨论<span data-scope></span>：已写完的第 ${written} 卷及以前不改，总纲里已有但还没写的卷按讨论改写，新卷追加在后面；
@@ -122,6 +123,9 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     const importNote = $('[data-import-note]');
     const importCheck = $('[data-import-check]');
     const fileInput = $('[data-file]');
+    const beyondWrap = $('[data-beyond-wrap]');
+    const beyondCheck = $('[data-beyond]');
+    const beyondLabel = $('[data-beyond-label]');
     let mode = 'discuss';
     // 现有总纲：判断导入稿哪几卷是替换、哪几卷是新加。开弹窗时读一次，点「预览导入」时再按最新的读
     let currentOutline = '';
@@ -130,6 +134,11 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         importInfo = analyzeImport(importText.value, currentOutline, written);
         importNote.textContent = importInfo.note;
         importNote.dataset.tone = importInfo.tone;
+        // 默认不勾：只重写了前几卷、后面的旧卷还要的情况也常见，删错了要手动从快照里找回来
+        beyondWrap.hidden = !importInfo.beyond.length;
+        if (importInfo.beyond.length) {
+            beyondLabel.textContent = `写回时删掉总纲里的第 ${rangeText(importInfo.beyond)} 卷（导入稿只写到第 ${importInfo.volumes.at(-1).volume} 卷；导入稿是完整的新分卷时勾上）`;
+        }
         refresh();
     }
 
@@ -320,7 +329,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             currentOutline = oldOutline;
             const info = analyzeImport(importText.value, oldOutline, written);
             if (!info.volumes.length) throw new Error(info.note || '没有能导入的卷。');
-            const merged = mergeImport(oldOutline, info.volumes, written);
+            const merged = mergeImport(oldOutline, info.volumes, written, { remove: beyondCheck.checked ? info.beyond : [] });
             let plan = { created: [], restore: [], conflicts: [], threads: [], ignored: [] };
             if (importCheck.checked) {
                 status.textContent = `正在用${routeLabel(live, 'plan')}对照已写的剧情检查…`;

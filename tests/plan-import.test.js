@@ -170,3 +170,67 @@ describe('开书和导入大纲：和现实不同的地方进核心设定', () =
         assert.ok(DRAFT_BUILD_INSTRUCTIONS.includes('书的世界和现实或真实历史不一样的地方'), '导入大纲建书也用这条');
     });
 });
+
+describe('导入稿只写到前面几卷：总纲里排在后面的旧卷', () => {
+    const LONG = `全书主线：旧。
+
+## 第1卷：留学
+第一卷计划。
+
+## 第2卷：旧二
+旧二。
+
+## 第3卷：旧三
+旧三。
+
+## 第4卷：旧四
+旧四。
+
+## 第5卷：旧五
+旧五。
+
+【暗线】报社是幌子。
+
+【结局】主角留在柏林。
+
+第5卷之后：待定`;
+    const NEW = `## 第2卷：新二\n新二原文。\n\n## 第3卷：新三\n新三原文。`;
+
+    test('认出排在导入稿最后一卷之后的旧卷，提醒勾选删除', () => {
+        const info = analyzeImport(NEW, LONG, 1);
+        assert.deepEqual(info.beyond, [4, 5]);
+        assert.equal(info.tone, 'warn');
+        assert.match(info.note, /总纲里还有第 4～5 卷，导入稿只写到第 3 卷/);
+    });
+
+    test('导入稿写到总纲最后一卷或更后面时不提醒', () => {
+        const info = analyzeImport(`${NEW}\n\n## 第4卷：新四\n新四。\n\n## 第5卷：新五\n新五。\n\n## 第6卷：新六\n新六。`, LONG, 1);
+        assert.deepEqual(info.beyond, []);
+        assert.doesNotMatch(info.note, /总纲里还有/);
+    });
+
+    test('已写完的卷不算「后面的旧卷」', () => {
+        const info = analyzeImport('## 第5卷：新五\n新五。', LONG, 4);
+        assert.deepEqual(info.beyond, []);
+    });
+
+    test('不勾删除：旧卷原样留着', () => {
+        const info = analyzeImport(NEW, LONG, 1);
+        const merged = mergeImport(LONG, info.volumes, 1);
+        assert.ok(merged.text.includes('## 第4卷：旧四'));
+        assert.ok(merged.text.includes('## 第5卷：旧五'));
+    });
+
+    test('勾了删除：旧卷和旧的「之后待定」一起删，末卷后的【暗线】【结局】挪到新末卷后面', () => {
+        const info = analyzeImport(NEW, LONG, 1);
+        const merged = mergeImport(LONG, info.volumes, 1, { remove: info.beyond });
+        assert.ok(!merged.text.includes('旧四'));
+        assert.ok(!merged.text.includes('旧五'));
+        assert.ok(!merged.text.includes('第5卷之后：待定'));
+        assert.ok(merged.text.includes('## 第1卷：留学\n第一卷计划。'), '已写完的卷不动');
+        assert.ok(merged.text.indexOf('新三原文。') < merged.text.indexOf('【暗线】报社是幌子。'));
+        assert.ok(merged.text.includes('【结局】主角留在柏林。'));
+        assert.ok(merged.notes.includes('删掉第 4～5 卷'));
+        assert.ok(merged.notes.some(note => note.includes('【暗线】【结局】')));
+    });
+});

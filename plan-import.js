@@ -20,11 +20,12 @@ export function rangeText(numbers) {
 /**
  * 看导入稿能导进哪几卷。written 是已写完的卷号，oldOutline 是现有总纲（去掉前缀的正文）。
  * 返回 { volumes: [{ volume, content }] 要写进去的卷, head 第一卷之前的文字, skipped 已写完不导入的卷,
- *        replaced 总纲里已有、会被替换的卷, added 新加的卷, gap 已写完到导入的第一卷之间缺的卷, note, tone }。
+ *        replaced 总纲里已有、会被替换的卷, added 新加的卷, gap 已写完到导入的第一卷之间缺的卷,
+ *        beyond 总纲里排在导入稿最后一卷之后的旧卷, note, tone }。
  * volumes 为空时不能导入，note 写明原因。
  */
 export function analyzeImport(text, oldOutline, written) {
-    const empty = { volumes: [], head: '', skipped: [], replaced: [], added: [], gap: [] };
+    const empty = { volumes: [], head: '', skipped: [], replaced: [], added: [], gap: [], beyond: [] };
     if (!String(text ?? '').trim()) return { ...empty, note: '', tone: '' };
     const split = splitOutline(text);
     if (!split) {
@@ -37,6 +38,10 @@ export function analyzeImport(text, oldOutline, written) {
         .map(section => ({ volume: section.number, content: section.lines.join('\n').trim() }))
         .filter(item => item.content);
     const existing = new Set((splitOutline(oldOutline)?.sections ?? []).map(section => section.number));
+    // 导入稿往往是重排过的完整分卷（几卷合并、总卷数变少）：合并只替换同卷号，排在它最后一卷之后的旧卷会原样留着，
+    // 写完新的末卷就会接着按旧计划排纲。插件分不清「只重写了前几卷」和「整套换掉」，所以只提醒，删不删由作者勾
+    const last = volumes.at(-1)?.volume ?? Infinity;
+    const beyond = [...existing].filter(number => number > last && number > written).sort((a, b) => a - b);
     const replaced = volumes.filter(item => existing.has(item.volume)).map(item => item.volume);
     const added = volumes.filter(item => !existing.has(item.volume)).map(item => item.volume);
     const first = volumes[0]?.volume;
@@ -55,19 +60,24 @@ export function analyzeImport(text, oldOutline, written) {
             notes.push(`已经写到第 ${written} 卷，导入稿从第 ${first} 卷开始，中间的第 ${rangeText(gap)} 卷总纲里也没有：开下一卷时找不到这几卷的计划。卷号不对的话先在导入稿里改。`);
             tone = 'warn';
         }
+        if (beyond.length) {
+            notes.push(`总纲里还有第 ${rangeText(beyond)} 卷，导入稿只写到第 ${last} 卷：导入稿是完整的新分卷（比如合并了几卷、总卷数变少）的话，勾上下面的「删掉」，不然这几卷会留着原来的计划。`);
+            tone = 'warn';
+        }
         if (head) notes.push(`第一卷标题之前还有约 ${[...head.replace(/\s/g, '')].length} 字（说明、设定之类），不写进总纲；需要的话写回前在总纲框里自己加。`);
     }
-    return { volumes, head, skipped, replaced, added, gap, note: notes.join(''), tone };
+    return { volumes, head, skipped, replaced, added, gap, beyond, note: notes.join(''), tone };
 }
 
 /**
  * 把导入的卷原文合并进总纲：已写完的卷不动，同卷号整段替换，新卷按卷号插入（合并规则同「整理进总纲」，见 mergePlanOutline）。
  * 现有总纲切不开（没有卷标题）或还没有总纲时，导入的卷接在后面，交给作者在框里整理。
+ * remove：要一起删掉的卷号（导入稿最后一卷之后的旧卷，作者勾了才传）。
  * 返回 { text, notes, warn }。
  */
-export function mergeImport(oldOutline, volumes, written) {
+export function mergeImport(oldOutline, volumes, written, { remove = [] } = {}) {
     const old = String(oldOutline ?? '').trim();
-    const merged = old ? mergePlanOutline(old, { head: '', volumes, remove: [] }, written) : null;
+    const merged = old ? mergePlanOutline(old, { head: '', volumes, remove }, written) : null;
     if (!merged) {
         const text = [old, ...volumes.map(item => item.content)].filter(Boolean).join('\n\n');
         return {
@@ -79,6 +89,8 @@ export function mergeImport(oldOutline, volumes, written) {
     const notes = [];
     if (merged.added.length) notes.push(`新增第 ${rangeText(merged.added)} 卷`);
     if (merged.changed.length) notes.push(`替换第 ${rangeText(merged.changed)} 卷`);
+    if (merged.removed.length) notes.push(`删掉第 ${rangeText(merged.removed)} 卷`);
+    if (merged.rescuedBlocks.length) notes.push(`原来末卷后面的【${merged.rescuedBlocks.join('】【')}】是全书性的段落，挪到了新的末卷后面`);
     notes.push('导入的卷是原文，其余各卷逐字保留');
     if (merged.shrunk.length) notes.push(`导入稿的第 ${rangeText(merged.shrunk)} 卷比总纲里原来的短了四成以上，原来的细节可能没了，请对照核对`);
     if (merged.keptBlocks.length) notes.push(`原来末卷后面的【${merged.keptBlocks.join('】【')}】导入稿里没有，已原样保留，不需要的话在框里删掉`);

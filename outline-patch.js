@@ -364,7 +364,8 @@ export function mergePlanOutline(oldText, patch, written) {
             }
             // 删的是末卷时，挂在它后面的【暗线】【结局】是全书性的段落，不能跟着这一卷一起删掉：留下来挪到新的末卷后面
             if (number === lastKnown) {
-                const lines = splitTrailing(section.lines).core;
+                // 「第N卷之后：待定」常常排在【暗线】【结局】后面，不先去掉的话尾段认不出来，暗线会跟着这一卷一起被删
+                const lines = splitTrailing(section.lines.filter(line => !AFTER_RE.test(line))).core;
                 const cut = trailingBlockStart(lines);
                 if (cut < lines.length) {
                     rescued = blockParagraphs(lines.slice(cut)).flatMap(paragraph => ['', ...paragraph]);
