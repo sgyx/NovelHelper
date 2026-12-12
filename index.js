@@ -295,7 +295,7 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
     if (volume.role === 'discussion' && volume.continuation?.kind === 'plan') {
         const next = volume.continuation.lastVolume + 1;
         if (!volume.continuation.planned) {
-            return { label: '整理进总纲', desc: `先在这里和 AI 讨论第 ${next} 卷往后怎么写，再点这里写进全书总纲（也会补新人物条目、恢复回归的退役条目）`, icon: 'fa-compass', action: openPlanExtend };
+            return { label: '整理进总纲', desc: `先在这里和 AI 讨论第 ${next} 卷往后怎么写，再点这里写进全书总纲（也会补新人物条目、恢复回归的退役条目）；在别处写好了后续卷大纲的，点这里选「导入写好的后续卷大纲」，原文写进总纲`, icon: 'fa-compass', action: openPlanExtend };
         }
         return { label: `开第${next}卷`, desc: '新开一个对话写新卷，沿用同一本世界书，带上上一卷结尾原文', icon: 'fa-book-open', action: openContinuationVolume };
     }
@@ -1393,7 +1393,7 @@ function openPlanNext() {
         }
         notice(rough
             ? `已开规划讨论对话。总纲里第 ${previous.volume + 1} 卷还只是粗纲：用输入框上方「规划提示词」里的「细化分卷」把它写全，定下来后点「整理进总纲」。`
-            : `已开规划讨论对话。和 AI 聊聊第 ${previous.volume + 1} 卷往后想怎么写，定下来后点「整理进总纲」。`, 'success');
+            : `已开规划讨论对话。和 AI 聊聊第 ${previous.volume + 1} 卷往后想怎么写，定下来后点「整理进总纲」；在别处写好了后续卷大纲的，直接点「整理进总纲」选「导入写好的后续卷大纲」。`, 'success');
     });
 }
 

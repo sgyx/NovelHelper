@@ -12,7 +12,9 @@ import { discussionTranscript } from './discussion.js';
 import { attachmentNote, loadAttachments } from './attachments.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { fillOutlineEntry } from './continuation.js';
-import { applyRestore, buildPlanRequest, parsePlan, planExtendInstructions } from './planning.js';
+import { applyRestore, buildPlanImportRequest, buildPlanRequest, parsePlan, planExtendInstructions, planImportInstructions } from './planning.js';
+import { analyzeImport, mergeImport } from './plan-import.js';
+import { readTextFile } from './draft-dialog.js';
 import { saveBookData } from './snapshot.js';
 import { lostVolumes, mergePlanOutline, splitOutline } from './outline-patch.js';
 import { applyThreads, findThreadsEntry, formatThreads, mergeThreads, parseThreads, readThreads } from './threads.js';
@@ -75,7 +77,22 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     const root = el('section', 'novel-workflow-archive');
     root.innerHTML = `
         <h3>整理进总纲</h3>
-        <p class="novel-workflow-hint">AI 通读本对话里的规划讨论<span data-scope></span>：已写完的第 ${written} 卷及以前不改，总纲里已有但还没写的卷按讨论改写，新卷追加在后面；
+        <div class="novel-workflow-actions">
+            <label><input type="radio" name="novel-plan-mode" value="discuss" checked> 整理本对话的讨论</label>
+            <label><input type="radio" name="novel-plan-mode" value="import"> 导入写好的后续卷大纲</label>
+        </div>
+        <div data-import hidden>
+            <p class="novel-workflow-hint">在别处（别的模型）写好了第 ${written + 1} 卷往后的大纲：插件按「第N卷」标题切卷，<b>原文写进总纲</b>，不改写、不压缩。已写完的第 ${written} 卷及以前不动，总纲里已有的同卷号整段替换。AI 只做配套的事：对照已写的剧情列出冲突，补新人物条目，更新故事线。全部预览确认后才写回。</p>
+            <div class="novel-workflow-actions">
+                <button data-pick type="button" class="menu_button">选择文件…</button>
+                <span class="novel-workflow-hint">.md 或 .txt，UTF-8 和 GBK 编码都认；也可以直接粘贴到下面的框里。每卷单独一行「第N卷」开头的标题。</span>
+                <input data-file type="file" hidden accept=".md,.markdown,.txt,text/plain,text/markdown">
+            </div>
+            <textarea data-import-text class="text_pole" rows="8" placeholder="## 第${written + 1}卷：卷名&#10;……"></textarea>
+            <p data-import-note class="novel-workflow-hint"></p>
+            <label class="novel-workflow-history-row"><input data-import-check type="checkbox" checked> <span>让 AI 对照已写的剧情查冲突，并补新人物条目、更新故事线（多一次请求；不勾就只写总纲）</span></label>
+        </div>
+        <p data-discuss-hint class="novel-workflow-hint">AI 通读本对话里的规划讨论<span data-scope></span>：已写完的第 ${written} 卷及以前不改，总纲里已有但还没写的卷按讨论改写，新卷追加在后面；
         把定下的新人物、新地点建成条目（只写登场前就成立的设定），恢复决定回归的退役条目，并列出和已写事实冲突、旧安排被推翻却还没定下替代的地方。全部预览确认后才写回。</p>
         <div data-from class="novel-workflow-plan-from" hidden>
             <label><b>本次讨论从这里算起</b><select data-from-select class="text_pole"></select></label>
@@ -100,6 +117,21 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     const conflictsBox = $('[data-conflicts]');
     const scope = $('[data-scope]');
     const fromSelect = $('[data-from-select]');
+    const importBox = $('[data-import]');
+    const importText = $('[data-import-text]');
+    const importNote = $('[data-import-note]');
+    const importCheck = $('[data-import-check]');
+    const fileInput = $('[data-file]');
+    let mode = 'discuss';
+    // 现有总纲：判断导入稿哪几卷是替换、哪几卷是新加。开弹窗时读一次，点「预览导入」时再按最新的读
+    let currentOutline = '';
+    let importInfo = analyzeImport('', '', written);
+    function analyze() {
+        importInfo = analyzeImport(importText.value, currentOutline, written);
+        importNote.textContent = importInfo.note;
+        importNote.dataset.tone = importInfo.tone;
+        refresh();
+    }
 
     function showCounts() {
         scope.textContent = from ? '（从下面选的起点算起，前面的讨论只作参考）' : '';
@@ -142,6 +174,44 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     }
     showCounts();
 
+    for (const radio of root.querySelectorAll('input[name="novel-plan-mode"]')) {
+        radio.addEventListener('change', () => {
+            if (!radio.checked || busy) return;
+            mode = radio.value;
+            importBox.hidden = mode !== 'import';
+            $('[data-discuss-hint]').hidden = mode === 'import';
+            $('[data-from]').hidden = mode === 'import' || !reused;
+            // 换了模式，上一次的预览作废：不然整理的结果和导入的结果会被混着写回
+            results.replaceChildren();
+            conflictsBox.replaceChildren();
+            outlineRow = null;
+            if (mode === 'import') {
+                status.textContent = '选文件或粘贴后点「预览导入」。';
+                analyze();
+            } else showCounts();
+            refresh();
+        });
+    }
+    importText.addEventListener('input', analyze);
+    $('[data-pick]').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async () => {
+        const picked = fileInput.files?.[0];
+        if (!picked) return;
+        try {
+            importText.value = await readTextFile(picked);
+            status.textContent = `已读入「${picked.name}」。`;
+        } catch (error) {
+            status.textContent = `读取失败：${error.message || error}`;
+        }
+        // 清掉选择，同一个文件改过之后再选一次也能触发 change
+        fileInput.value = '';
+        analyze();
+    });
+    readBook(context, target.name).then(book => {
+        currentOutline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
+        if (importText.value.trim()) analyze();
+    }).catch(() => {});
+
     let busy = false;
     let saving = false;
     let outlineBefore = null;
@@ -159,7 +229,9 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     function refresh() {
         picker.refresh();
         fromSelect.disabled = busy;
-        runButton.disabled = busy || !transcript.count;
+        importText.disabled = busy;
+        runButton.textContent = mode === 'import' ? '预览导入' : '整理';
+        runButton.disabled = busy || (mode === 'import' ? !importInfo.volumes.length : !transcript.count);
         saveButton.disabled = busy || !outlineRow;
     }
 
@@ -200,7 +272,82 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         return { toggle, field, keysInput };
     }
 
+    /** 冲突与待定：整理和导入共用 */
+    function renderConflicts(plan, hint = '这些不会自动改世界书。要改已经写出来的事实，得用「重写本卷」或「回退到第 N 章」；只是计划没交代清楚、或者推翻了旧安排还没定新的，回对话里讨论清楚再整理一次。') {
+        results.replaceChildren();
+        conflictsBox.replaceChildren();
+        if (plan.conflicts.length) {
+            const warn = el('div', 'novel-workflow-section');
+            warn.dataset.tone = 'warn';
+            warn.append(el('h4', '', '冲突与待定'));
+            const list = el('ul');
+            for (const item of plan.conflicts) list.append(el('li', '', item));
+            warn.append(list, el('p', 'novel-workflow-hint', hint));
+            conflictsBox.append(warn);
+        }
+    }
+
+    /** 总纲、故事线、新建、恢复几行预览：整理和导入共用，写回也走同一段 */
+    function renderRows(book, plan, oldOutline, after, notes, warn) {
+        outlineRow = row({ title: '全书总纲', badge: '总纲', before: oldOutline, after, checked: !warn, note: notes.join('；'), tone: warn ? 'warn' : '' });
+        // 故事线：只在模型给了变化时出一行。表还没有的书，讨论里定下的线照样可以建出来
+        threadsBefore = findThreadsEntry(book)?.content ?? null;
+        const oldThreads = readThreads(book);
+        const threadChange = mergeThreads(oldThreads, plan.threads);
+        threadsRow = threadChange.changed.length || threadChange.added.length
+            ? row({
+                title: '故事线', badge: '故事线', before: formatThreads(oldThreads), after: formatThreads(threadChange.threads), checked: true,
+                note: [threadChange.added.length ? `新增 ${threadChange.added.join('、')}` : '', threadChange.changed.length ? `改了 ${threadChange.changed.join('、')}` : ''].filter(Boolean).join('；'),
+            })
+            : null;
+        createRows = plan.created.map(change => ({ change, ...row({ title: change.title, badge: '新建', before: '', after: change.content, checked: true, note: change.reason, keys: change.keys }) }));
+        restoreRows = plan.restore.map(item => ({ item, ...row({
+            title: item.title, badge: '恢复', before: item.before, after: item.full || item.before, checked: true,
+            note: [item.enable ? '重新启用' : '', item.full ? '换回缩写前的原文' : '', item.reason].filter(Boolean).join('；'),
+        }) }));
+    }
+
+    /** 导入模式：大纲原文由插件合并进总纲，模型只做配套检查（可以不勾） */
+    async function runImport() {
+        busy = true;
+        refresh();
+        const live = getContext();
+        try {
+            assertSameChat(target, live);
+            const book = await readBook(live, target.name);
+            outlineBefore = findOutlineEntry(book)?.content ?? '';
+            const oldOutline = stripOutlinePrefix(outlineBefore);
+            currentOutline = oldOutline;
+            const info = analyzeImport(importText.value, oldOutline, written);
+            if (!info.volumes.length) throw new Error(info.note || '没有能导入的卷。');
+            const merged = mergeImport(oldOutline, info.volumes, written);
+            let plan = { created: [], restore: [], conflicts: [], threads: [], ignored: [] };
+            if (importCheck.checked) {
+                status.textContent = `正在用${routeLabel(live, 'plan')}对照已写的剧情检查…`;
+                const response = await runTask(live, 'plan', {
+                    system: planImportInstructions(written, info.volumes[0].volume),
+                    user: buildPlanImportRequest(book, info.volumes.map(item => item.content).join('\n\n'), written),
+                    json: true,
+                    format: '只输出一个 JSON 对象：{"created":[…],"restore":[…],"conflicts":[…],"threads":[…]}，不要任何其他文字，不要复述大纲。',
+                });
+                assertSameChat(target, getContext());
+                plan = parsePlan(response, book, { outline: false });
+            }
+            renderConflicts(plan, '这些不会自动改世界书，也不会改导入的大纲。要改大纲，在下面的总纲框里直接改，或者先写回、再在这个对话里讨论后点「整理」；要改已经写出来的事实，得用「重写本卷」或「回退到第 N 章」。');
+            renderRows(book, plan, oldOutline, merged.text, merged.notes, merged.warn);
+            status.textContent = importCheck.checked
+                ? `检查完成：${plan.conflicts.length} 处冲突、${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。`
+                : '没让 AI 检查，只写总纲。核对后写回。';
+        } catch (error) {
+            status.textContent = error.message || '导入失败，请重试。';
+        } finally {
+            busy = false;
+            refresh();
+        }
+    }
+
     runButton.addEventListener('click', async () => {
+        if (mode === 'import') return void await runImport();
         busy = true;
         refresh();
         const live = getContext();
@@ -225,17 +372,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             });
             assertSameChat(target, getContext());
             const plan = parsePlan(response, book);
-            results.replaceChildren();
-            conflictsBox.replaceChildren();
-            if (plan.conflicts.length) {
-                const warn = el('div', 'novel-workflow-section');
-                warn.dataset.tone = 'warn';
-                warn.append(el('h4', '', '冲突与待定'));
-                const list = el('ul');
-                for (const item of plan.conflicts) list.append(el('li', '', item));
-                warn.append(list, el('p', 'novel-workflow-hint', '这些不会自动改世界书。要改已经写出来的事实，得用「重写本卷」或「回退到第 N 章」；只是计划没交代清楚、或者推翻了旧安排还没定新的，回对话里讨论清楚再整理一次。'));
-                conflictsBox.append(warn);
-            }
+            renderConflicts(plan);
             const merged = plan.outlinePatch ? mergePlanOutline(oldOutline, plan.outlinePatch, written) : null;
             let after = plan.outline;
             const notes = [];
@@ -266,22 +403,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                     warn = true;
                 }
             }
-            outlineRow = row({ title: '全书总纲', badge: '总纲', before: oldOutline, after, checked: !warn, note: notes.join('；'), tone: warn ? 'warn' : '' });
-            // 故事线：只在模型给了变化时出一行。表还没有的书，讨论里定下的线照样可以建出来
-            threadsBefore = findThreadsEntry(book)?.content ?? null;
-            const oldThreads = readThreads(book);
-            const threadChange = mergeThreads(oldThreads, plan.threads);
-            threadsRow = threadChange.changed.length || threadChange.added.length
-                ? row({
-                    title: '故事线', badge: '故事线', before: formatThreads(oldThreads), after: formatThreads(threadChange.threads), checked: true,
-                    note: [threadChange.added.length ? `新增 ${threadChange.added.join('、')}` : '', threadChange.changed.length ? `改了 ${threadChange.changed.join('、')}` : ''].filter(Boolean).join('；'),
-                })
-                : null;
-            createRows = plan.created.map(change => ({ change, ...row({ title: change.title, badge: '新建', before: '', after: change.content, checked: true, note: change.reason, keys: change.keys }) }));
-            restoreRows = plan.restore.map(item => ({ item, ...row({
-                title: item.title, badge: '恢复', before: item.before, after: item.full || item.before, checked: true,
-                note: [item.enable ? '重新启用' : '', item.full ? '换回缩写前的原文' : '', item.reason].filter(Boolean).join('；'),
-            }) }));
+            renderRows(book, plan, oldOutline, after, notes, warn);
             status.textContent = `整理完成：${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。`;
         } catch (error) {
             status.textContent = error.message || '整理失败，请重试。';
