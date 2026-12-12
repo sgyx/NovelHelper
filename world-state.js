@@ -122,6 +122,8 @@ export function updateState(book, originalEntry, content, createEntry, syncOrigi
     return entry;
 }
 
+const ACTION_FAILED = { edit: '世界书保存失败', get: '世界书读取失败', list: '列出世界书失败', delete: '世界书删除失败' };
+
 export async function worldRequest(context, action, body) {
     const response = await fetch(`/api/worldinfo/${action}`, {
         method: 'POST',
@@ -129,8 +131,27 @@ export async function worldRequest(context, action, body) {
         cache: 'no-store',
         body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`世界书${action === 'edit' ? '保存' : '读取'}失败（HTTP ${response.status}）。`);
+    // /api/worldinfo/list 是酒馆 1.15.0 才加的接口，更老的酒馆回 404。
+    // 那时世界书名单只在 /api/settings/get 的 world_names 里（新版也还在），取它顶替，
+    // 否则新建世界书、备份这些要先列名单的步骤在老酒馆上全部 404，报错还看不出是版本问题
+    if (action === 'list' && response.status === 404) return listBooksFromSettings(context);
+    if (!response.ok) throw new Error(`${ACTION_FAILED[action] ?? '世界书读取失败'}（HTTP ${response.status}）。`);
     return response.json();
+}
+
+/** 老酒馆的世界书名单。拼成和 /list 一样的形状（调用方只用 file_id），文件名就是世界书名。 */
+async function listBooksFromSettings(context) {
+    const response = await fetch('/api/settings/get', {
+        method: 'POST',
+        headers: context.getRequestHeaders(),
+        cache: 'no-store',
+        body: JSON.stringify({}),
+    });
+    const names = response.ok ? (await response.json())?.world_names : null;
+    if (!Array.isArray(names)) {
+        throw new Error(`列出世界书失败（HTTP ${response.status}）。酒馆版本可能太旧，请更新到 1.19 或更新的版本。`);
+    }
+    return names.map(name => ({ file_id: name, name }));
 }
 
 export async function readBook(context, name) {
