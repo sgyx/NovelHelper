@@ -1,0 +1,118 @@
+{
+  "category": "conventions",
+  "description": "协作约定与踩坑汇总：先读什么、改了什么要同步什么、测试与发版流程、出过事的地方。第一次进仓库、或者要发版时必读。",
+  "documents": [
+    {
+      "file": "ai_collaboration.md",
+      "summary": "阅读顺序、任务→文档映射表、变更→同步表、拿不准时怎么办、与用户协作的固定约定。",
+      "keywords": [
+        "showGuideDialog",
+        "使用手册",
+        "CHANGELOG",
+        "manifest",
+        "QA_PENDING",
+        "同步"
+      ],
+      "sections": [
+        {
+          "title": "先读什么",
+          "about": "三层索引怎么用"
+        },
+        {
+          "title": "任务 → 先读哪篇",
+          "about": "按要做的事找文档"
+        },
+        {
+          "title": "变更 → 必须同步",
+          "about": "改了 X 还要改哪些地方"
+        },
+        {
+          "title": "拿不准时",
+          "about": "不确定项和疑似 bug 记到哪里"
+        },
+        {
+          "title": "和用户协作的固定约定",
+          "about": "提交、推送、注释、交付说明"
+        }
+      ]
+    },
+    {
+      "file": "release_and_testing.md",
+      "summary": "静态检查、单测、知识库自检、在真酒馆里验证、发版清单与提交约定。",
+      "keywords": [
+        "npm run check",
+        "npm test",
+        "tools/check.mjs",
+        "tools/check-docs.mjs",
+        "check.yml",
+        "版本号",
+        "1.13.2"
+      ],
+      "sections": [
+        {
+          "title": "本地检查",
+          "about": "三条命令各查什么"
+        },
+        {
+          "title": "单测的边界",
+          "about": "哪些模块写单测、纯逻辑与弹窗层怎么拆"
+        },
+        {
+          "title": "在真酒馆里验证",
+          "about": "测试酒馆、老版本兼容、假模型服务"
+        },
+        {
+          "title": "发版流程",
+          "about": "一次功能改动的完整清单"
+        },
+        {
+          "title": "提交与发布",
+          "about": "提交、tag、Release 的约定"
+        }
+      ]
+    },
+    {
+      "file": "pitfalls.md",
+      "summary": "出过事或一改就静默坏的地方汇总：加载失败、对话并发、模型输出、总纲切卷、数据备份、提示词泄露。",
+      "keywords": [
+        "面板消失",
+        "404",
+        "assertSameChat",
+        "EMPTY_REPLY",
+        "looksLikeReview",
+        "leadingChapter",
+        "pendingStillOurs",
+        "假卷",
+        "暗线",
+        "planUndo",
+        "核心设定"
+      ],
+      "sections": [
+        {
+          "title": "加载与酒馆兼容",
+          "about": "扩展加载失败、老酒馆接口"
+        },
+        {
+          "title": "对话与并发",
+          "about": "切对话、同时读写、注入串台"
+        },
+        {
+          "title": "模型输出",
+          "about": "回空、审稿不像意见、聊天当正文、误删正文"
+        },
+        {
+          "title": "总纲切卷",
+          "about": "假卷、末卷尾段丢失"
+        },
+        {
+          "title": "数据与备份",
+          "about": "条目名主键、排除名单、撤销分组、备份前缀"
+        },
+        {
+          "title": "提示词与泄露",
+          "about": "核心设定与总纲的可见范围、被代码解析的提示词字面量"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,274 @@
+# 续写已有小说：导入 → 补档 → 生成条目 → 续写讨论 → 续写卷
+
+> 类别：continuation · 更新：2026-12-13 · 状态：已实现
+
+作者手里有一本别人写完（或写到一半）的 txt，想接着写。写作循环（排纲、写本章、定稿、收卷）
+只认世界书里的「核心设定 / 人物条目 / 前情提要 / 当前剧情状态」和对话元数据里的卷号、章号，
+所以要先把原作「补档」成和自己写到这里一模一样的状态，然后接回正常的写作循环。
+
+补档是把几十万到几百万字的原文喂给模型、滚动整理出一份档案，单次请求放不下整本，
+所以要分段（分段规则见 `doc/continuation/chunking.md`），要能暂停、接着跑、熬过刷新页面。
+同一套补档还服务「只借设定开新书」：补完不生成续写条目，而是提取纯设定素材。
+
+## 关键文件
+
+| 文件 | 职责 |
+|------|------|
+| `continuation.js` | `showContinuationDialog`（三步弹窗：导入、补档、生成条目 / 提取设定）、`showPlanDialog`（整理续写方向写进全书总纲）、`fillOutlineEntry`（总纲条目的固定设置，`plan-dialog.js`、`light-dialogs.js` 也用） |
+| `chunking.js` | 纯逻辑：`decode`、`hashText`、`findChapters`、`cutAtChapter`、`bookInfo`、`makeChunks`、`tailStart`、报错识别与 `learnCap`、`CHUNK_INSTRUCTIONS`、`splitReply`、`doubtsOf`、`archiveForChunk`、`continueBuildInstructions`、`parseContinuation`、`PLAN_INSTRUCTIONS`、借设定那一组 |
+| `index.js` | 面板按钮入口 `openContinuation` / `openPlan` / `openContinuationVolume`；`computeNext` 里按 `volume.continuation` 决定「下一步」显示「整理续写方向」还是「开续写卷」 |
+| `book-workflow.js` | `createNovelBook`（建世界书）、`bindBook`、`nameCurrentChat`（对话改名「书名 续写讨论」） |
+| `volume.js` | `readVolume` / `writeVolume`：`continuation`、`borrowed` 两个字段存在对话元数据里 |
+| `plan-prompts.js` | `promptSetFor`：有 `continuation` 的对话「规划提示词」用 `extend`（规划后续卷）那一套 |
+| `tests/chunking.test.js` | 纯逻辑单测（见文末） |
+
+## 流程 / 调用链
+
+```
+面板「续写已有小说」→ index.js openContinuation → showContinuationDialog
+  ├ 打开时 unfinishedJobs() 扫 IndexedDB 里所有 cj:* → 列「保存的补档」（接着跑 / 打开 / 丢弃）
+  ├ 第一步：选 txt → loadFile
+  │     decode(arrayBuffer) → \r\n 统一成 \n → fullText
+  │     useText()：按「只用到第几章」cutAtChapter 截成 text
+  │                meta = bookInfo(text)（字数、章数、最后一章、最后一卷、结尾、文风样本）
+  │                hashText(text) 查 cj:<hash>：有 → applyJobToForm 把上次的方式/大纲/字数全带回
+  ├ 第二步：开始补档 → run()
+  │     newJob()：mode B 时 from = tailStart(text, tail)；makeChunks(text, actual, from)
+  │               ct:<hash> 存原文、cj:<hash> 存进度
+  │     循环：syncSize(chunk) → runChunk(chunk)
+  │        previousArchive → archiveForChunk（第一段用 seedArchive(job.outline)）
+  │        composeChunkBody → runTask('continueChunk', CHUNK_INSTRUCTIONS, markers)
+  │        takeEnd → splitReply → cc:<hash>:<idx> 存 { text, split }
+  │        doubtsOf + 没【完】→ suspect 停下；被拦 / 太长 / 失败分别处理
+  ├ 第三步（续写）：生成条目 → material() 读所有 cc:* → composeMaterial
+  │     runTask('buildBook', promptId 'continueBuild', json) → parseContinuation → 预览 rows
+  │     创建并绑定 → createNovelBook → bindBook
+  │        writeVolume({ role: 'discussion', continuation: {...} })
+  │        clearJob(hash)（补档进度和原文从浏览器里删掉）→ nameCurrentChat(kind 'continuation')
+  └ 第三步（借设定）：提取设定 → runTask('buildBook', promptId 'borrowBuild') → parseBorrow
+        填进输入框 → writeVolume({ borrowed }) → onInsert(borrowMessage)（不清进度）
+
+续写讨论对话 → 下一步「整理续写方向」→ showPlanDialog
+  discussionTranscript + 附件 → runTask('buildBook', promptId 'continuePlan', PLAN_INSTRUCTIONS)
+  写入全书总纲：OUTLINE_PREFIX + 正文，fillOutlineEntry → continuation.planned = true
+下一步「开续写卷」→ openContinuationVolume → openVolumeChat({ first: true, continuation: true })
+  新对话：volume = lastVolume + 1，archivedThrough = startedThrough = lastChapter，
+          previousEnding = continuation.ending
+```
+
+## 核心设计（为什么这样做）
+
+### 进度放 IndexedDB，不放扩展设置
+
+原文、分段情况、每段结果都存在酒馆自带 localforage 的实例 `novel_writing_workflow` 里。
+扩展设置会整份写进酒馆的设置文件，几百万字放进去会拖慢每一次保存。代价是进度只在这个浏览器里，
+换浏览器 / 清浏览器数据就没了（整本书备份 `backup.js` 也不带它）。
+
+原文在点「开始补档」时（`newJob`）写进 `ct:<hash>`，之后「接着跑」从这里读，不需要再选文件。
+
+### 指纹 = 截过之后的原文
+
+`hashText` 是 FNV-1a 32 位 + 长度（`<hex>-<length>`）。不用 `crypto.subtle`：云酒馆走 http
+时不是安全上下文，取不到。指纹按「只用到第几章」截过的 `text` 算，所以**截法不同 = 不同的书**，
+各自一份进度；换回「全书」原来的进度还在。
+
+### 选回同一本书时把表单全部恢复
+
+`useText` 命中已有进度时调 `applyJobToForm`：方式、用途、大纲、尾章数、截到第几章、书名、
+每段字数都按进度填回，输入框被禁用。不这样做，界面显示的是这次选的方式 B 和刚贴的大纲，
+实际跑的却是上次的方式 A（1.10.1 修过）。
+
+### 方式 A / 方式 B
+
+| | 方式 A | 方式 B |
+|--|--------|--------|
+| 起点 | 第 0 字 | `tailStart(text, tail)`：故事正文倒数第 `tail` 章（默认 10）的标题处 |
+| 起始档案 | 空（提示「这是第一部分，还没有档案」） | `seedArchive(outline)`：贴的全书大纲，前面说明「不是档案格式，请在此基础上建五栏档案」 |
+| 第一段的「档案缩水」检查 | 照常 | 不比（`previousLength = 0`），起点是大纲不是档案 |
+
+方式 B 里番外、后记、完本感言不占「最后 n 章」名额（`NON_STORY_RE`），否则书末十几篇番外
+会让正文最后几章一章都没进档案，而续写接续点取的又是正文最后一章（1.9.x 修过）。
+
+### 每段：滚动档案 + 两个标记
+
+每段请求 = `《书名》` + 【档案】 + 【正文：第 i/N 部分（range）】，档案在前、正文在后。
+模型输出 `〓本段大纲〓` 和 `〓更新档案〓` 两段，档案要求「整份重写」五栏：
+梗概、人物表、世界观与设定、未回收的伏笔与未解决的冲突、文风要点。下一段带的是上一段的档案。
+
+### 档案坏了后面全坏，所以「可疑就停」
+
+`doubtsOf` 三条 + 一条结束标记检查，任一命中就把这一段标 `suspect` 并停下等人看：
+
+1. 本段大纲不足 100 字；
+2. 档案里没有「伏笔」二字（多半被回复长度截断，第四栏没写到）；
+3. 档案比上一段的缩到不足 60%（多半只写了变化，没整份重写）；
+4. `takeEnd` 判定没有结束标记【完】。
+
+`archiveForChunk`：上一段的结果读不到（被「丢弃」、清过浏览器数据）时**抛错**，不拿空档案接着跑。
+空档案跑下去不报错（缩水检查拿 0 字比也不触发），要到第三步才发现，中间每段的钱都白花了。
+
+### 失败分四类处理（`runChunk`）
+
+| 报错 | 处理 | 为什么 |
+|------|------|--------|
+| 用户点「暂停」（`ABORT_NAME` 或 `stopRequested`） | 返回 `paused`，这一段留在 pending，继续时整段重发 | 大段请求一次几分钟，等它跑完再停太久；`AbortController` 当场中止 |
+| `isBlockedError`（PROHIBITED_CONTENT、SAFETY、RECITATION…） | 标 `failed`、note「被模型拦截」，立刻停，提示换模型点「重跑这一段」 | 同一段发给同一模型重试结果一样，只白等 |
+| `isTooLongError` | `learnCap` 记上限、`saveSettingsDebounced`，从这一段起切小重来 | 见 `doc/continuation/chunking.md` |
+| `isGenericError`（只有 Bad Request 这类状态文字） | 段长 ≥ `MIN_CHUNK * 2` 时切到六成重来，**不记上限** | 中转站只回 statusText，证据不够 |
+| 其他 | 每 2 秒重试，最多 `RETRIES = 2` 次，再失败标 `failed` | 网络抖动 |
+
+切小（太长 / 通用报错 / 本地预判超上限）共享一个计数，最多 `MAX_SHRINKS = 4` 次。
+
+### 模型跑的时候也能换
+
+逐段整理的模型选择（`buildRoutePicker(['continueChunk'])`）每段发请求时才读设置，换了从下一段起生效。
+常见用法：某段被 Gemini 拦了 → 换模型点「重跑这一段」→ 跑着时就能换回来。
+每段开跑前 `syncSize` 按「你设的字数」和「当前模型上限」重算剩下的段（见分段那篇）。
+
+### 第三步结果存进进度
+
+生成的条目（连同手改的内容）和提取的设定存在 `job.results`，输入后 800ms 防抖写回；
+关弹窗时 `onClosing` 也会写一次。补档进行中、生成条目 / 提取设定的请求还没回来时不许关弹窗：
+正在等的请求回来后没人接，钱白花。
+
+### 创建并绑定之后清进度
+
+`buttons.create` 成功后 `clearJob(hash)` 删掉 `cj:` / `ct:` / `cc:`，并置 `jobCleared = true`，
+防止关弹窗时 `persistResults` 又把进度写回去。`job` 对象本身留在内存里：绑定失败时「重试绑定」还要用书名。
+借设定提取完**不清**进度：想重新提取不用再补一遍档。
+
+### 原作结尾取「故事正文最后一章」
+
+`bookInfo` 跳过末尾的后记、番外、外传、完本感言、作者的话等（`NON_STORY_RE`），尾声、终章照常算正文。
+最后一章的正文截到下一个标题之前。文风样本取**倒数第二章开头** `sampleChars = 1500` 字：
+最后一章的结尾已经作为「原作结尾」（`endingChars = 1200`，`tailOf` 尽量从段首截）单独带着，两者不重复。
+
+### 只用到第几章
+
+`cutAtChapter(text, n)` 按**标题里的章号**找，不按第几个标题数：书里夹着序章、番外、卷标题，
+数出来的和作者说的「第 120 章」对不上。同号出现多次（分卷后章号重编）取第一个，返回 `repeated` 让界面提醒。
+截到下一个标题之前，末尾空白换成一个 `\n`。找不到时 `cutNote` 写「先按全书算」，不阻止继续。
+有进度时也能改截法（换截法 = 换书）；从「保存的补档」接回的没有整本原文，`cutInput` 禁用。
+
+### 续写卷怎么接上原作
+
+「创建并绑定」后对话元数据写入 `role: 'discussion'` + `continuation`。`computeNext` 据此：
+`planned` 为假 → 「整理续写方向」；为真 → 「开续写卷」。开续写卷时
+卷号 = `lastVolume + 1`（原作没认出卷就是 1），`archivedThrough = lastChapter`，
+排纲指令里那句「已写到第N章，本卷从第N+1章开始编号」就从原作最后一章往下数；
+`previousEnding` 用原作结尾。之后和正常写作完全一样。
+
+### 只借设定开新书（共用补档）
+
+用途单选 `nww-purpose` = `borrow` 时第三步换成「提取设定」。不复用续写的「生成条目」：
+那条要的是「截至原作结尾的当前情况」，人物、前情、剧情状态全是原作剧情，借设定时一样都不要。
+结果出成一整段分节文字（不用 JSON：几千字设定塞进 JSON 字符串，引号和换行容易写坏）。
+「填进输入框」要求当前对话还不属于任何作品（绑了世界书、有 role / continuation / 卷号 / 章节卡都拒绝），
+写入 `volume.borrowed`，素材消息光标停在【新的题材与风格】下。后续建书在 `newbook.js`，不属于本分类。
+
+## 数据格式
+
+### IndexedDB（localforage 实例 `novel_writing_workflow`）
+
+| 键 | 值 |
+|----|----|
+| `cj:<hash>` | 进度 job（见下） |
+| `ct:<hash>` | 截过的原文字符串 |
+| `cc:<hash>:<idx>` | 第 idx 段的结果 `{ text: 模型原始回复, split: { outline, archive } \| null }` |
+
+job（`JOB_VERSION = 1`，`unfinishedJobs` 只认 `v === 1`）：
+
+```
+{ v, hash, purpose: 'continue'|'borrow', title, mode: 'A'|'B', charset,
+  size,    // 剩下的段实际按多少切（受模型上限、报错影响）
+  target,  // 你设的每段字数（输入框）
+  model,   // size 是按哪个模型算的
+  tail, cut, outline,
+  chunks: [{ idx, start, end, chars, range, status: 'pending'|'done'|'suspect'|'failed', note? }],
+  updatedAt,
+  results: { book: { specs: [{ title, content, keys, constant }], status } | null,
+             borrow: { setting, extracted: { keepCast, withStyle, names, style } } | null } }
+```
+
+0.12.6 之前的进度没有 `target`，`applyJobToForm` 退回用 `size`。
+
+### 每段回复（`splitReply` 实际认的写法）
+
+标记行：行首最多 10 个非 `〓` 字符的装饰 + `〓 更新档案 〓`（标记内可有空白）+ 行尾任意字符。
+**取每个标记最后一次出现**（模型常先复述一遍说明），两段先后不强求；没有大纲标记时，
+档案标记之前的全部算大纲。任一段 tidy 后为空 → `null`（标 failed，note「找不到标记」）。
+
+```
+✓ 〓本段大纲〓\n……\n〓更新档案〓\n……【完】
+✓ **〓更新档案〓**\n……\n### 〓本段大纲〓\n……        （顺序反过来、带装饰）
+✗ 只有〓本段大纲〓、没有〓更新档案〓                 （返回 null）
+```
+
+### 生成条目（`parseContinuation`）
+
+模型返回 JSON `{"foundation","lore":[{title,keywords,content}],"recap","state","style"}`，
+经 `readJson`（容错：尾逗号、原样换行、后面跟别的 `{…}`）读出。lore 里 title 或 content 空的丢掉；
+keywords 去重、去掉不足 2 个字的，全被去掉时用 title 兜底。读不出 JSON 抛「模型没有返回可读取的世界书结构」。
+
+落成的条目（`buttons.build`）：
+
+| 条目 | 来源 | 常驻 |
+|------|------|------|
+| `核心设定` | foundation（提示词限 800 字） | 是 |
+| 人物 / 地点等 | lore，关键词触发 | 否 |
+| `前情提要`（`RECAP_TITLE`） | recap，字数上限 `recapLimit` | 是 |
+| `当前剧情状态`（`STATE_TITLE`） | `当前剧情状态｜截至原作<最后一章标题或「结尾」>\n` + state，上限 `stateLimit` | 是 |
+| `原作文风样本`（`STYLE_TITLE`，可取消勾选） | `文风要点：` + style + 原文节选 `meta.styleSample` | 是 |
+
+预览里清空某条就跳过它。续写建书时**不建**全书总纲条目，总纲由 `showPlanDialog` 之后补上。
+
+### 对话元数据
+
+```
+volume.continuation = { title, lastVolume, lastChapter, lastChapterTitle, ending, planned }
+volume.borrowed     = { title, names, style, styleSample }
+```
+
+`continuation.kind === 'plan'`（加上 `planFrom`）是「规划后续卷」讨论复用的同一字段，写入方在 `index.js`，不在本分类。
+
+### 全书总纲条目（`showPlanDialog` / `fillOutlineEntry`）
+
+content = `OUTLINE_PREFIX` + 整理结果；`comment = 全书总纲`、`key = ['【全书总纲】']`、非常驻、
+`scanDepth: 1`、`preventRecursion` / `excludeRecursion`、`ignoreBudget: true`（排纲时不能被预算挤掉）。
+写入前比对：整理之后总纲被别处改过就拒绝写，要求重新整理。
+
+## 不变量与易错点
+
+- **`CHUNK_INSTRUCTIONS` 第四栏标题必须含「伏笔」二字**：`doubtsOf` 靠它判断档案有没有被截断。改栏名会让每一段都被判可疑。（`tests/chunking.test.js`「三条可疑检查」）
+- **`MARK_OUTLINE` / `MARK_ARCHIVE` 同时出现在提示词、`format`、`markers` 和 `splitReply` 里**：`markers` 传给 `runTask` 是为了让文本清理在标记被正则吃掉时退回基础清理结果（`textfilter.js` 的 `filterOutput`）。改标记要四处一起改。
+- **IndexedDB 键前缀**：`unfinishedJobs` 按 `cj:` 扫、`clearChunks` 按 `cc:<hash>:` 删；原作加料用同一个 localforage 实例的 `sj:` / `st:`。新增前缀不能和这几个撞。
+- **改 job 结构要兼容旧进度**：`JOB_VERSION` 一加，旧进度在列表里直接消失（不删）。加字段时像 `target` 那样在读的地方兜底。
+- **正在用的进度不能丢**：列表里的「丢弃」在 `job.hash` 相同时禁用。丢了以后内存里的进度还在，下一段会走 `archiveForChunk` 抛错。
+- **`assertWritingChat(chat, …)` 在请求前后各查一次**：生成条目期间作者切了对话，结果不能落到别的对话上。
+- **`nameCurrentChat` 必须是最后一步**：改名后对话 id 会变，之后再 `assertSameChat` 会对不上。
+- **`decode` 的规则和导入大纲（`draft-dialog.js`）共用**：改一处两处都变。
+- **`fillOutlineEntry` 被 `plan-dialog.js`、`light-dialogs.js` 引用**：改它的字段影响三处建总纲的地方。
+
+## 相关单测
+
+`tests/chunking.test.js`：
+- `decode`（UTF-8、UTF-16 BOM、GB18030、零星坏字节仍按 UTF-8、UTF-8 BOM 去掉）、`hashText`
+- `findChapters`、`bookInfo`（最后一章、最后一卷、无章节退回、一行写卷又写章）、`tailOf`
+- `tailStart`（番外不占名额、认不出章节退回最后 6 万字）
+- `composeChunkBody` / `seedArchive`、`splitReply`（顺序、装饰、取最后一次、拆不出返回 null）、`doubtsOf`
+- `archiveForChunk`（读不到上一段结果时抛错）
+- `composeMaterial` / `composeBorrowMaterial`、`parseContinuation`、借设定的 `borrowInstructions` / `parseBorrow` / `leakedNames` / `borrowMessage`
+
+`tests/parser-edges.test.js`：`bookInfo` 跳过书末后记、番外，尾声、终章照常算正文。
+`tests/spice.test.js`「续写只用到第几章」：`cutAtChapter`。
+`tests/chatname-draft.test.js`：`kind: 'continuation'` 的对话名是「书名 续写讨论」。
+
+弹窗层（`continuation.js`）没有单测：暂停、切小重切、进度恢复只能在真酒馆里走一遍。
+
+## 改动时要同步
+
+- 使用手册「续写已有小说」各小节（选原作和补档方式、每段正文最多多少字、暂停可疑段与被拦截、生成条目、续写讨论与续写卷、模型）；借设定部分在「只借设定开新书」。
+- `dialogs.js` 的 `showGuideDialog`：开书方式列表里「续写已有小说」那一条（提到「只用到第几章」），以及「剧情模式怎么写（新建、导入、续写的书）」那一节。改流程或按钮名（开始补档 / 接受这一段，继续 / 重跑这一段 / 从头重来 / 生成条目 / 创建并绑定 / 提取设定 / 填进输入框 / 整理续写方向 / 开续写卷）时，手册和上手指南都要查一遍。
+- `panel.js` 里 `continueBook` 的 desc；`index.js` 的 `computeNext` 文案。
+- 提示词改动：`prompt-dialog.js` 的 `defaultText`（continueChunk / continueBuild / continuePlan / borrowBuild）会自动跟着变；`prompt-extras.js` 里对应条目的说明。
+- 改 `continuation` 字段结构：`volume.js` 的 `readVolume` 规整、`index.js` 的 `computeNext` / `openVolumeChat`、`plan-dialog.js`、`plan-prompts.js` 的 `promptSetFor`。

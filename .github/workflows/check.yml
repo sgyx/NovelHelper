@@ -1,4 +1,4 @@
-# 每次推送和 PR 都跑：静态检查（语法、内部导入、manifest）+ 纯逻辑单测。不需要酒馆，也不装任何依赖。
+# 每次推送和 PR 都跑：静态检查（语法、内部导入、manifest）+ 纯逻辑单测 + 开发知识库自检。不需要酒馆，也不装任何依赖。
 name: 检查
 
 on:
@@ -17,3 +17,5 @@ jobs:
         run: node tools/check.mjs
       - name: 单测
         run: node --test "tests/**/*.test.js"
+      - name: 知识库自检
+        run: node tools/check-docs.mjs

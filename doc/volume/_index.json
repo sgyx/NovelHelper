@@ -1,0 +1,296 @@
+{
+  "category": "volume",
+  "description": "每卷的写法：开卷排纲 → 本卷大纲与章节卡注入 → 写本章（章号识别、字数控制、章与章交接）→ 独立审稿 → 定稿归档（剧情状态、人物条目、原文依据、截断检测、隐藏旧章节、撤销记录）。改 volume.js、wordcount.js、endmark.js、archive-tail.js、review.js、discussion.js 的审稿部分、evidence.js、finalize.js 之前必读；这一块的识别规则（章号标题、章节卡字段、【定稿资料】、【完】）被导出、查原文、收卷、回退、自动写本卷共同依赖，改错多半静默。",
+  "documents": [
+    {
+      "file": "volume_outline.md",
+      "summary": "开卷排纲指令怎么拼（本书设置、故事线、续写章号、重写说明）、parseOutline 认的章节卡格式、本卷数据存在 chat_metadata 的哪些字段、每次请求注入的「当前章节卡 + 后两章预告」、回退后重排与 mergeCards。",
+      "keywords": [
+        "parseOutline",
+        "outlineText",
+        "formatCard",
+        "readVolume",
+        "writeVolume",
+        "emptyVolume",
+        "injectionText",
+        "applyInjection",
+        "mergeCards",
+        "replanPrompt",
+        "nextCard",
+        "progressThrough",
+        "unfinalized",
+        "VOLUME_KEY",
+        "INJECT_KEY",
+        "FIELDS",
+        "HEAD_RE",
+        "isCardHead",
+        "outlineTemplate",
+        "outlineBase",
+        "withPlanRules",
+        "withPlanThreads",
+        "writeThreadsBlock",
+        "writeRulesBlock",
+        "showOutlineDialog",
+        "findOutlineReply",
+        "开卷排纲",
+        "本卷大纲",
+        "保存本卷大纲",
+        "重排第N章起的大纲",
+        "本卷写法",
+        "本卷安排",
+        "暂留",
+        "线索"
+      ],
+      "sections": [
+        {
+          "title": "流程 / 调用链",
+          "about": "从「开卷排纲」插指令到「本卷大纲」保存、注入生效，以及回退重排的路径"
+        },
+        {
+          "title": "核心设计（为什么这样做）",
+          "about": "为什么先写本卷安排再排卡、调整优先于总纲、本书设置和故事线插在哪、续写卷章号、保存时合并而非覆盖"
+        },
+        {
+          "title": "数据格式",
+          "about": "排纲回复里 parseOutline 认的确切写法（字段顺序、卡头误判防护、空行结束续写）；本卷数据 chat_metadata[VOLUME_KEY] 各字段；注入的位置、内容顺序与带什么不带什么；重排时 replanPrompt / mergeCards 的规则"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "改解析器、格式、合并逻辑时哪些会静默坏掉，哪个单测守着"
+        }
+      ]
+    },
+    {
+      "file": "writing_chapter.md",
+      "summary": "写本章指令与章与章交接规则（CARRY_RULE）、leadingChapter 认章号标题的规则、chapterTexts 取正文、作废标记、目标字数解析与正文计数口径、篇幅要求和压缩扩写指令。",
+      "keywords": [
+        "chapterInstruction",
+        "chapterTemplate",
+        "CARRY_RULE",
+        "writeChapter",
+        "markWrittenAndWrite",
+        "describeLength",
+        "insertMain",
+        "leadingChapter",
+        "chapterNumberIn",
+        "parseNumber",
+        "chapterTexts",
+        "DISCARDED_FLAG",
+        "isDiscarded",
+        "latestChapterReply",
+        "messageText",
+        "parseWords",
+        "wordsFromScene",
+        "cardWords",
+        "countChars",
+        "wordRange",
+        "lengthRule",
+        "lengthCheck",
+        "expandPrompt",
+        "compressPrompt",
+        "TOLERANCE",
+        "ALERT",
+        "MIN_WORDS",
+        "MAX_WORDS",
+        "写本章",
+        "本章补充或调整",
+        "本章字数",
+        "压缩到目标字数",
+        "扩写到目标字数",
+        "章与章的交接"
+      ],
+      "sections": [
+        {
+          "title": "流程 / 调用链",
+          "about": "写本章指令怎么插、写完后怎么认章和数字数、「下一步」怎么推进"
+        },
+        {
+          "title": "核心设计（为什么这样做）",
+          "about": "卡不抄进输入框、交接规则只加在写本章、章号标题的拒绝规则、作废标记、字数口径、篇幅要求为什么先推后刹"
+        },
+        {
+          "title": "数据格式",
+          "about": "写本章指令全文结构与收尾句；目标字数认哪些写法、合理范围 500～50000、旧模板从重场里认；TOLERANCE / ALERT 与 lengthCheck 的返回"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "改指令收尾句、章号识别、计数口径时的连带影响"
+        }
+      ]
+    },
+    {
+      "file": "state_in_reply.md",
+      "summary": "「正文结尾附带剧情状态」开关：注入的 tailRule、输入框指令的钩子、splitTail 认的【定稿资料】写法、定稿弹窗和自动写本卷如何取用、排查步骤。",
+      "keywords": [
+        "archive-tail.js",
+        "TAIL_MARK",
+        "splitTail",
+        "stripTail",
+        "tailRule",
+        "withTailHook",
+        "isChapterInstruction",
+        "OUTPUT_ONLY_RE",
+        "tailText",
+        "stateInReply",
+        "applyTail",
+        "stateFromTail",
+        "【定稿资料】",
+        "正文结尾附带剧情状态",
+        "生成人物条目"
+      ],
+      "sections": [
+        {
+          "title": "流程 / 调用链",
+          "about": "开关打开后从插指令、注入、回复到定稿取用的全链路"
+        },
+        {
+          "title": "手动定稿与自动写本卷的差异",
+          "about": "没有【完】、拆不出、批次定稿时两边分别怎么处理"
+        },
+        {
+          "title": "核心设计（为什么这样做）",
+          "about": "为什么规则放注入、钩子只加正文类指令、资料不过酒馆正则、改正文后作废"
+        },
+        {
+          "title": "数据格式",
+          "about": "模型应输出的【定稿资料】样子；splitTail 认的标记位置、漏写时的兜底、Markdown 修饰去除"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "指令收尾句、标记名、读正文必须走 messageText"
+        },
+        {
+          "title": "排查：开了开关但定稿时没取到资料",
+          "about": "按顺序排查注入、模型、正则、格式"
+        }
+      ]
+    },
+    {
+      "file": "review.md",
+      "summary": "独立审稿：请求里带哪些资料（全书设定 OUTLINE_HEAD_LIMIT=100000、本卷及以后计划 FUTURE_OUTLINE_LIMIT=20000、后续章节卡、上一章结尾、前几章摘要、未定稿章节、实测篇幅）、必查/次查指令、泄露检查与照抄检查、回复不像审稿时怎么办、改稿指令。",
+      "keywords": [
+        "runReview",
+        "showReviewDialog",
+        "writingGuide",
+        "bookSettings",
+        "REVIEW_INSTRUCTIONS",
+        "LIGHT_REVIEW_INSTRUCTIONS",
+        "futurePlan",
+        "reviewContext",
+        "reviewLength",
+        "buildReviewRequest",
+        "revisionPrompt",
+        "OUTLINE_HEAD_LIMIT",
+        "FUTURE_OUTLINE_LIMIT",
+        "GUIDE_LIMIT",
+        "ENDING_LENGTH",
+        "RECENT_SUMMARIES",
+        "PENDING_LIMIT",
+        "reviewQuotes",
+        "futureEchoes",
+        "looksLikeReview",
+        "parseVerdict",
+        "hasIssues",
+        "dropEchoLines",
+        "EMPTY_REPLY",
+        "独立审稿",
+        "开始审稿",
+        "插入输入框，让写作模型按意见修改",
+        "后续安排",
+        "全书设定与时间线",
+        "存疑",
+        "泄露检查"
+      ],
+      "sections": [
+        {
+          "title": "流程 / 调用链",
+          "about": "弹窗和自动写本卷分别怎么调 runReview、审完做哪些本地检查、插入改稿指令"
+        },
+        {
+          "title": "核心设计（为什么这样做）",
+          "about": "必查次查分层、设定优先于常识、全书设定上限为什么是 10 万、字数插件数、衔接资料、回空和不像审稿的处理"
+        },
+        {
+          "title": "数据格式",
+          "about": "审稿请求 JSON 的每个键及来源；futurePlan 怎么切全书设定与后续计划及截断；reviewContext 的取法和上限；审稿回复格式与 looksLikeReview；本地照抄检查；revisionPrompt 的篇幅规则和约束"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "硬写的 10 万字文案、照抄来源只能是章节卡、JSON 键名与指令一致、looksLikeReview 是自动定稿闸门"
+        }
+      ]
+    },
+    {
+      "file": "finalize.md",
+      "summary": "定稿归档：两个并行请求（剧情状态+摘要+变化依据 / 条目 JSON）、原文依据核对与默认勾选、攒几章一起定稿、草稿恢复、writeFinalize 的写回顺序与写回规则（全部整段替换）、本卷进度/摘要/撤销记录、隐藏旧章节、【完】截断检测。",
+      "keywords": [
+        "showFinalizeDialog",
+        "writeFinalize",
+        "requestState",
+        "requestLore",
+        "batchNote",
+        "parseStateReply",
+        "hideEndFor",
+        "draftRangeFor",
+        "archiveInstructions",
+        "splitArchive",
+        "formatState",
+        "updateState",
+        "findState",
+        "LORE_INSTRUCTIONS",
+        "parseLoreResponse",
+        "applyLoreChanges",
+        "buildLoreRequest",
+        "findCandidates",
+        "checkEvidence",
+        "quoteFound",
+        "normalizeForMatch",
+        "parseChangeBasis",
+        "MIN_QUOTE_CHARS",
+        "EVIDENCE_LABELS",
+        "END_MARK",
+        "END_RULE",
+        "takeEnd",
+        "findMark",
+        "lastSection",
+        "TAIL_SLACK",
+        "batchSummaries",
+        "STATE_HISTORY",
+        "journalRecord",
+        "DRAFT_KEY",
+        "draftUsable",
+        "FINALIZE_EVERY",
+        "keepChapters",
+        "stateLimit",
+        "openArchive",
+        "定稿归档",
+        "生成更新",
+        "只重试这部分",
+        "写回世界书",
+        "恢复这一版",
+        "当前剧情状态",
+        "变化依据",
+        "【完】",
+        "定稿频率"
+      ],
+      "sections": [
+        {
+          "title": "流程 / 调用链",
+          "about": "从打开定稿到生成、重试、写回的调用链，攒章批次怎么组；writeFinalize 写世界书前后各做什么、哪一步之后不许再抛错"
+        },
+        {
+          "title": "核心设计（为什么这样做）",
+          "about": "两部分同源、状态冲突整次作废、切对话防护、默认不勾、进度只前进、批次摘要分章、隐藏规则、草稿存元数据"
+        },
+        {
+          "title": "数据格式",
+          "about": "剧情状态任务与条目任务的请求和输出格式；写回世界书的规则（全部整段替换、哪些跳过）；本卷 summaries / stateHistory / journal 的变化；草稿结构与失效；原文依据核对规则；【完】截断检测"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "唯一写回入口、隐藏函数无单测、标记名三处共用、剧情状态首行格式"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,126 @@
+# 写本章、章号识别与字数控制
+
+> 类别：volume · 更新：2026-12-13 · 状态：已实现
+
+写正文发生在聊天里（酒馆的连接和预设），插件不自己发请求，只做三件事：往输入框插一条「写本章」指令、把当前章节卡注入到提示词里、
+写完后从聊天里认出「这条回复是第几章」并数字数。后面的审稿、定稿、导出、查原文、收卷全都靠**正文第一行的章号标题**认章，
+所以章号识别是这一块最要紧的约定。
+
+字数控制单独做成 `wordcount.js`：模型数不清自己写了多少字，大纲写「约6000字」实际常写到 9000；只把数字夹在重场描述里模型基本看不见。
+所以把目标字数单独拎成一栏，在离生成点最近的地方给上下限，写完再数一遍。
+
+## 关键文件
+
+| 文件 | 职责 |
+|------|------|
+| `index.js` | `chapterInstruction`（有大纲时的写本章指令）、`chapterTemplate`（没大纲时的空白卡指令）、`CARRY_RULE`（章与章交接）、`writeChapter`、`markWrittenAndWrite`、`describeLength`（面板「本章字数」+ 压缩/扩写按钮）、`insertMain` |
+| `wordcount.js` | 目标字数解析（`parseWords` / `wordsFromScene` / `cardWords`）、正文计数（`countChars`）、`wordRange` / `lengthRule` / `lengthCheck` / `expandPrompt` / `compressPrompt` |
+| `volume.js` | 章号识别：`leadingChapter`、`chapterNumberIn`、`parseNumber`；取正文：`chapterTexts`；作废标记 `DISCARDED_FLAG` / `isDiscarded` |
+| `textfilter.js` | `messageText`（页面上看到的正文，已去掉【定稿资料】）、`latestChapterReply`（最近一条以章号开头的回复） |
+| `prompt-extras.js` | 「写本章」附加要求（id `writeChapter`），`withChatExtra` 插在「空行 + 【」之前 |
+
+## 流程 / 调用链
+
+```
+「下一步」= 写第N章
+  └ writeChapter()
+      card = nextCard(volume)
+      有卡 → chapterInstruction(volume, card)
+      没卡 → templates['写本章'] = chapterTemplate('章号｜\n承接｜…')（作者自己填卡）
+  └ insertMain(text)
+      开了「正文结尾附带剧情状态」且 isChapterInstruction(text) → withTailHook(text)（见 state_in_reply.md）
+      输入框里已有同一条指令 → 不重复插
+      switchMainProfile：按设置切到写正文用的连接
+  └ 作者发送；注入里已有【本卷大纲·写作进度】+ 当前章节卡 + 【篇幅】（见 volume_outline.md）
+
+写完后面板刷新
+  └ latestChapterReply(context) → { text, number, index, tail }
+  └ describeLength：countChars(text) vs cardWords(card) → lengthCheck
+      超出一成半 → 「压缩到目标字数」= insertMain(compressPrompt(...))
+      少一成半   → 「扩写到目标字数」= insertMain(expandPrompt(...))
+      已定稿的章只显示字数，不给按钮
+  └ computeNext：最近一章 = 当前卡 → 「定稿第N章」或（攒章时）「写第N+1章」= markWrittenAndWrite
+```
+
+自动写本卷（`autopilot.js`）走同一个 `chapterInstruction`（作为 `buildInstruction` 传入）和同一套 `prepareMain`（加钩子、切连接，失败抛错）。
+
+## 核心设计（为什么这样做）
+
+- **章节卡不抄进输入框**：卡已经注入了，输入框里再放一份，作者改了输入框那份，模型就同时看到两张不一样的卡。临时调整写在
+  「【本章补充或调整】（可选；和章节卡冲突时以这里为准）」。
+- **指令里再写一遍上下限**：注入的【篇幅】可能被预设里靠后的条目压住，输入框是离生成点最近的位置。
+- **交接规则 `CARRY_RULE`**：模型写新章开头习惯先「铺一下」，上一章停在动作中间时会回退重写或先插寒暄。规则只约束「没写完的动作先接住」和事实连续，
+  不禁止换场景、视角、跳时间；**不点名具体动作**（点了名模型反而想到它，或理解成全章不许写）；卡上「承接」是排纲时预写的，和实际结尾对不上时以实际结尾为准。
+  **只加在写本章**（含滑动重新生成）：修改、压缩、扩写时聊天最近一条是本章旧稿，加了会被当成「上一章」接着往下写。
+- **第一行必须是章号标题**：所有正文类指令都以「第一行写章号与章名作为标题，之后只输出……正文。」收尾。这句同时是 `isChapterInstruction` 的识别依据。
+- **`leadingChapter` 要卡得严**：聊天里一句「第7章有点赶……」被当成第 7 章的一个版本，定稿时会把真正的正文藏掉。所以只看前三行里第一个以「第N章」开头的行，
+  且这一行要像标题：
+  - `章` 后紧跟 `的得了是也还都就写，,。、？?！!` 这类虚词或标点 → 不是标题（`NOT_TITLE_NEXT`）；
+  - 含句号、或去掉 `*#` 后超过 50 字 → 不是；
+  - 含问号叹号时，`章` 后面必须有空格/冒号/`*`、`、`、`.`、`-` 隔开（`TITLE_GAP`），否则是提问；
+  - 后面紧跟 `｜`/`|` 的是章节卡头，不是正文；
+  - 允许 Markdown 标题、加粗、「第二卷」前缀。
+  宁可把「第7章中秋」这种不带分隔的真标题认成标题：漏认正文比把讨论当正文代价大。
+- **作废标记 `DISCARDED_FLAG = 'novel_discarded'`**：不建分支回退时，回退点之后的旧消息留在对话里只是隐藏了。只靠「隐藏」区分不了（定稿也会隐藏旧章，那些要算），
+  所以打标记，`chapterTexts`、导出、查原文、`hideEndFor`、`draftRangeFor` 都跳过它。
+- **`chapterTexts` 同章取最后一版，但不让短回复顶掉**：后来的版本比已有的短一半以上，多半是聊这一章的回复，不拿它顶掉正文。已隐藏的消息也算（定稿前可能被别处藏了），排纲回复不算。
+- **字数口径**和常见写作软件一致：不算空白，汉字、字母、数字、标点各算一个；Markdown 强调/标题符号、分隔线不算；第一行是章号标题（≤ 40 字且匹配 `HEADING_RE`）不算。emoji 按一个字（`[...str]`）。
+- **篇幅要求的写法（`lengthRule`）先推后刹**：0.9.2 全是刹车（写到收章就停、不许凑字数、过场不超两成、按重场配额），模型从写超一半变成只写一千来字；
+  而且排纲时重场配额合计常常只有全章一半，再加两成过场上限，等于让模型最多写七成。现在以全章字数为准、配额只当比例参考，先说怎么把重场写足，再给上限。
+- **扩写只许加厚、压缩规定删减顺序**：扩写/压缩后还要定稿，多出来或删掉的情节会写进剧情状态，和后面的卡对不上。压缩不写顺序时模型常先砍对白和重场。
+- **不用最大 token 截断控字数**：截断会切在半句话上（使用手册「字数控制」）。
+
+## 数据格式
+
+### 写本章指令（有大纲时）
+
+```
+按【本卷大纲·写作进度】里的当前章节卡写第2卷第7章 章名。按因果顺序完成必达事件，核对角色知情、道具去向和前文状态。
+<CARRY_RULE>全章约6000字（5400～6600字），重场写足，篇幅按【篇幅】要求，收章点之后不再往下写。第一行写章号与章名作为标题，之后只输出正文。
+
+【本章补充或调整】（可选；和章节卡冲突时以这里为准）
+```
+
+卡没有目标字数时，篇幅句换成「过场略写，篇幅优先给重场，遵守收章点。」。章号标签 `chapterLabel`：有卷号且非轻量模式时带「第N卷」前缀。
+
+### 目标字数的写法（`parseWords` / `wordsFromScene`）
+
+- 先 `prepNumbers`：NFKC（`６０００` → `6000`）、去千分位（`6,000`）。
+- `parseWords`（「字数」栏）：取第一个数字，认 `6000`、`6千`、`6k`、`0.6万`、`6w`、`六千`、`六千五`（=6500，末位单独数字按上一单位的十分之一）、`一万二`（=12000）。
+- 合理范围 `MIN_WORDS = 500` ～ `MAX_WORDS = 50000`，范围外返回 `null`（「3字诀」「10万字的长篇」）。
+- `wordsFromScene`（旧模板「重场与目标字数」）：有 `目标字数/总字数/全章/本章/合计/共计/总计/共` 字样就取它后面 6 字内的数；否则只有**一个** `N字` 时才认，好几个又没说哪个是全章就不认；
+  都没有时认行末单独的数字（`冲突戏 约3000`），数字后面还有字（`3000年前`）不认。
+- `cardWords(card)`：`card.words` 是正数就用它，否则现场从 `card.scene` 认（兼容老数据）。
+
+### 范围与判定
+
+| 常量 | 值 | 用途 |
+|------|----|------|
+| `TOLERANCE` | `0.1` | `wordRange`：上下一成，取整到百（6000 → 5400～6600）；`lengthCheck` 一成内显示「在范围内」 |
+| `ALERT` | `0.15` | `lengthCheck` 超过一成半才 `tone: 'warn'`、`over` / `under` 为真（面板给压缩/扩写按钮） |
+
+`lengthCheck` 返回 `{ ratio, over, under, tone, note }`，`note` 为「在范围内 / 略多 N% / 略少 N% / 超出 N% / 少 N% / 大纲没写目标字数」。审稿的 `reviewLength`、定稿弹窗的字数提示都用它。
+
+## 不变量与易错点
+
+- 「之后只输出……正文。」这句话的写法被 `archive-tail.js` 的 `OUTPUT_ONLY_RE = /之后只输出([^。]*?正文)。/` 和 `isChapterInstruction`（还要求含「第一行写章号与章名作为标题」）依赖。
+  改写本章 / 修改 / 压缩 / 扩写指令的收尾句，「正文结尾附带剧情状态」的钩子会静默失效。守护：`tests/markers.test.js`「正文类指令加钩子，其余不动」。
+- `leadingChapter` 的每条拒绝规则都在防「聊天被当正文 → 定稿藏掉真正文」。守护：`tests/volume.test.js` 的 `leadingChapter` 组（含「聊这一章的回复不算标题」「章节卡不算标题」）。
+- `countChars` 去标题的条件是「第一行非空、≤ 40 字、匹配 `HEADING_RE`」，审稿篇幅、面板字数、定稿字数共用这一个口径，改了三处数字一起变。守护：`tests/wordcount.test.js` 的 `countChars` 组。
+- 字数解析的合理范围（500～50000）挡掉了很多误认，放宽要先看 `wordsFromScene` 的单测。
+- `chapterTexts` 的「短一半不顶替」和 `draftRangeFor` 的「短一半不算版本」是同一个启发式，两处要一致。守护：`tests/finalize-batch.test.js`「后来的回复比已有版本短一半以上时不顶掉正文」。
+- `CARRY_RULE` 必须声明在 `templates` 之前：`templates` 初始化时就调用 `chapterTemplate`，晚声明会在加载时报暂时性死区错误（`index.js` 注释）。
+
+## 相关单测
+
+- `tests/wordcount.test.js`：`parseWords`、`wordsFromScene`、`cardWords`、`wordRange`、`countChars`、`lengthRule` / `lengthCheck`、`expandPrompt` / `compressPrompt`、全角与千分位。
+- `tests/volume.test.js`：`parseNumber`、`chapterNumberIn`、`leadingChapter`。
+- `tests/finalize-batch.test.js`：`chapterTexts`（作废旧章、短回复、同章最后一版、隐藏也算、排卡回复不算）。
+- `index.js` 里的 `chapterInstruction` / `CARRY_RULE` / `describeLength` 没有单测。
+
+## 改动时要同步
+
+- `docs/使用手册.md`「写本章」「章与章的交接」「字数控制」。
+- `dialogs.js` 的 `showGuideDialog`「剧情模式怎么写」第 4 步（写本章 → 审稿 → 定稿）。
+- 改正文类指令的收尾句：同步 `archive-tail.js` 的 `OUTPUT_ONLY_RE`、`isChapterInstruction`，以及 `discussion.js` 的 `revisionPrompt`、`wordcount.js` 的 `expandPrompt` / `compressPrompt`。
+- 改章号识别：`textfilter.js` 的 `latestChapterReply`、`finalize.js` 的 `hideEndFor` / `draftRangeFor`、导出、查原文都依赖 `leadingChapter`；`world-state.js` 的 `chapterFromHeading` 是另一份宽松版正则，用来给定稿弹窗预填章号。

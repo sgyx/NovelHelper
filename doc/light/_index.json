@@ -1,0 +1,35 @@
+{
+  "category": "light",
+  "description": "轻量模式（为看点而写、走一步看一步的书：轻量开书、一批批排卡与写、整理人物现状与用过的花样、换段、升级成剧情模式）和现成世界书（开书时的体检与复制、已绑定书的就地体检、原书条目只改近况、对比合并原书新版本、剧情模式讨论时附原书设定）。改 light.js / light-dialogs.js / wb-check.js / wb-check-dialog.js，或改本书设置的【模式】、〔看点〕〔来源〕条目格式、插件条目名单之前必读。",
+  "documents": [
+    {
+      "file": "light_mode.md",
+      "summary": "轻量模式的书级 / 对话级两个标记、轻量开书建哪些条目、lightStage 的「下一步」状态机、排一批与整理并排下一批（剧情状态四栏 + 看点记录）、〔看点〕条目格式、换段、升级成剧情模式。",
+      "keywords": ["light.js", "light-dialogs.js", "LOOKS_TITLE", "〔看点〕", "PERSONA_TITLE", "人设", "LIGHT_MODE", "BATCH_SIZE", "SEGMENT_CHAPTERS", "lightStage", "lightBookEntries", "batchPrompt", "tidyInstructions", "parseTidy", "markWants", "parseLooks", "formatLooks", "applyLooks", "wantsFromText", "batchChapters", "stateContent", "LIGHT_REVIEW_INSTRUCTIONS", "UPGRADE_INSTRUCTIONS", "showLightBookDialog", "showTidyDialog", "showLooksDialog", "showUpgradeDialog", "assertFreshChat", "isLightChat", "isLight", "lightNext", "markDone", "arrangeBatch", "openNextSegment", "tidiedThrough", "startedThrough", "replanFrom", "轻量开书", "排一批", "保存这批章节卡", "整理并排下一批", "跳过，直接排下一批", "开新对话接着写", "看点", "升级成剧情模式", "第N段", "已用的花样", "人物现状"],
+      "sections": [
+        { "title": "关键文件", "about": "轻量模式涉及的逻辑、弹窗和接线文件" },
+        { "title": "两个「轻量」标记：书级和对话级", "about": "本书设置【模式】轻量与 volume.light 各管什么" },
+        { "title": "流程 / 调用链", "about": "轻量开书、lightStage 状态机、整理并排下一批、换段、升级成剧情模式的完整调用" },
+        { "title": "数据格式", "about": "〔看点〕条目格式、人物现状与用过的花样存在哪、整理回复解析、markWants、排一批指令格式" },
+        { "title": "核心设计（为什么这样做）", "about": "批大小与换段章数的取舍、轻量审稿、自动写作、面板按钮显示" },
+        { "title": "不变量与易错点", "about": "进度靠 markDone、跳过也前移 tidiedThrough、看点必须停用、宽匹配、升级只改当前对话" },
+        { "title": "相关单测", "about": "light.test.js 覆盖了什么" },
+        { "title": "改动时要同步", "about": "使用手册、上手指南、面板按钮、wb-check 的插件条目名单" }
+      ]
+    },
+    {
+      "file": "wb_check.md",
+      "summary": "世界书体检：扮演用条目的分类规则与默认处理、关键词误触发检查、每章字数估算与预算、复制成新书（{{user}} 替换、挪位、改名、导入标记、〔来源〕）、就地体检与快照、原书条目只改【近况】、对比合并原书新版本、剧情模式讨论注入与秘密拆分。",
+      "keywords": ["wb-check.js", "wb-check-dialog.js", "showWorldbookCheckDialog", "showSourceUpdateDialog", "classifyEntry", "CATEGORIES", "STRONG_ENGINE", "WEAK_ENGINE", "ENGINE_TITLE", "STYLE_SIGNAL", "SECRET_SIGNAL", "DIVIDER_BODY", "LONG_CONSTANT", "COMMON_SHARE", "COMMON_MIN", "TYPICAL_HITS", "keywordIssues", "estimateLoad", "worldBudget", "buildCopy", "applyInPlace", "protectKeyEntries", "isPluginEntry", "PLUGIN_TITLES", "compareSource", "applySourceUpdate", "inferProtagonist", "importedUids", "IMPORTED_FIELD", "novelWorkflowImported", "SOURCE_TITLE", "〔来源〕", "RECENT_MARK", "【近况】", "splitRecent", "withRecent", "RECENT_LIMIT", "readFromBook", "fromBookForSave", "discussionContext", "DISCUSS_CAP", "secretCandidates", "SECRET_BATCH", "insertSecrets", "openFromWorldbook", "openCheckBook", "writeChecked", "用现成世界书开书", "世界书体检", "应用到这本书", "对比原书新版本", "合并勾上的", "下一步：轻量开书", "下一步：剧情模式", "保存体检结果", "原书条目·只改近况", "体检前", "合并原书新版本前"],
+      "sections": [
+        { "title": "关键文件", "about": "体检逻辑、弹窗、入口和近况相关文件" },
+        { "title": "流程 / 调用链", "about": "开书体检的轻量 / 剧情两条路；就地体检与对比新版本的写回和快照" },
+        { "title": "核心设计（为什么这样做）", "about": "分类规则顺序与默认处理、关键词检查、负担估算、复制规则、只改近况、对比新版本、讨论注入、秘密拆分" },
+        { "title": "数据格式", "about": "〔来源〕条目、原书条目识别、近况段、体检结果 JSON" },
+        { "title": "不变量与易错点", "about": "原书不动、插件条目排除、预算豁免、比较口径、break 截断、换书清状态" },
+        { "title": "相关单测", "about": "wb-check.test.js 各组覆盖了什么" },
+        { "title": "改动时要同步", "about": "使用手册、上手指南、lore.js 近况规则、BUDGET_EXEMPT_TITLES" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "category": "lifecycle",
+  "description": "一卷书的生命周期：收卷与开下一卷、自动写本卷、快照与回退到第 N 章、重写本卷与合并、只读总览、导出本卷 txt。改 closing.js / volume-close.js / autopilot*.js / rollback.js / rewind.js / rewrite.js / history.js 的回退部分 / overview*.js / volume-export.js / export-dialog.js 之前必读；这里的写回大多靠「生成时的旧内容比对」防覆盖，改错不报错，只会静默覆盖作者的修改或漏退条目。",
+  "documents": [
+    {
+      "file": "closing.md",
+      "summary": "收卷五项（卷回顾、前情提要、新增设定、总纲修订、退役）加故事线的并行生成、预览勾选、按旧内容比对写回、卷末快照；开下一卷的判断与新卷数据。",
+      "keywords": [
+        "closing.js", "volume-close.js", "showClosingDialog", "closeInstructions", "OUTLINE_PATCH_RULE", "RETIRE_INSTRUCTIONS",
+        "parseClose", "CLOSE_MARKS", "parseRetire", "buildRetireRequest", "MAX_RETIRE_CANDIDATES", "applyClose",
+        "collectSummaries", "endingOf", "reviewTitle", "reviewKeys", "toChineseNumber", "CORE_TITLE", "ESTABLISHED_HEADING",
+        "mergeEstablished", "replaceEstablished", "appendEstablished", "establishedLines", "FULL_CONTENT_FIELD",
+        "mergeOutline", "splitOutline", "segmentedOutline", "lostVolumes", "advanceFromCards", "openCloseVolume",
+        "openNextVolume", "openVolumeChat", "computeNext", "previousEnding", "closed",
+        "收卷", "开下一卷", "写回世界书", "生成收卷整理", "规划后续卷", "细化第N卷", "第N卷回顾", "前情提要", "核心设定",
+        "写作中确立的设定", "退役条目", "缩成一行", "停用", "第N卷末"
+      ],
+      "sections": [
+        { "title": "关键文件", "about": "收卷与开下一卷涉及的文件，哪些只是被调用（总纲合并、故事线）" },
+        { "title": "流程 / 调用链", "about": "从「收卷」按钮到写回世界书、存快照的完整链路；computeNext 的判断顺序与 openVolumeChat 做的事" },
+        { "title": "核心设计（为什么这样做）", "about": "三任务并行、旧内容比对、前情提要整体重写、新增设定整段替换、总纲两种修订方式、截断取消勾选、退役只给摘录与保留原文、卷末快照时机、开下一卷不强制收卷" },
+        { "title": "数据格式", "about": "四标记输出与 parseClose 实际认的写法、退役 JSON、写进世界书的条目字段、【写作中确立的设定】段边界、快照 meta" },
+        { "title": "不变量与易错点", "about": "plan.settings 的三态、写回前重新读书、FULL_CONTENT_FIELD 不覆盖、摘要按卡与摘要并集取、结尾原文取的时机" },
+        { "title": "相关单测", "about": "volume-close.test.js 等覆盖了什么" },
+        { "title": "改动时要同步", "about": "使用手册、上手指南、面板文案、卷回顾标题格式的依赖方" }
+      ]
+    },
+    {
+      "file": "autopilot.md",
+      "summary": "自动写本卷的状态机：每轮按对话现状决定写/审/改/定稿，发送与半截清理，三类报错分类与重试，运行记录格式，暂停恢复。",
+      "keywords": [
+        "autopilot.js", "autopilot-logic.js", "createAutopilot", "showAutopilotDialog", "step", "loop", "sendAndCheck",
+        "checkReply", "recoverPending", "writeStep", "reviewStep", "finalizeStep", "finalizeWaiting", "markWrittenStep", "markStep",
+        "RetryableError", "modelError", "captureToasts", "classifyError", "ERROR_RULES", "retryDelay", "quotaDelay",
+        "retryAfterSeconds", "clampMaxErrors", "RUN_KEY", "readRun", "emptyRun", "textKey", "reviewFits", "revisedFits",
+        "pendingStillOurs", "sentKey", "parseVerdict", "hasIssues", "looksLikeReview", "dropEchoLines", "appendReviewLog",
+        "MAX_ERRORS", "MAX_ERRORS_RANGE", "QUOTA_STRIKES", "MIN_REPLY_CHARS", "REVIEW_LOG_LIMIT", "autopilotBusy",
+        "GENERATION_STOPPED", "EMPTY_REPLY", "finalizeCache",
+        "自动写本卷", "写到第几章", "连续出错几次停止", "后台保活", "跑完或出错停下时提醒", "运行记录", "审稿记录", "开始", "停止"
+      ],
+      "sections": [
+        { "title": "关键文件", "about": "纯逻辑与驱动的分工，依赖的 review/finalize/keepalive/notify" },
+        { "title": "流程 / 调用链", "about": "启动校验、step() 的九步决策顺序、sendAndCheck 的发送与撤回、loop 的重试与停止条件" },
+        { "title": "核心设计（为什么这样做）", "about": "报错三分类与顺序、捕获 toastr 提示、只有模型请求才重试、审稿与正文指纹绑定、回空与不像审稿要重审、失败整步撤回、作者点停止键、pending 只删自己的、日志不立即落盘、运行记录单独键、切对话就停" },
+        { "title": "数据格式", "about": "RUN_KEY 运行记录结构、parseVerdict 规则、常量值、设置项、停止原因" },
+        { "title": "不变量与易错点", "about": "不要引入步骤状态、新模型调用要包 model()、定稿后清审稿记录、pendingStillOurs 不能放宽、保活必须在首个 await 前" },
+        { "title": "相关单测", "about": "autopilot-logic.test.js / llm-empty.test.js 覆盖面；驱动部分无单测" },
+        { "title": "改动时要同步", "about": "使用手册出错处理列表、上手指南、弹窗说明与面板 desc 里的数字" }
+      ]
+    },
+    {
+      "file": "rollback_rewrite.md",
+      "summary": "快照的命名与存储时机；回退到第 N 章（逐章撤销记录、批定稿整批退、AI 倒推、分支或作废标记）；重写本卷（工作副本、保留结局/改结局、合并与 epoch 作废、放弃）；各自恢复与不恢复什么。",
+      "keywords": [
+        "rollback.js", "rewind.js", "rewrite.js", "history.js", "snapshot.js", "showRollbackDialog", "batchStartFor", "rehide",
+        "planUndo", "applyUndo", "journalRecord", "legacyRange", "stateFromHistory", "trimHistory", "hideEndFor", "draftRangeFor",
+        "DISCARDED_FLAG", "isDiscarded", "rolledBack", "replanFrom", "branchChat", "rewindInstructions", "buildRewindRequest",
+        "parseRewind", "applyRewind", "volumeReviews", "recapInstructions", "showRewriteDialog", "showRewriteMergeDialog",
+        "workBookName", "copyInUse", "keepRules", "recordMerge", "bookRegistry", "supersededBy", "epoch", "rewriteTargetBlock",
+        "saveSnapshot", "readSnapshot", "findVolumeEnd", "markLaterStale", "stripSnapshotInfo", "withSnapshotInfo",
+        "snapshotName", "volumeEndLabel", "SNAPSHOT_PREFIX", "SNAPSHOT_INFO_TITLE", "WORK_BOOK_RE",
+        "回退到第 N 章", "AI 倒推这几章", "从第 N 章起重新排纲", "分支对话", "重写本卷", "保留结局", "改结局", "目标结局",
+        "AI 倒推起点", "存为起点快照", "开始重写", "合并重写", "放弃这次重写", "重新生成前情提要", "〔快照〕", "〔快照信息〕", "工作副本"
+      ],
+      "sections": [
+        { "title": "关键文件", "about": "回退、倒推、重写、快照各自的文件与入口" },
+        { "title": "流程 / 调用链", "about": "快照存储时机表；回退的计划、倒推、执行与聊天处理；重写的开始、合并、放弃" },
+        { "title": "核心设计（为什么这样做）", "about": "撤销计划的切点与 uid+标题分组、批定稿整批退、剧情状态三个来源、回退前比对、分支优先与作废标记、工作副本、两种重写模式、epoch 作废、倒推结果的认可边界" },
+        { "title": "回退与重写会恢复什么、不会恢复什么", "about": "按剧情状态/条目/摘要进度/前情提要卷回顾/总纲故事线设置/章节卡/聊天/运行记录逐项对照" },
+        { "title": "数据格式", "about": "journal 记录结构、卷数据里 rolledBack/replanFrom/rewrite/epoch、倒推 JSON 与剧情状态首行" },
+        { "title": "不变量与易错点", "about": "必须用重新读到的书和计划、rolledBack 只写旧对话、作废标记与 rehide、hideEndFor 切点、合并防重复、副本清理规则" },
+        { "title": "相关单测", "about": "history/rewind/finalize-batch/volume 测试覆盖面；弹窗流程无单测" },
+        { "title": "改动时要同步", "about": "使用手册三节、面板与下一步文案、journal 结构、快照命名的多处一致" }
+      ]
+    },
+    {
+      "file": "overview_export.md",
+      "summary": "只读总览（本卷各章、剧情状态、条目状态、全书总纲、各卷回顾与逐章大纲的挑选规则）和导出本卷 txt（取每章最后一版、清理规则、文件名）。",
+      "keywords": [
+        "overview.js", "overview-data.js", "volume-export.js", "export-dialog.js", "showOverviewDialog", "showExportDialog",
+        "chapterRows", "bookParts", "entryStatus", "STATUS_ORDER", "pickVolumeChats", "loadVolumeChats", "pickChapters",
+        "chapterBody", "buildVolumeText", "missingNumbers", "exportFileName", "messageText", "isDiscarded", "openOverview", "openExport",
+        "总览", "本卷", "全书", "读取各卷逐章大纲", "导出本卷 txt", "只导出已定稿的章", "下载 txt", "常驻", "在用", "已缩成一行", "已停用"
+      ],
+      "sections": [
+        { "title": "关键文件", "about": "纯逻辑与弹窗文件分工" },
+        { "title": "流程 / 调用链", "about": "总览两页的组成与按需读取各卷对话；导出的取消息、筛选、下载" },
+        { "title": "核心设计（为什么这样做）", "about": "为什么只读、各章显示摘要还是必达、条目分块与状态、同一卷多个对话挑哪个；导出为什么取最后一版且不看隐藏、正文清理、章间空两行、浏览器下载不加 BOM、文件名规则" },
+        { "title": "数据格式", "about": "chapterRows / bookParts / pickVolumeChats / pickChapters 的返回结构与导出样例" },
+        { "title": "不变量与易错点", "about": "保持只读、导出不能过滤隐藏消息、非法字符正则两处一致、依赖的标题格式" },
+        { "title": "相关单测", "about": "overview-export.test.js 覆盖面" },
+        { "title": "改动时要同步", "about": "使用手册两节、面板文案、新增自管条目时的总览排除列表" }
+      ]
+    }
+  ]
+}

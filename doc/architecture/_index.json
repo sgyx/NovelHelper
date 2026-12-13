@@ -1,0 +1,80 @@
+{
+  "category": "architecture",
+  "description": "架构与基础设施：全部 71 个模块的分组与依赖方向、和酒馆打交道的兼容层（st-api.js、世界书接口、事件、注入）、后台任务请求与模型选择（llm.js、连接配置、回空重发、清理管线、JSON 修复、附加要求、用量）、数据存放与快照 / 撤销记录 / 整本备份、面板与「下一步」和弹窗约定。新增文件、新增酒馆依赖、新增会调模型的任务、新增持久数据、新增按钮或改按钮名之前必读；改按钮名 / 流程要同步上手指南、使用手册、CHANGELOG、manifest 版本号。",
+  "documents": [
+    {
+      "file": "modules.md",
+      "summary": "仓库根目录全部 .js 文件按功能分组的一行职责表、哪些是纯逻辑可单测、文件间依赖方向（只有 st-api.js 碰酒馆内部、index.js 是唯一装配点、panel.js / constants.js 零依赖）、tools/check.mjs 查什么。",
+      "keywords": ["index.js", "panel.js", "st-api.js", "constants.js", "tools/check.mjs", "check.yml", "manifest.json", "package.json", "纯逻辑", "弹窗层", "具名导入", "循环依赖", "tests/fixtures"],
+      "sections": [
+        { "title": "关键文件", "about": "manifest、package.json、静态检查脚本、CI、样式文件各管什么" },
+        { "title": "全部模块（按功能分组）", "about": "71 个 .js 文件每个一行职责，标出哪些有单测" },
+        { "title": "依赖方向", "about": "谁能 import 谁、纯逻辑 / 弹窗层的固定拆法" },
+        { "title": "核心设计（为什么这样做）", "about": "为什么平铺无构建、纯逻辑为什么能在 Node 里跑、st-api 顶层 await 的影响" },
+        { "title": "不变量与易错点", "about": "导入名对不上会让整个扩展消失、check.mjs 认哪些导出写法、不要建子目录、弹窗 class 前缀" },
+        { "title": "相关单测", "about": "st-api 测试和测试替身、为什么测试里把常量写死" },
+        { "title": "改动时要同步", "about": "新增文件 / 任务 / 按钮要改哪些地方" }
+      ]
+    },
+    {
+      "file": "st_integration.md",
+      "summary": "st-api.js 兼容层（动态 import、缺失顶替、compatibilityProblems 自检）、支持的酒馆版本与老酒馆 /api/worldinfo/list 404 兜底、世界书直接读写后端后怎么刷新缓存、对话绑定、事件钩子、四个 setExtensionPrompt 注入键与 prompt-guard 兜底、跨 await 必须复核对话。",
+      "keywords": ["st-api.js", "compatibilityProblems", "missing", "METADATA_KEY", "worldRequest", "listBooksFromSettings", "readBook", "saveBookData", "worldInfoCache", "reloadWorldInfoEditor", "WORLDINFO_UPDATED", "bindBook", "activeBook", "assertSameChat", "assertWritingChat", "nameCurrentChat", "doNewChat", "hideChatMessageRange", "branchChat", "setExtensionPrompt", "INJECT_KEY", "PLAN_INJECT_KEY", "DRAFT_INJECT_KEY", "WB_INJECT_KEY", "ensureInjections", "CHAT_COMPLETION_PROMPT_READY", "mount", "refreshStatus", "1.13.2", "1.15.0", "1.19", "本卷世界书"],
+      "sections": [
+        { "title": "关键文件", "about": "哪些文件负责和酒馆打交道" },
+        { "title": "流程 / 调用链", "about": "启动挂载顺序、注册了哪些酒馆事件、各自做什么" },
+        { "title": "核心设计（为什么这样做）", "about": "为什么要 st-api 兼容层及每个函数缺失时怎么办、版本兼容、老酒馆兜底、世界书读写与缓存、对话绑定、生成、注入与 Main Prompt 兜底" },
+        { "title": "数据格式", "about": "扩展在酒馆里用到的所有存储键" },
+        { "title": "不变量与易错点", "about": "内部函数只能加在 st-api、跨 await 复核对话、世界书整本写回的竞态、注入按对话重设、刷新竞态" },
+        { "title": "相关单测", "about": "st-api、world-request、prompt-guard、chatname 测试覆盖了什么" },
+        { "title": "改动时要同步", "about": "加酒馆依赖、改最低版本、加注入键时要改哪些地方" }
+      ]
+    },
+    {
+      "file": "models_and_requests.md",
+      "summary": "后台任务 runTask 的消息结构和两条发送路径（generateRaw / 连接配置 sendRequest）、TASKS 任务表与每个任务单独选模型、预设条目三种模式、末尾任务提醒、回空重发一次、不设超时与中止、附加要求只能追加、textfilter + clean 清理管线、readJson 修复、【完】截断判断、用量记录。",
+      "keywords": ["runTask", "llm.js", "TASKS", "getRoute", "saveRoute", "presetEntriesFor", "selectedEntries", "presetMode", "EMPTY_REPLY", "EMPTY_RETRIES", "ABORT_NAME", "untilAborted", "switchMainProfile", "buildRoutePicker", "describeMainModel", "whyNoProfiles", "PROMPT_GROUPS", "withSystemExtra", "withChatExtra", "promptId", "filterOutput", "messageText", "cleanModelOutput", "THINK_TAGS", "stripHtml", "regexStatus", "readJson", "repairJson", "END_MARK", "takeEnd", "recordTask", "watchMainUsage", "KEEP_DAYS", "连接配置", "预设条目与回复长度", "提示词附加要求", "用量"],
+      "sections": [
+        { "title": "关键文件", "about": "模型请求相关的文件分工" },
+        { "title": "流程 / 调用链", "about": "后台任务和正文指令分别怎么走到模型" },
+        { "title": "核心设计（为什么这样做）", "about": "按任务选连接配置、预设条目怎么取、任务提醒、回空重发、超时与中止、附加要求、清理管线顺序、JSON 解析、截断标记" },
+        { "title": "数据格式", "about": "用量记录的存储格式" },
+        { "title": "不变量与易错点", "about": "必须走 runTask、新任务要放模型一行、用量只记哪些请求" },
+        { "title": "相关单测", "about": "llm-empty、json-repair、clean、prompt-extras、markers、usage-data 测试覆盖了什么" },
+        { "title": "改动时要同步", "about": "加任务、改输出格式、改模型一行时要改哪些地方" }
+      ]
+    },
+    {
+      "file": "storage_backup.md",
+      "summary": "一本书的数据分别存在世界书、对话 chat_metadata、消息 extra、全局设置、IndexedDB 的哪里以及整本备份带不带；快照命名与信息条目和各处存快照的 kind；定稿日志 journal 与 stateHistory 的格式和撤销规则；重写合并 epoch；整本备份包格式、校验与恢复步骤。",
+      "keywords": ["VOLUME_KEY", "DRAFT_KEY", "RUN_KEY", "DISCARDED_FLAG", "SETTINGS_KEY", "bookRegistry", "recordMerge", "supersededBy", "snapshotName", "volumeEndLabel", "SNAPSHOT_PREFIX", "SNAPSHOT_INFO_TITLE", "withSnapshotInfo", "saveSnapshot", "findVolumeEnd", "markLaterStale", "journalRecord", "planUndo", "applyUndo", "legacyRange", "STATE_HISTORY", "trimHistory", "BACKUP_FORMAT", "BACKUP_VERSION", "buildBackup", "parseBackup", "relatedBookNames", "relatedChats", "restoreConflicts", "exportBook", "restoreBook", "baseBookName", "WORK_BOOK_RE", "localforage", "备份", "导出整本书", "从备份恢复", "快照"],
+      "sections": [
+        { "title": "关键文件", "about": "存储、快照、撤销记录、备份分别在哪个文件" },
+        { "title": "数据存在哪里", "about": "每类数据的存放位置、键名、整本备份带不带、为什么放那里" },
+        { "title": "快照", "about": "快照怎么命名、信息条目格式、谁在什么时候存哪种快照、作废规则" },
+        { "title": "撤销记录：定稿日志与剧情状态历史", "about": "journal 每条记录的字段、planUndo 怎么切和判冲突、stateHistory、合并 epoch" },
+        { "title": "整本备份", "about": "导出 / 恢复的步骤、备份 JSON 结构、哪些情况拒绝恢复" },
+        { "title": "不变量与易错点", "about": "新数据要放备份带得走的地方、前缀里的「·」、恢复要刷编辑器和 force、只覆盖不删、定稿写回顺序" },
+        { "title": "相关单测", "about": "history、backup-data、finalize-draft 测试覆盖了什么" },
+        { "title": "改动时要同步", "about": "改备份格式、加元数据键、改快照命名时要改哪些地方" }
+      ]
+    },
+    {
+      "file": "panel_ui.md",
+      "summary": "面板与快捷按钮栏的结构、按钮按 scope / mode 显隐、状态区每行的数据来源、computeNext 决定「下一步」的完整顺序、弹窗统一写法（Popup、忙时不让关、防重复打开、autopilotBusy）、上手指南 showGuideDialog、自动写作的提醒 notify 与后台保活 keepalive，以及改功能必须同步的四样东西。",
+      "keywords": ["GROUPS", "buildPanel", "buildChipBar", "buildContent", "setBookMode", "handlers", "computeNext", "lightNext", "describeVolume", "describeLength", "strayWarning", "showStatus", "showNext", "insertMain", "insertTemplate", "autopilotBusy", "notice", "Popup", "showGuideDialog", "showSettingsDialog", "showOutlineDialog", "showMainModelDialog", "notifyDone", "prepareNotify", "notificationSupport", "chimeWav", "startKeepAlive", "stopKeepAlive", "silentWav", "installWheelPassThrough", "style.css", "下一步", "上手指南", "写作助手", "正文模型", "规划提示词", "CHANGELOG.md", "manifest.json"],
+      "sections": [
+        { "title": "关键文件", "about": "界面相关文件分工" },
+        { "title": "面板结构", "about": "面板由哪几块组成、按钮怎么按书的模式显隐、快捷按钮栏何时显示" },
+        { "title": "状态区每一行从哪来", "about": "世界书 / 注意 / 剧情状态 / 本卷进度 / 本章字数 / 正文模型各自的来源和提示色" },
+        { "title": "「下一步」怎么决定（`computeNext`）", "about": "按什么顺序判断该提示哪一步" },
+        { "title": "弹窗约定", "about": "新写弹窗要遵守的统一写法" },
+        { "title": "上手指南（`showGuideDialog`）", "about": "指南里写了什么、为什么要手动维护" },
+        { "title": "提醒与保活", "about": "自动写作结束时怎么提醒、后台保活为什么这样实现" },
+        { "title": "不变量与易错点", "about": "panel.js 零依赖、handlers 键名、两份面板同步、酒馆按钮样式的坑" },
+        { "title": "相关单测", "about": "notify、keepalive 等测试；面板没有单测" },
+        { "title": "改动时要同步", "about": "改功能 / 流程 / 按钮名必须同步上手指南、使用手册、CHANGELOG、manifest 版本号" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "project": "小说写作助手（NovelHelper）—— SillyTavern 前端扩展，在酒馆里一卷一卷地写长篇小说",
+  "version": "1.0.0",
+  "updated_at": "2026-12-13",
+  "description": "开发知识库（给 AI 开发者看；面向用户的说明在 docs/使用手册.md）。三层索引：先读本文件选分类，再读分类 _index.json 选文档，最后加载 .md。不要一次加载全部。",
+  "usage": [
+    "1. 读 doc/index.json（本文件）→ 选 1-3 个相关分类",
+    "2. 读对应 doc/<category>/_index.json → 选具体文档（看 sections 的 about）",
+    "3. 加载具体 .md → 必要时再回查代码",
+    "4. 业务问题优先读文档，禁止全仓库盲扫；不确定项记进 doc/QA_PENDING.md"
+  ],
+  "categories": [
+    {
+      "key": "conventions",
+      "name": "协作约定与踩坑",
+      "path": "doc/conventions/_index.json",
+      "about": "协作约定与踩坑汇总：先读什么、改了什么要同步什么、测试与发版流程、出过事的地方。第一次进仓库、或者要发版时必读。",
+      "doc_count": 3,
+      "when_to_read": "第一次进仓库、要发版、或者不知道改了 X 还要同步什么时",
+      "status": "已完成"
+    },
+    {
+      "key": "architecture",
+      "name": "架构与基础设施",
+      "path": "doc/architecture/_index.json",
+      "about": "架构与基础设施：全部 71 个模块的分组与依赖方向、和酒馆打交道的兼容层（st-api.js、世界书接口、事件、注入）、后台任务请求与模型选择（llm.js、连接配置、回空重发、清理管线、JSON 修复、附加要求、用量）、数据存放与快照 / 撤销记录 / 整本备份、面板与「下一步」和弹窗约定。新增文件、新增酒馆依赖、新增会调模型的任务、新增持久数据、新增按钮或改按钮名之前必读；改按钮名 / 流程要同步上手指南、使用手册、CHANGELOG、manifest 版本号。",
+      "doc_count": 5,
+      "when_to_read": "加文件、改模块依赖；调用酒馆接口；加会调模型的步骤；改面板按钮、下一步、弹窗、上手指南；改快照、撤销、备份",
+      "status": "已完成"
+    },
+    {
+      "key": "book",
+      "name": "作品世界书的数据模型与开书",
+      "path": "doc/book/_index.json",
+      "about": "作品世界书的数据模型与开书：一本书由哪些条目组成、每种条目怎么识别和谁读写，以及新建小说世界书 / 导入已有大纲 / 本书设置 / 故事线 / 当前剧情状态。几乎所有流程都靠条目名和标记字符串找数据，改条目名、标记、停用状态或总纲字段都不报错只会静默失效，动这些之前必读 worldbook_entries.md。",
+      "doc_count": 4,
+      "when_to_read": "动任何世界书条目的名字、格式、识别方式；改开新书、导入已有大纲、本书设置、故事线、剧情状态",
+      "status": "已完成"
+    },
+    {
+      "key": "planning",
+      "name": "规划与总纲修改",
+      "path": "doc/planning/_index.json",
+      "about": "规划后续卷与全书总纲的修改：总纲按「第N卷」切分与合并（收卷、整理进总纲、导入后续卷三条路共用）、规划讨论对话、整理进总纲弹窗、导入写好的后续卷大纲、输入框上方的规划提示词模板。改 outline-patch.js 的卷标题识别或任何会写回全书总纲的逻辑之前必读 outline_patch.md——认错一行卷标题不会报错，只会静默吞掉相邻的卷或丢掉【暗线】【结局】。",
+      "doc_count": 4,
+      "when_to_read": "改总纲按卷切分合并、规划后续卷、整理进总纲、导入后续卷大纲、规划提示词",
+      "status": "已完成"
+    },
+    {
+      "key": "volume",
+      "name": "每卷的写法：排纲 → 写章 → 审稿 → 定稿",
+      "path": "doc/volume/_index.json",
+      "about": "每卷的写法：开卷排纲 → 本卷大纲与章节卡注入 → 写本章（章号识别、字数控制、章与章交接）→ 独立审稿 → 定稿归档（剧情状态、人物条目、原文依据、截断检测、隐藏旧章节、撤销记录）。改 volume.js、wordcount.js、endmark.js、archive-tail.js、review.js、discussion.js 的审稿部分、evidence.js、finalize.js 之前必读；这一块的识别规则（章号标题、章节卡字段、【定稿资料】、【完】）被导出、查原文、收卷、回退、自动写本卷共同依赖，改错多半静默。",
+      "doc_count": 5,
+      "when_to_read": "改章节卡、注入、章号识别、字数控制、正文结尾附带剧情状态、独立审稿、定稿归档",
+      "status": "已完成"
+    },
+    {
+      "key": "lifecycle",
+      "name": "收卷、自动写本卷、回退重写、总览导出",
+      "path": "doc/lifecycle/_index.json",
+      "about": "一卷书的生命周期：收卷与开下一卷、自动写本卷、快照与回退到第 N 章、重写本卷与合并、只读总览、导出本卷 txt。改 closing.js / volume-close.js / autopilot*.js / rollback.js / rewind.js / rewrite.js / history.js 的回退部分 / overview*.js / volume-export.js / export-dialog.js 之前必读；这里的写回大多靠「生成时的旧内容比对」防覆盖，改错不报错，只会静默覆盖作者的修改或漏退条目。",
+      "doc_count": 4,
+      "when_to_read": "改收卷和开下一卷、自动写本卷的状态机与重试、快照回退、重写本卷合并、总览、导出 txt",
+      "status": "已完成"
+    },
+    {
+      "key": "continuation",
+      "name": "续写已有小说、原作加料、查原文",
+      "path": "doc/continuation/_index.json",
+      "about": "续写已有小说（导入原作 txt → 分段补档 → 生成续写世界书 → 续写讨论 → 续写卷，含「只借设定开新书」）、原作加料（在写完的书上打补丁导出加料版 txt）、查原文（按问题查本卷已写章节原文）。改 continuation.js / chunking.js / spice.js / spice-dialog.js / lookup.js / recall.js，或改 txt 编码识别、章节识别、按模型记上限（caps）之前必读。",
+      "doc_count": 4,
+      "when_to_read": "改 txt 导入与分段补档、续写世界书生成、原作加料补丁、查原文",
+      "status": "已完成"
+    },
+    {
+      "key": "light",
+      "name": "轻量模式与现成世界书",
+      "path": "doc/light/_index.json",
+      "about": "轻量模式（为看点而写、走一步看一步的书：轻量开书、一批批排卡与写、整理人物现状与用过的花样、换段、升级成剧情模式）和现成世界书（开书时的体检与复制、已绑定书的就地体检、原书条目只改近况、对比合并原书新版本、剧情模式讨论时附原书设定）。改 light.js / light-dialogs.js / wb-check.js / wb-check-dialog.js，或改本书设置的【模式】、〔看点〕〔来源〕条目格式、插件条目名单之前必读。",
+      "doc_count": 2,
+      "when_to_read": "改轻量开书与一批批写、升级剧情模式、世界书体检与复制、原书条目近况与新版本合并",
+      "status": "已完成"
+    }
+  ],
+  "extras": [
+    {
+      "file": "doc/QA_PENDING.md",
+      "about": "读代码定不下来的事和疑似 bug，等作者确认；确认后挪进对应文档并从这里删掉"
+    }
+  ]
+}

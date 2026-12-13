@@ -1,0 +1,63 @@
+{
+  "category": "planning",
+  "description": "规划后续卷与全书总纲的修改：总纲按「第N卷」切分与合并（收卷、整理进总纲、导入后续卷三条路共用）、规划讨论对话、整理进总纲弹窗、导入写好的后续卷大纲、输入框上方的规划提示词模板。改 outline-patch.js 的卷标题识别或任何会写回全书总纲的逻辑之前必读 outline_patch.md——认错一行卷标题不会报错，只会静默吞掉相邻的卷或丢掉【暗线】【结局】。",
+  "documents": [
+    {
+      "file": "outline_patch.md",
+      "summary": "headingNumber / splitOutline 到底认什么卷标题（正反例、Markdown 收紧、假卷的坑），mergeOutline（收卷）与 mergePlanOutline（规划）怎么按卷合并，附录与【暗线】【结局】尾段怎么跟着末卷走，「第N卷之后：待定」。",
+      "keywords": ["outline-patch.js", "headingNumber", "splitOutline", "segmentedOutline", "parseOutlineRevision", "mergeOutline", "mergePlanOutline", "lostVolumes", "volumesMentioned", "patchNumber", "HEAD_RE", "PATCH_RE", "RANGE_RE", "TITLE_LIKE_RE", "AFTER_RE", "BLOCK_RE", "NOTE_MAX_LINES", "splitAppendix", "keepTrailingBlocks", "moveTrailingBlocks", "trailingBlockStart", "newHeading", "OUTLINE_PATCH_RULE", "〔第N卷〕", "本卷完成", "实际写成", "已完成", "第N卷之后：待定", "【暗线】", "【结局】", "总纲按卷合并", "收卷"],
+      "sections": [
+        { "title": "关键文件", "about": "切分逻辑在哪、哪些模块调用它" },
+        { "title": "流程 / 调用链", "about": "收卷、整理进总纲、导入三条路怎么决定按卷合并还是整份替换" },
+        { "title": "数据格式：卷标题行到底认什么", "about": "headingNumber 的判断顺序、正反例、splitOutline 的卷号只往后走和 Markdown 收紧" },
+        { "title": "不变量与易错点", "about": "Markdown 小节标题以「第N卷」开头切出假卷；末卷 AFTER 行挡住尾段识别；已写卷不动、不许补卷、短了四成等" },
+        { "title": "核心设计（为什么这样做）", "about": "为什么不让模型整份重写；〔第N卷〕分隔行的走样变体；附录、尾段、AFTER 行、segmentedOutline 的用意" },
+        { "title": "返回值", "about": "mergeOutline 与 mergePlanOutline 返回对象的字段" },
+        { "title": "相关单测", "about": "outline-patch / parser-edges / draft 测试覆盖与未覆盖的坑" },
+        { "title": "改动时要同步", "about": "使用手册章节、上手指南、规划提示词与其他依赖切分的模块" }
+      ]
+    },
+    {
+      "file": "planning.md",
+      "summary": "规划讨论对话怎么开（新开 / 在原讨论里接着规划）、每次请求注入什么、「整理进总纲」的讨论模式全流程、本次讨论从哪里算起（planFrom）、修改还没写的卷、outlineVolumeRough 粗纲判断与「细化第N卷」。",
+      "keywords": ["planning.js", "plan-dialog.js", "showPlanExtendDialog", "planExtendInstructions", "buildPlanRequest", "parsePlan", "applyRestore", "planInjection", "isRetired", "outlineVolumeRough", "outlineHasVolume", "ROUGH_CHARS", "EARLIER_LIMIT", "openPlanNext", "openPlanHere", "openPlanExtend", "computeNext", "PLAN_INJECT_KEY", "planFrom", "planned", "continuation", "startCandidates", "writtenSoFar", "规划后续卷", "整理进总纲", "细化第N卷", "开第N卷", "本次讨论从这里算起", "待细化", "冲突与待定"],
+      "sections": [
+        { "title": "关键文件", "about": "规划相关的纯逻辑、弹窗和 index.js 入口" },
+        { "title": "流程 / 调用链", "about": "开规划讨论、讨论期间的注入、整理进总纲从点按钮到写回" },
+        { "title": "核心设计（为什么这样做）", "about": "planFrom 起点与早先讨论、patch 模式、修改还没写的卷、粗纲判断、冲突不自动改" },
+        { "title": "数据格式", "about": "模型输出 JSON、parsePlan 的过滤规则、isRetired、applyRestore、请求体字段" },
+        { "title": "不变量与易错点", "about": "写回前比对、换模式清空、planned 时机、默认勾选、isRetired 排除列表" },
+        { "title": "相关单测", "about": "planning.test.js 等覆盖了什么" },
+        { "title": "改动时要同步", "about": "使用手册、上手指南、prompt-dialog 示例、面板按钮" }
+      ]
+    },
+    {
+      "file": "plan_import.md",
+      "summary": "「整理进总纲」的导入模式：导入稿怎么切卷、预览提示规则、「写回时删掉总纲里的第 N 卷」勾选为什么默认不勾、AI 只做配套检查、哪些内容不会进总纲。",
+      "keywords": ["plan-import.js", "analyzeImport", "mergeImport", "rangeText", "planImportInstructions", "buildPlanImportRequest", "runImport", "readTextFile", "beyond", "gap", "skipped", "replaced", "rescuedBlocks", "导入写好的后续卷大纲", "预览导入", "写回时删掉总纲里的第", "让 AI 对照已写的剧情查冲突"],
+      "sections": [
+        { "title": "关键文件", "about": "导入相关的逻辑与界面文件" },
+        { "title": "流程 / 调用链", "about": "选文件或粘贴 → 实时分析 → 预览导入 → 写回" },
+        { "title": "核心设计（为什么这样做）", "about": "模型不输出大纲、导入稿不需统一栏目、删后面旧卷默认不勾的原因" },
+        { "title": "数据格式", "about": "analyzeImport 返回字段与提示规则表、mergeImport 的三种情况" },
+        { "title": "哪些内容会丢 / 不进总纲", "about": "第一卷之前的文字、已写完的卷、被替换的旧内容、勾选删除的旧卷、切错的行" },
+        { "title": "不变量与易错点", "about": "开头不改、用导入稿标题、beyond 与 gap 的口径" },
+        { "title": "相关单测", "about": "plan-import.test.js 覆盖了什么" },
+        { "title": "改动时要同步", "about": "使用手册、上手指南、index.js 文案" }
+      ]
+    },
+    {
+      "file": "plan_prompts.md",
+      "summary": "输入框上方「规划提示词」：五套模板（开书 / 规划后续卷 / 导入大纲 / 现成世界书 / 借设定）各阶段要什么、共用片段（ASK、CLICHE、VOLUME_FIELDS、DIGEST_FORMAT）、promptSetFor 怎么选套、firstBlank 光标定位，以及「## 第N卷：卷名」这条硬约定。",
+      "keywords": ["plan-prompts.js", "PLAN_PROMPT_SETS", "promptSetFor", "firstBlank", "VOLUME_FIELDS", "DIGEST_FORMAT", "ASK", "CLICHE", "CAUSAL", "NO_PROSE", "BLANKS", "NEWBOOK", "EXTEND", "DRAFT", "WORLDBOOK", "BORROW", "BORROW_DIGEST", "WB_DIGEST", "setPromptSet", "规划提示词", "定位与卖点", "细化分卷", "自检与定案", "通读挑刺", "分卷", "加料", "改一处", "补齐缺项", "设定改造", "定案汇总", "盘点", "三个方向"],
+      "sections": [
+        { "title": "关键文件", "about": "模板文本、选套逻辑、菜单渲染与插入" },
+        { "title": "流程 / 调用链", "about": "什么时候设置模板套、点选后怎么插进输入框" },
+        { "title": "数据格式", "about": "各套的阶段顺序、promptSetFor 判断顺序、共用片段、各阶段要点、firstBlank" },
+        { "title": "不变量与易错点", "about": "卷标题写法硬约定、空行、【未定】唯一、过时的 desc 文案" },
+        { "title": "相关单测", "about": "book-rules / draft / wb-check 测试里对模板的断言" },
+        { "title": "改动时要同步", "about": "使用手册、上手指南、index.js 引用的阶段名、建书提示词" }
+      ]
+    }
+  ]
+}

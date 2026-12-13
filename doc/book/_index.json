@@ -1,0 +1,314 @@
+{
+  "category": "book",
+  "description": "作品世界书的数据模型与开书：一本书由哪些条目组成、每种条目怎么识别和谁读写，以及新建小说世界书 / 导入已有大纲 / 本书设置 / 故事线 / 当前剧情状态。几乎所有流程都靠条目名和标记字符串找数据，改条目名、标记、停用状态或总纲字段都不报错只会静默失效，动这些之前必读 worldbook_entries.md。",
+  "documents": [
+    {
+      "file": "worldbook_entries.md",
+      "summary": "作品世界书的全部条目：条目名常量、常驻 / 关键词 / 停用三种发送方式、各自的内容格式与读写方，总纲的 scanDepth 与前缀、核心设定的【写作中确立的设定】段、原书条目的【近况】。全知识库地基。",
+      "keywords": [
+        "constants.js",
+        "OUTLINE_KEY",
+        "OUTLINE_TITLE",
+        "OUTLINE_PREFIX",
+        "STATE_TITLE",
+        "RECAP_TITLE",
+        "REVIEW_TITLE_RE",
+        "STYLE_TITLE",
+        "BUDGET_EXEMPT_TITLES",
+        "ignoreBudget",
+        "scanDepth",
+        "CORE_TITLE",
+        "ESTABLISHED_HEADING",
+        "【写作中确立的设定】",
+        "reviewKeys",
+        "findOutlineEntry",
+        "stripOutlinePrefix",
+        "isLoreEntry",
+        "IMPORTED_FIELD",
+        "RECENT_MARK",
+        "【近况】",
+        "SOURCE_TITLE",
+        "FULL_CONTENT_FIELD",
+        "PERSONA_TITLE",
+        "LOOKS_TITLE",
+        "核心设定",
+        "全书总纲",
+        "前情提要",
+        "第N卷回顾",
+        "原书条目",
+        "lore.js"
+      ],
+      "sections": [
+        {
+          "title": "关键文件",
+          "about": "条目名常量和各类条目的读写函数分别在哪个文件"
+        },
+        {
+          "title": "条目总表",
+          "about": "每种条目的条目名、常量、发送方式、关键词、谁建谁写、谁读"
+        },
+        {
+          "title": "各条目的格式与约定",
+          "about": "剧情状态首行、总纲字段与按卷切分、核心设定的确立设定段、前情提要与卷回顾、人物条目、原书条目近况、停用条目的具体写法"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "条目名即主键、停用条目不能启用、总纲不能常驻、前缀只在开头、保留名、ignoreBudget 只在新建时设、多份排除名单"
+        },
+        {
+          "title": "相关单测",
+          "about": "哪些测试守着条目判定和写回"
+        },
+        {
+          "title": "改动时要同步",
+          "about": "新增或改名插件条目时要改的几处名单和文档"
+        }
+      ]
+    },
+    {
+      "file": "newbook.md",
+      "summary": "开新书全流程：整理定案 → 生成条目（proposedEntries）→ 创建并绑定（createNovelBook / bindBook）→ 开第一卷；中间结果保存；导入已有大纲的切节、落修改、归位与用原文拼总纲；借设定与现成世界书开书的差异。",
+      "keywords": [
+        "newbook.js",
+        "newbook-state.js",
+        "book-workflow.js",
+        "draft.js",
+        "draft-dialog.js",
+        "showNewBookDialog",
+        "showDraftDialog",
+        "proposedEntries",
+        "createNovelBook",
+        "bindBook",
+        "nameCurrentChat",
+        "assertWritingChat",
+        "BUILD_BOOK_INSTRUCTIONS",
+        "SETTINGS_RULE",
+        "FOUNDATION_RULE",
+        "LORE_RULE",
+        "THREADS_BUILD_RULE",
+        "BORROW_BUILD_NOTE",
+        "readNewBook",
+        "buildFor",
+        "splitDraft",
+        "joinDraft",
+        "mergeDraft",
+        "reviseRange",
+        "parseDraftMap",
+        "assembleOutline",
+        "secretsBlock",
+        "draftVolumeCheck",
+        "draftInjection",
+        "DRAFT_BUILD_INSTRUCTIONS",
+        "DRAFT_REVISE_INSTRUCTIONS",
+        "supplementSpecs",
+        "新建小说世界书",
+        "从整段讨论整理定案",
+        "生成条目",
+        "创建并绑定",
+        "开第一卷",
+        "导入已有大纲",
+        "把讨论里的修改落到底稿上",
+        "归位并生成条目",
+        "只借设定开新书",
+        "拆分秘密"
+      ],
+      "sections": [
+        {
+          "title": "关键文件",
+          "about": "弹窗、纯逻辑、导入大纲各在哪个文件"
+        },
+        {
+          "title": "流程 / 调用链",
+          "about": "四种开书走法的两步请求、创建绑定、开第一卷的调用顺序和用的路由 / promptId"
+        },
+        {
+          "title": "第二步：模型输出与 `proposedEntries`",
+          "about": "建书 JSON 结构、各规则常量管什么、模型输出怎么变成条目 spec、哪些情况整份作废"
+        },
+        {
+          "title": "创建与绑定",
+          "about": "建书查重、条目字段、绑定后读回核对、重试绑定、对话改名为什么要最后做"
+        },
+        {
+          "title": "中间结果：`newbook-state.js`",
+          "about": "volume.newBook 存什么、什么时候作废和删除"
+        },
+        {
+          "title": "导入已有大纲（`draft.js`）",
+          "about": "为什么不让模型复述原文、切节三种模式、落修改与再落一次、逐节归位、拼总纲时附录和信息差的位置、分卷检查"
+        },
+        {
+          "title": "在现成世界书上开书 / 只借设定",
+          "about": "只补缺的、秘密拆分的批次和作废、原作人物名检查和文风样本"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "总纲原文不经模型、切节拼回一字不差、防串对话、绑定核对、作废条件"
+        },
+        {
+          "title": "相关单测",
+          "about": "draft / newbook-state / book-rules / threads 测试覆盖了什么"
+        },
+        {
+          "title": "改动时要同步",
+          "about": "按钮名、规则常量、三条建书路径"
+        }
+      ]
+    },
+    {
+      "file": "book_rules_and_threads.md",
+      "summary": "〔本书设置〕和〔故事线〕两个停用条目：格式、宽容但防误吞的解析、写回、两个编辑弹窗，以及在排纲 / 写正文 / 审稿 / 收卷 / 规划中被谁注入和怎么更新进度；本书设置读主书、故事线读绑定书。",
+      "keywords": [
+        "book-rules.js",
+        "book-rules-dialog.js",
+        "threads.js",
+        "threads-dialog.js",
+        "BOOK_RULES_TITLE",
+        "〔本书设置〕",
+        "〔本书要求〕",
+        "PACES",
+        "STRUCTURES",
+        "MODES",
+        "parseRules",
+        "formatRules",
+        "readRules",
+        "applyRules",
+        "keepRules",
+        "positionText",
+        "withPlanRules",
+        "writeRulesBlock",
+        "isLight",
+        "THREADS_TITLE",
+        "〔故事线〕",
+        "THREAD_TYPES",
+        "MAX_ACTIVE",
+        "parseThreads",
+        "formatThreads",
+        "applyThreads",
+        "statusOf",
+        "parseLast",
+        "isActive",
+        "isCold",
+        "threadsIn",
+        "planThreadsBlock",
+        "withPlanThreads",
+        "writeThreadsBlock",
+        "advanceFromCards",
+        "mergeThreads",
+        "jsonList",
+        "EXTRACT_THREADS_INSTRUCTIONS",
+        "CLOSE_THREADS_INSTRUCTIONS",
+        "buildExtractRequest",
+        "planRules",
+        "planThreads",
+        "setWriteRules",
+        "setThreads",
+        "baseBookName",
+        "本书设置",
+        "故事线",
+        "AI 整理",
+        "核心看点",
+        "节奏",
+        "结构",
+        "排纲要求",
+        "正文要求",
+        "线索"
+      ],
+      "sections": [
+        {
+          "title": "关键文件",
+          "about": "两张表的逻辑、弹窗和各注入点在哪"
+        },
+        {
+          "title": "本书设置",
+          "about": "条目格式（栏目顺序、单行 / 多行写法）、parseRules 为什么只认按顺序往后走的标记和合法值、applyRules 四种返回、各栏在排纲 / 写正文 / 审稿里怎么注入、为什么读主书与 keepRules、弹窗保存前重读"
+        },
+        {
+          "title": "故事线",
+          "about": "块格式与字段分隔符、状态与最后推进写法、进行中 / 暂停 / 冷落判定和 8 条上限、在建书 / 排纲 / 写正文 / 收卷 / 规划里怎么用、为什么进度只在收卷更新、为什么读绑定书、mergeThreads 合并规则、弹窗"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "停用、读哪本书、「未结束」被判已了结、插入位置依赖、线名是外键"
+        },
+        {
+          "title": "相关单测",
+          "about": "book-rules / parser-edges / threads 测试覆盖了什么"
+        },
+        {
+          "title": "改动时要同步",
+          "about": "使用手册两节、建书规则常量、弹窗选项说明、提示词展示"
+        }
+      ]
+    },
+    {
+      "file": "world_state.md",
+      "summary": "当前剧情状态条目的格式、生成提示词与压缩规则、模型回复的拆分（splitArchive / normalizeMarks）、写回冲突检测；以及世界书读写公共入口（activeBook / readBook / worldRequest 老酒馆兜底）和定稿草稿的可用判断。",
+      "keywords": [
+        "world-state.js",
+        "finalize-draft.js",
+        "STATE_TITLE",
+        "当前剧情状态",
+        "archiveInstructions",
+        "splitArchive",
+        "normalizeMarks",
+        "chapterFromHeading",
+        "formatState",
+        "findState",
+        "updateState",
+        "activeChat",
+        "activeBook",
+        "assertSameChat",
+        "assertNovelBook",
+        "worldRequest",
+        "readBook",
+        "listBooksFromSettings",
+        "findMark",
+        "END_MARK",
+        "stateLimit",
+        "【剧情状态】",
+        "【本章摘要】",
+        "【变化依据】",
+        "DRAFT_KEY",
+        "readDraft",
+        "draftUsable",
+        "saveDraft",
+        "clearDraft"
+      ],
+      "sections": [
+        {
+          "title": "关键文件",
+          "about": "剧情状态与世界书读写相关的文件分工"
+        },
+        {
+          "title": "流程 / 调用链",
+          "about": "定稿时剧情状态从请求到写回经过哪些函数"
+        },
+        {
+          "title": "数据格式",
+          "about": "条目首行与新建字段、写什么不写什么、接近字数上限时删什么绝不删什么、模型回复四个标记的拆分规则与 marked 的含义"
+        },
+        {
+          "title": "世界书读写入口",
+          "about": "activeBook 的回退、assertSameChat、findState 同名报错、updateState 冲突检测、worldRequest 404 兜底、readBook 空书校验"
+        },
+        {
+          "title": "定稿草稿（`finalize-draft.js`）",
+          "about": "草稿存哪、为什么单独一个键、什么时候还能用"
+        },
+        {
+          "title": "不变量与易错点",
+          "about": "首行写法、marked 检查、标记白名单、冲突检测传哪份条目"
+        },
+        {
+          "title": "相关单测",
+          "about": "markers / parser-edges / world-request / chatname-draft 覆盖了什么"
+        },
+        {
+          "title": "改动时要同步",
+          "about": "tailRule 精简版、提示词展示、使用手册"
+        }
+      ]
+    }
+  ]
+}
