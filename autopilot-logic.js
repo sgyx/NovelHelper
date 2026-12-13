@@ -20,7 +20,7 @@ export const REVIEW_LOG_LIMIT = 10;
 const REVIEW_RAW_LIMIT = 30000;
 
 export function emptyRun() {
-    return { until: null, review: true, pending: null, reviews: {}, revised: {}, log: [], reviewLog: [], lastStop: null };
+    return { until: null, review: true, pending: null, reviews: {}, revised: {}, lengthRewrites: {}, log: [], reviewLog: [], lastStop: null };
 }
 
 export function readRun(saved) {
@@ -33,6 +33,8 @@ export function readRun(saved) {
         pending: saved.pending && typeof saved.pending === 'object' && Number.isInteger(saved.pending.baseLength) ? saved.pending : null,
         reviews: plain(saved.reviews),
         revised: plain(saved.revised),
+        // 字数校准写短重写过的章（章号 → true）：每章只重写一次，重写完还短就照常往下走，下一章再按记录调
+        lengthRewrites: plain(saved.lengthRewrites),
         log: Array.isArray(saved.log) ? saved.log.slice(-LOG_LIMIT) : [],
         reviewLog: Array.isArray(saved.reviewLog) ? saved.reviewLog.filter(item => item && typeof item === 'object').slice(-REVIEW_LOG_LIMIT) : [],
         lastStop: saved.lastStop && typeof saved.lastStop === 'object' ? saved.lastStop : null,

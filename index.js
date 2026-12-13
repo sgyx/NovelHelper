@@ -1,5 +1,5 @@
 import { installWheelPassThrough } from './wheel.js';
-import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, loadWorldInfo, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
+import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, hideChatMessageRange, loadWorldInfo, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
 import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
 } from './world-state.js';
@@ -40,9 +40,9 @@ import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withLengthSamples, writeVolume,
+    DISCARDED_FLAG, INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withLengthSamples, writeVolume,
 } from './volume.js';
-import { needsRewrite, readCalibration, toldWords } from './length-calibration.js';
+import { needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
 import { bookNames, findVolumeEnd, saveBookData, saveSnapshot } from './snapshot.js';
 import { volumeReviews } from './rewind.js';
@@ -269,7 +269,7 @@ function describeLength(context, volume) {
     // 只给还没记为写完的下一章：记为写完之后 nextCard 已经往后走，插进去的会是下一章的指令
     const rewrite = !finalized && card && card === nextCard(volume) && needsRewrite(readCalibration(volume), count, words);
     const fix = finalized ? null
-        : rewrite ? { label: '还原字数比例并重写本章', run: () => rewriteShortChapter(card) }
+        : rewrite ? { label: '调高字数比例并重写本章', run: () => rewriteShortChapter(card, reply.index) }
             : check.over ? { label: '压缩到目标字数', run: () => insertMain(compressPrompt(name, count, words)) }
             : check.under ? { label: '扩写到目标字数', run: () => insertMain(expandPrompt(name, count, words)) }
                 : null;
@@ -713,21 +713,32 @@ async function insertMain(text, { cursorAt = null } = {}) {
 }
 
 /**
- * 字数折扣打过头、写短了：比例回到 100%（作者定的规则），再插一条和「写本章」一样的指令重写。
+ * 字数折扣打过头、写短了：比例往回加一档（作者定的规则），再插一条和「写本章」一样的指令重写。
  * 用同一条写本章指令而不是扩写：字数校准认初稿只认写本章指令写出来的版本，重写的这一版要算数。
+ * 短稿打上作废标记并隐藏：它常常不到新稿的一半，定稿时 draftRangeFor 不把它当旧版本，不处理的话会一直留在上下文里发给模型。
  */
-async function rewriteShortChapter(card) {
+async function rewriteShortChapter(card, index) {
     if (autopilotBusy()) return;
     try {
         const context = getContext();
         activeChat(context);
         const volume = readVolume(context);
         const calibration = readCalibration(volume);
-        const next = { ...volume, lengthCalibration: { ...calibration, factor: 1 } };
+        const factor = raiseFactor(calibration.factor);
+        const next = { ...volume, lengthCalibration: { ...calibration, factor } };
         await writeVolume(context, next);
         applyInjection(context, next);
+        const message = context.chat[index];
+        if (message && !message.is_user && leadingChapter(messageText(context, message)) === card.number) {
+            // 紧挨着的那条写本章指令一起藏：留着的话下次发送时模型会看到两条一样的指令
+            const start = context.chat[index - 1]?.is_user ? index - 1 : index;
+            const flag = { at: new Date().toISOString(), reason: 'length' };
+            for (let i = start; i <= index; i++) context.chat[i].extra = { ...(context.chat[i].extra ?? {}), [DISCARDED_FLAG]: flag };
+            await context.saveChat();
+            await hideChatMessageRange(start, index, false);
+        }
         await insertMain(chapterInstruction(next, card));
-        notice(`字数比例已从 ${Math.round(calibration.factor * 100)}% 还原到 100%，按原字数重写第 ${card.number} 章的指令已插进输入框，发送后会写出新的一版（旧的一版定稿时会隐藏）。`, 'success');
+        notice(`字数比例已从 ${Math.round(calibration.factor * 100)}% 调到 ${Math.round(factor * 100)}%，短的那一版已隐藏，重写第 ${card.number} 章的指令已插进输入框，发送后会写出新的一版。`, 'success');
     } catch (error) {
         notice(error.message || '无法插入重写指令。', 'error');
     } finally {

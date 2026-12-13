@@ -55,7 +55,7 @@ stopping = !card || card.number > run.until
 5. 聊天里没有第 card 章的回复               → writeStep
 6. run.review 且本版正文还没「改过/审过无需改」 → reviewStep
 7. light                                   → markStep（archivedThrough = 本章，记字数校准样本）
-   （writeStep 写完时：开着字数自动校准、正打折扣又写得比目标短 → 折扣回到 100%、删掉这一版，下一轮重写）
+   （writeStep 写完时：开着字数自动校准、正打折扣又写得比目标短、这章还没重写过 → 折扣加 10 个点、记 `lengthRewrites`、删掉这一版，下一轮重写）
 8. every > 1                               → markWrittenStep（writtenThrough = 本章，记字数校准样本）
 9. 否则                                    → finalizeStep（单章定稿）
 step 返回字符串 = 正常停下的原因；返回 undefined = 继续下一轮
@@ -72,7 +72,7 @@ step 返回字符串 = 正常停下的原因；返回 undefined = 继续下一�
   记 `revised[n] = textKey(改后正文)`。**只改一轮**：改后的正文已记为 revised，不会再审。
 - `finalizeStep`：读书 → 剧情状态（开了「正文结尾附带剧情状态」且单章时先用 `reply.tail`）和人物条目两部分
   `Promise.allSettled` 并行 → `writeFinalize(..., hide: true, keepChapters, batchFrom)` →
-  清掉这几章的 `reviews` / `revised`。
+  清掉这几章的 `reviews` / `revised` / `lengthRewrites`。
 - `finalizeWaiting`：`chapterTexts(chat, from, to)` 按章取最后一版拼起来，`batch = { from, to }` 交给 `finalizeStep`。
 
 ### 发送一条指令 `sendAndCheck(kind, card, text)`

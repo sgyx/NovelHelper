@@ -110,7 +110,11 @@
         "draftChapterTexts",
         "needsRewrite",
         "rewriteShortChapter",
-        "ACCEPT_OVER"
+        "ACCEPT_OVER",
+        "raiseFactor",
+        "WINDOW",
+        "STEP",
+        "lengthRewrites"
       ],
       "sections": [
         {

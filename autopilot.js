@@ -13,7 +13,7 @@
 import { isSendPress } from './st-api.js';
 import { assertSameChat, chapterFromHeading, findState, readBook, activeBook } from './world-state.js';
 import { applyInjection, chapterLabel, chapterTexts, formatCard, nextCard, readVolume, unfinalized, withLengthSamples, writeVolume } from './volume.js';
-import { needsRewrite, readCalibration } from './length-calibration.js';
+import { needsRewrite, raiseFactor, readCalibration } from './length-calibration.js';
 import { latestChapterReply, messageText } from './textfilter.js';
 import { buildLoreRequest, parseLoreResponse } from './lore.js';
 import { parseStateReply, requestLore, requestState, writeFinalize } from './finalize.js';
@@ -298,18 +298,21 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const before = getContext().chat.length;
         const { count } = await sendAndCheck('write', card, text);
         await log(`写完（约 ${count} 字）`, '', card.number);
-        // 作者定的规则：打着字数折扣还写得比目标短，就撤掉折扣、删掉这一版、按原字数重写（下一轮 step 发现没有正文就会重写）。
-        // 撤掉之后折扣是 100%，重写的这一版再短也不会再触发，不会转圈
+        // 作者定的规则：打着字数折扣还写得比目标短，就往回加一档、删掉这一版重写（下一轮 step 发现没有正文就会重写）。
+        // 每章只重写一次：不然一档档往上加，一章能重写五次；重写完还短的，定稿时按记录再加一档给下一章
         const context = getContext();
         const current = readVolume(context);
         const calibration = readCalibration(current);
         const words = cardWords(card);
-        if (needsRewrite(calibration, count, words)) {
-            const next = { ...current, lengthCalibration: { ...calibration, factor: 1 } };
+        const key = String(card.number);
+        if (needsRewrite(calibration, count, words) && !run.lengthRewrites[key]) {
+            const factor = raiseFactor(calibration.factor);
+            const next = { ...current, lengthCalibration: { ...calibration, factor } };
             await writeVolume(context, next);
             applyInjection(context, next);
+            await saveRun({ lengthRewrites: { ...run.lengthRewrites, [key]: true } });
             await trimTo(before);
-            await log(`只写了约 ${count} 字，比目标 ${words} 字短：字数比例从 ${Math.round(calibration.factor * 100)}% 还原到 100%，删掉这一版重写`, 'warn', card.number);
+            await log(`只写了约 ${count} 字，比目标 ${words} 字短：字数比例从 ${Math.round(calibration.factor * 100)}% 调到 ${Math.round(factor * 100)}%，删掉这一版重写`, 'warn', card.number);
         }
     }
 
@@ -418,11 +421,13 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         // 定稿了就清掉这几章的审稿记录：以后回退到这章重写，新写的那版要重新审，不能被「审过了」跳过
         const reviews = { ...run.reviews };
         const revised = { ...run.revised };
+        const lengthRewrites = { ...run.lengthRewrites };
         for (let number = batch ? batch.from : card.number; number <= card.number; number++) {
             delete reviews[String(number)];
             delete revised[String(number)];
+            delete lengthRewrites[String(number)];
         }
-        await saveRun({ reviews, revised });
+        await saveRun({ reviews, revised, lengthRewrites });
         const notes = [...result.report];
         if (cache.state.fromTail) notes.unshift('剧情状态取自正文结尾的定稿资料');
         if (!changes.length) notes.push(`条目没有改动（本章涉及 ${candidates.length} 个现有条目）`);
@@ -464,7 +469,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const chapterKey = String(card.number);
         const { [chapterKey]: _review, ...reviews } = run.reviews;
         const { [chapterKey]: _revised, ...revised } = run.revised;
-        await saveRun({ reviews, revised });
+        const { [chapterKey]: _rewrite, ...lengthRewrites } = run.lengthRewrites;
+        await saveRun({ reviews, revised, lengthRewrites });
         await log('记为写完', '', card.number);
         onChange();
     }

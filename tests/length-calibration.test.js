@@ -1,7 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    FACTOR_MAX, FACTOR_MIN, SAMPLE_LIMIT, describeCalibration, needsRewrite, nextFactor, pruneSamples, readCalibration, recordSamples, scaleScene, toldWords, writerCard,
+    FACTOR_MAX, FACTOR_MIN, SAMPLE_LIMIT, describeCalibration, needsRewrite, nextFactor, raiseFactor, pruneSamples, readCalibration, recordSamples, scaleScene, toldWords, writerCard,
 } from '../length-calibration.js';
 import { draftChapterTexts, emptyVolume, formatCard, injectionText, readVolume, withLengthSamples } from '../volume.js';
 import { compressPrompt, expandPrompt } from '../wordcount.js';
@@ -61,41 +61,56 @@ describe('提示用的字数', () => {
 });
 
 describe('nextFactor（作者定的规则）', () => {
-    const at = (actual, factor = 1, target = 3000) => ({ chapter: 1, target, actual, factor });
+    let chapter = 0;
+    const at = (actual, factor = 1, target = 3000) => ({ chapter: ++chapter, target, actual, factor });
 
-    test('超出四成以内不动：目标 3000 写到 4200 以内', () => {
-        assert.equal(nextFactor(at(4200), 1), 1);
-        assert.equal(nextFactor(at(3000), 0.7), 0.7);
-        assert.equal(nextFactor(at(3900, 0.6), 0.6), 0.6);
+    test('最近 3 章平均超出四成以内不动：目标 3000 写到 4200 以内', () => {
+        assert.equal(nextFactor([at(4200)], 1), 1);
+        assert.equal(nextFactor([at(3000, 0.7)], 0.7), 0.7);
+        assert.equal(nextFactor([at(3900, 0.6)], 0.6), 0.6);
     });
 
-    test('超过四成按幅度调，瞄准目标的 1.2 倍：超得越多调得越狠', () => {
-        // 1.2 / 1.6 = 0.75，按弹性 0.5 平方 → 0.5625 → 取整 0.55
-        assert.equal(nextFactor(at(4800), 1), 0.55);
-        // 用户实测：目标 3500 写 5000（超 43%）→ 0.7
-        assert.equal(nextFactor(at(5000, 1, 3500), 1), 0.7);
-        assert.ok(nextFactor(at(4400), 1) > nextFactor(at(5400), 1));
+    test('超过四成往下调，一次最多 10 个百分点', () => {
+        assert.equal(nextFactor([at(5000, 1, 3500)], 1), 0.9, '用户实测：3500 写 5000，按幅度要到 0.7，一次只动到 0.9');
+        assert.equal(nextFactor([at(8000)], 1), 0.9);
+        assert.equal(nextFactor([at(5000, 0.6, 3500)], 0.6), 0.5, '用户真机：六折写了 5000 多 → 五折（不再一步压到底以下）');
     });
 
-    test('从写这一章时的折扣算，不从现在的折扣算（攒章时这几章都是同一个折扣写的）', () => {
-        // 0.8 × (1.2 / 1.6)² = 0.45，再按下限取 0.5；从现在的 0.6 算会是 0.34
-        assert.equal(nextFactor(at(4800, 0.8), 0.6), FACTOR_MIN);
-        assert.equal(nextFactor(at(5000, 0.9), 0.6), 0.5);
+    test('只差一点就调到位的，不多调', () => {
+        // 0.8 时写 4400（1.47 倍）：瞄准 1.2 倍要 0.8 × (1.2 / 1.47)² ≈ 0.53，一次最多到 0.7
+        assert.equal(nextFactor([at(4400, 0.8)], 0.8), 0.7);
+        // 1.42 倍：瞄准 1.2 倍要约 0.71 × 1 → 0.7；一次最多 0.9
+        assert.equal(nextFactor([at(4260)], 1), 0.9);
     });
 
-    test('写得比目标短：还原到 100%', () => {
-        assert.equal(nextFactor(at(2900, 0.6), 0.6), 1);
-        assert.equal(nextFactor(at(2900, 1), 1), 1);
+    test('看最近 3 章的平均：偶然一章特别长不会马上带着比例跑', () => {
+        assert.equal(nextFactor([at(3600, 0.7), at(3700, 0.7), at(5200, 0.7)], 0.7), 0.7);
+        assert.equal(nextFactor([at(4800, 0.7), at(4900, 0.7), at(5200, 0.7)], 0.7), 0.6);
+        // 第 4 章以前的不算
+        assert.equal(nextFactor([at(9000, 0.7), at(3600, 0.7), at(3700, 0.7), at(3800, 0.7)], 0.7), 0.7);
+    });
+
+    test('不同折扣写的章换算到同一个基准再平均', () => {
+        // 两章都对应「不打折扣会写成目标的约 1.47 倍」：按现在的 0.6 推算约 1.14 倍，不动
+        assert.equal(nextFactor([at(5000, 1, 3500), at(4000, 0.6, 3500)], 0.6), 0.6);
+    });
+
+    test('刚写完的那章比目标短：往回加一档，不一下子回到 100%', () => {
+        assert.equal(nextFactor([at(2900, 0.6)], 0.6), 0.7);
+        assert.equal(nextFactor([at(4800, 0.5), at(2100, 0.5)], 0.5), 0.6, '前面长不影响：写短看刚写完那章');
+        assert.equal(nextFactor([at(2900, 0.95)], 0.95), 1);
+        assert.equal(raiseFactor(0.5), 0.6);
+        assert.equal(raiseFactor(1), 1);
     });
 
     test('离谱的样本不用（字数认错或手动大改过）；没有样本不动', () => {
-        assert.equal(nextFactor(at(20000), 0.8), 0.8);
-        assert.equal(nextFactor(at(500), 0.8), 0.8);
-        assert.equal(nextFactor(null, 0.7), 0.7);
+        assert.equal(nextFactor([at(20000)], 0.8), 0.8);
+        assert.equal(nextFactor([at(500)], 0.8), 0.8);
+        assert.equal(nextFactor([], 0.7), 0.7);
     });
 
     test('折扣不低于下限', () => {
-        assert.equal(nextFactor(at(8000), 1), FACTOR_MIN);
+        assert.equal(nextFactor([at(8000, 0.5)], 0.5), FACTOR_MIN);
     });
 
     test('needsRewrite：打着折扣、开着自动调整、写得比目标短才重写', () => {
@@ -111,12 +126,14 @@ describe('recordSamples / pruneSamples', () => {
     test('记下样本时带上当时的折扣，并按样本调折扣', () => {
         const after = recordSamples(fresh(), [{ chapter: 1, target: 3500, actual: 5000 }]);
         assert.deepEqual(after.samples, [{ chapter: 1, target: 3500, actual: 5000, factor: 1 }]);
-        assert.equal(after.factor, 0.7);
+        assert.equal(after.factor, 0.9);
     });
 
-    test('一次记好几章按章号最大的那章定', () => {
-        const after = recordSamples(fresh(), [{ chapter: 2, target: 3000, actual: 3200 }, { chapter: 1, target: 3000, actual: 6000 }]);
-        assert.equal(after.factor, 1);
+    test('一次记好几章：写短看章号最大的那章，超没超看平均', () => {
+        const short = recordSamples(fresh(0.6), [{ chapter: 2, target: 3000, actual: 2800 }, { chapter: 1, target: 3000, actual: 6000 }]);
+        assert.equal(short.factor, 0.7);
+        const long = recordSamples(fresh(), [{ chapter: 2, target: 3000, actual: 3200 }, { chapter: 1, target: 3000, actual: 6000 }]);
+        assert.equal(long.factor, 0.9, '平均 1.46 倍，超四成');
     });
 
     test('已经记过的章不再记（攒章时写完记过一次，定稿时不能按新折扣再记）', () => {
@@ -151,7 +168,7 @@ describe('recordSamples / pruneSamples', () => {
     });
 
     test('给作者看的说明', () => {
-        assert.match(describeCalibration(fresh()), /^写正文时按章节卡上的字数提示，每章定稿后自动调整（超出目标四成以内不动/);
+        assert.match(describeCalibration(fresh()), /^写正文时按章节卡上的字数提示，每章定稿后自动调整（最近 3 章平均超出目标四成以内不动/);
         const text = describeCalibration({ auto: false, factor: 0.6, samples: [{ chapter: 5, target: 3500, actual: 4000, factor: 0.6 }] });
         assert.match(text, /章节卡字数的 60% 提示（自动调整已关）/);
         assert.match(text, /第5章 目标3500 实写4000（按60%提示）/);
@@ -182,7 +199,7 @@ describe('接到卷数据和提示词上', () => {
         const volume = { ...emptyVolume(), cards: [card(5), card(6, null, '无字数')] };
         const next = withLengthSamples(volume, chat(`第5章 对峙\n${body(5000)}`, `第5章 对峙\n${body(3600)}`, `第6章 夜谈\n${body(4000)}`), 5, 6);
         assert.deepEqual(next.lengthCalibration.samples, [{ chapter: 5, target: 3500, actual: 5000, factor: 1 }]);
-        assert.equal(next.lengthCalibration.factor, 0.7);
+        assert.equal(next.lengthCalibration.factor, 0.9);
         assert.equal(withLengthSamples(volume, [], 5, 6), volume, '没有正文时原样返回');
     });
 

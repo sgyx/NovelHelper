@@ -15,7 +15,7 @@
 |------|------|
 | `index.js` | `chapterInstruction`（有大纲时的写本章指令）、`chapterTemplate`（没大纲时的空白卡指令）、`CARRY_RULE`（章与章交接）、`writeChapter`、`markWrittenAndWrite`、`describeLength`（面板「本章字数」+ 压缩/扩写按钮）、`insertMain` |
 | `wordcount.js` | 目标字数解析（`parseWords` / `wordsFromScene` / `cardWords`）、正文计数（`countChars`）、`wordRange` / `lengthRule` / `lengthCheck` / `expandPrompt` / `compressPrompt`、`LENGTH_PRIORITY` |
-| `length-calibration.js` | 字数自动校准（1.13.0）：`readCalibration` / `toldWords` / `scaleScene` / `writerCard` / `nextFactor` / `needsRewrite` / `recordSamples` / `pruneSamples` / `describeCalibration` |
+| `length-calibration.js` | 字数自动校准（1.13.0，1.13.1 改成三章平均 + 小步）：`readCalibration` / `toldWords` / `scaleScene` / `writerCard` / `nextFactor` / `raiseFactor` / `needsRewrite` / `recordSamples` / `pruneSamples` / `describeCalibration` |
 | `volume.js` | 章号识别：`leadingChapter`、`chapterNumberIn`、`parseNumber`；取正文：`chapterTexts`；作废标记 `DISCARDED_FLAG` / `isDiscarded` |
 | `textfilter.js` | `messageText`（页面上看到的正文，已去掉【定稿资料】）、`latestChapterReply`（最近一条以章号开头的回复） |
 | `prompt-extras.js` | 「写本章」附加要求（id `writeChapter`），`withChatExtra` 插在「空行 + 【」之前 |
@@ -74,16 +74,19 @@
   所以注入的章节卡（`writerCard`：`字数` 和 `重场` 里各段 `N字` 一起按比例改，只改总数的话重场加起来还是原数，模型跟更具体的那个走）、
   【篇幅】、输入框指令的上下限都换成 `toldWords(words, factor)`；章节卡存的、审稿的 `formatCard`、`reviewLength`、面板 `lengthCheck`、定稿比对、改稿 `revisionPrompt` 仍用真实目标。
   压缩 / 扩写 / 按审稿补足的指令加 `LENGTH_PRIORITY`（「字数以这里为准，章节卡和【篇幅】里写的字数不用管」），否则模型会往注入里那个小数压。
-- **规则是作者定的，只看最近一章**（`nextFactor(sample, current)`）：`r = 实写 / 目标`
-  - `r <= 1 + ACCEPT_OVER`（0.4，目标 3000 写到 4200 以内）且 `r >= 1`：不动；
-  - `r > 1.4`：`新折扣 = 写这章时的折扣 × (AIM / r)^(1 / ELASTICITY)`，`AIM = 1.2`、`ELASTICITY = 0.5`，取整到 0.05、限在 `FACTOR_MIN = 0.5` ～ `FACTOR_MAX = 1`（只往下打折扣）；
-    从写这章时的折扣算而不是现在的：攒章时一批都是同一个折扣写的；
-  - `r < 1`：回到 1（作者选的「全部撤掉」而不是退回上一档），并且这一章要重写（`needsRewrite`：开着自动调整、正打着折扣、实写 < 目标）；
-  - 实写不到目标三成或超过三倍的样本不用；一次记好几章时按章号最大的那章定。
+- **规则是作者定的**（`nextFactor(samples, current)`，samples 按章号排）：
+  - 刚写完的那章 `实写 < 目标`：`raiseFactor`，往回加一档 `STEP = 0.1`（最多到 1），并且这一章要重写（`needsRewrite`：开着自动调整、正打着折扣、实写 < 目标）；
+  - 否则看最近 `WINDOW = 3` 章：每章换算成 `实写 / 目标 / 写它时的折扣^ELASTICITY`（不打折扣会写成目标的几倍），取几何平均 `bias`；
+    `bias × 现在的折扣^ELASTICITY <= 1 + ACCEPT_OVER`（0.4，目标 3000 写到 4200 以内）不动；
+    超了就往 `(AIM / bias)^(1 / ELASTICITY)`（`AIM = 1.2`）的方向调，一次最多下调 `STEP`；取整到 0.05、限在 `FACTOR_MIN = 0.5` ～ `FACTOR_MAX = 1`（只往下打折扣）；
+  - 实写不到目标三成或超过三倍的样本不用。
+- **为什么平均 + 小步（1.13.1）**：1.13.0 只看上一章、一步到位、写短回 100%，用户真机上 60% 写 5000 多 → 一步到 50% → 写 2000 多 → 回 100% 又会写 5000，来回跳。
+  模型每章自己就浮动两三成（同样六折，一次 4000、一次 5000 多），比折扣动 10 个点的影响还大，跟单章调就是追噪声。写短仍按单章判断（要重写这一章），但只加一档。
 - **弹性的来历**：用户实测同一本书，告诉 3500 写 5000、告诉 2100（六折）写 4000——数字少四成，实写只少两成，弹性约 0.44，取 0.5。所以超了多少不能按比例直接打折。
-- **写短了重写**：自动写本卷在 `writeStep` 里写完就判断，`needsRewrite` 为真时折扣写回 1、重设注入、`trimTo` 删掉这次发的指令和回复，下一轮 `step()` 没找到正文就重写；
-  撤掉后折扣是 1，重写的一版再短也不会再触发，不会转圈。手动时 `describeLength` 给「还原字数比例并重写本章」（`rewriteShortChapter`：折扣写回 1、插 `chapterInstruction`），
-  只给还没记为写完的下一章（`card === nextCard(volume)`），优先于扩写按钮。
+- **写短了重写**：自动写本卷在 `writeStep` 里写完就判断，`needsRewrite` 为真且这章还没重写过（运行记录 `lengthRewrites`）时：折扣加一档写回、重设注入、记 `lengthRewrites`、`trimTo` 删掉这次发的指令和回复，
+  下一轮 `step()` 没找到正文就重写；每章只重写一次（不然一档档加能重写五次），定稿 / 记为写完时和 `reviews` / `revised` 一起清掉这章的记录。
+  手动时 `describeLength` 给「调高字数比例并重写本章」（`rewriteShortChapter`：折扣加一档、把短稿和它前面那条用户指令打 `DISCARDED_FLAG` 并隐藏、插 `chapterInstruction`），
+  只给还没记为写完的下一章（`card === nextCard(volume)`），优先于扩写按钮。短稿要作废：它常常不到新稿一半，`draftRangeFor` 不当旧版本，不处理会一直留在上下文里。
 - **样本取初稿**：`volume.js` 的 `draftChapterTexts` 取每章**最后一个由写本章指令写出来的版本**——前面最近一条用户消息含「章节卡写」（`WRITE_INSTRUCTION_RE`，两种写本章指令都有，修改 / 压缩 / 扩写指令都没有），
   所以手动重写的那一版算，按审稿改过、压缩过的不算（拿压缩后的字数校准，会以为模型写得不长）。一版都认不出时退回第一版；短于同章最长一版一半的不算版本。
 
@@ -147,7 +150,7 @@
 ## 相关单测
 
 - `tests/wordcount.test.js`：`parseWords`、`wordsFromScene`、`cardWords`、`wordRange`、`countChars`、`lengthRule` / `lengthCheck`、`expandPrompt` / `compressPrompt`、全角与千分位。
-- `tests/length-calibration.test.js`：校准记录归一、提示字数与重场缩放、`nextFactor`（四成以内不动、按幅度调、从写那章的折扣算、写短还原、离谱样本、下限）、`needsRewrite`、`recordSamples` 不重记与按最大章号定、`pruneSamples`、`draftChapterTexts` 取写本章指令写的最后一版、`withLengthSamples`、注入用提示字数而 `formatCard` 不变、压缩扩写的 `LENGTH_PRIORITY`。
+- `tests/length-calibration.test.js`：校准记录归一、提示字数与重场缩放、`nextFactor`（三章平均四成以内不动、一次最多 10 个点、只差一点不多调、平均压掉偶然一章、换算到同一基准、写短加一档、离谱样本、下限）、`raiseFactor`、`needsRewrite`、`recordSamples` 不重记、写短看最大章号超没超看平均、`pruneSamples`、`draftChapterTexts` 取写本章指令写的最后一版、`withLengthSamples`、注入用提示字数而 `formatCard` 不变、压缩扩写的 `LENGTH_PRIORITY`。
 - `tests/volume.test.js`：`parseNumber`、`chapterNumberIn`、`leadingChapter`。
 - `tests/finalize-batch.test.js`：`chapterTexts`（作废旧章、短回复、同章最后一版、隐藏也算、排卡回复不算）。
 - `index.js` 里的 `chapterInstruction` / `CARRY_RULE` / `describeLength` 没有单测。
