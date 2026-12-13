@@ -215,6 +215,7 @@ showRewriteMergeDialog
 
 ## 不变量与易错点
 
+- 回退和重写本卷都要 `pruneSamples` 字数校准样本（回退：第 n 章往后；重写：`startedThrough + 1` 往后），折扣沿用。漏了的话重写的章因为「已经记过」不再记，校准就停在旧数据上（见 `doc/volume/writing_chapter.md`）。
 - `planUndo` 必须按 `uid + 标题` 分组（`tests/history.test.js`「酒馆复用了删掉的条目空出来的 uid」）。
 - 回退的世界书改动必须用点「回退」时**重新读到的** `current` 和**重新算的** `fresh` 计划，不能用打开弹窗时的。
 - `rolledBack` 只写旧对话：分支会复制元数据，所以先在旧对话写标记、建分支后用 `writeVolume(next)` 整体覆盖。

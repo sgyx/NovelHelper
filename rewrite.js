@@ -16,6 +16,7 @@ import { findProfile, runTask } from './llm.js';
 import { bookRegistry, getLimit, getRoute, recordMerge } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { VOLUME_KEY, emptyVolume, readVolume, writeVolume } from './volume.js';
+import { pruneSamples, readCalibration } from './length-calibration.js';
 import { latestChapterReply } from './textfilter.js';
 import { endingOf, findByTitle, reviewTitle } from './volume-close.js';
 import { stamp, stripSnapshotInfo, volumeEndLabel } from './history.js';
@@ -310,6 +311,8 @@ export async function showRewriteDialog({ getContext, notice, target }) {
                 archivedThrough: volume.startedThrough,
                 epoch: bookRegistry(getContext(), book).epoch,
                 rewrite,
+                // 折扣沿用（同一个写作模型）；这一卷的旧样本作废，重写的章要重新记
+                lengthCalibration: pruneSamples(readCalibration(volume), volume.startedThrough + 1),
             });
             const renameNote = await nameCurrentChat(getContext, { book, kind: 'rewrite', volume: k });
             if (renameNote) notice(renameNote, 'warning');

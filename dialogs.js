@@ -5,6 +5,7 @@ import { buildPromptPage } from './prompt-dialog.js';
 import {
     applyInjection, mergeCards, nextCard, outlineText, parseOutline, progressThrough, readVolume, volumeNumberIn, writeVolume,
 } from './volume.js';
+import { FACTOR_MAX, FACTOR_MIN, describeCalibration, readCalibration, toldWords } from './length-calibration.js';
 import { activeChat } from './world-state.js';
 import { cardWords } from './wordcount.js';
 import { messageText, regexStatus } from './textfilter.js';
@@ -68,6 +69,11 @@ export async function showOutlineDialog(getContext, notice) {
             <label>卷号<input data-volume class="text_pole" type="number" min="1" step="1"></label>
             <label>已定稿至第几章<input data-archived class="text_pole" type="number" min="0" step="1"></label>
         </div>
+        <div class="novel-workflow-route-row">
+            <label>写正文时按卡上字数的<input data-calib-factor class="text_pole" type="number" min="${FACTOR_MIN * 100}" max="${FACTOR_MAX * 100}" step="5">%提示</label>
+            <label class="checkbox_label"><input data-calib-auto type="checkbox"> 每章定稿后自动调整</label>
+        </div>
+        <p data-calib-note class="novel-workflow-hint"></p>
         <label>大纲文本 <span class="novel-workflow-hint">按格式直接修改；每章以「第N章｜章名」开头，至少要有「必达」</span>
             <textarea data-text class="text_pole" rows="10"></textarea>
         </label>
@@ -83,6 +89,18 @@ export async function showOutlineDialog(getContext, notice) {
     const status = root.querySelector('[data-status]');
     const preview = root.querySelector('[data-preview]');
     const saveButton = root.querySelector('[data-save]');
+    // 字数校准：模型章章写超时，告诉它的字数自动打折扣（length-calibration.js）。卡上的字数始终是真实目标
+    const calibFactor = root.querySelector('[data-calib-factor]');
+    const calibAuto = root.querySelector('[data-calib-auto]');
+    const calibNote = root.querySelector('[data-calib-note]');
+    const savedCalibration = readCalibration(saved);
+    calibFactor.value = Math.round(savedCalibration.factor * 100);
+    calibAuto.checked = savedCalibration.auto;
+    calibNote.textContent = `${describeCalibration(savedCalibration)}。模型章章写超时调低这个比例（审稿、面板、定稿仍按卡上的字数比）；不想要就填 100 并取消自动调整。`;
+    const calibrationFactor = () => {
+        const percent = Number.parseInt(calibFactor.value, 10);
+        return Number.isInteger(percent) ? Math.min(FACTOR_MAX, Math.max(FACTOR_MIN, percent / 100)) : savedCalibration.factor;
+    };
 
     volumeInput.value = saved.volume ?? (found ? volumeNumberIn(found.text) ?? '' : '');
     archivedInput.value = saved.archivedThrough;
@@ -123,13 +141,17 @@ export async function showOutlineDialog(getContext, notice) {
             const row = el('tr');
             row.dataset.done = String(card.number <= volume.archivedThrough);
             row.dataset.current = String(card === next);
-            for (const value of [`第${card.number}章${card === next ? ' ▶' : ''}`, card.title, card.must, cardWords(card) ? `约${cardWords(card)}` : '—', card.end]) row.append(el('td', '', value));
+            const words = cardWords(card);
+            const told = toldWords(words, calibrationFactor());
+            // 没写的章顺带显示写作时按多少字提示，作者一眼能看出折扣落到每章是多少
+            const wordsText = !words ? '—' : card.number > volume.archivedThrough && told !== words ? `约${words}（提示${told}）` : `约${words}`;
+            for (const value of [`第${card.number}章${card === next ? ' ▶' : ''}`, card.title, card.must, wordsText, card.end]) row.append(el('td', '', value));
             table.append(row);
         }
         preview.append(el('p', 'novel-workflow-hint', `解析出 ${volume.cards.length} 章${volume.goal ? '，含本卷目标' : '，没有本卷目标'}${volume.style ? '和本卷写法（写每章时都会带上）' : ''}。${next ? `下一章：第${next.number}章` : '全部已定稿'}`), table);
     }
 
-    for (const input of [text, volumeInput, archivedInput]) input.addEventListener('input', renderPreview);
+    for (const input of [text, volumeInput, archivedInput, calibFactor]) input.addEventListener('input', renderPreview);
 
     root.querySelector('[data-reload]').addEventListener('click', () => {
         const latest = findOutlineReply(getContext());
@@ -162,6 +184,11 @@ export async function showOutlineDialog(getContext, notice) {
             merged.cards = mergeCards(before.cards, volume.cards, progressThrough(merged));
             // 重排的大纲存进来了，「下一步」不再提示重排
             if (merged.replanFrom && merged.cards.some(card => card.number === merged.replanFrom)) merged.replanFrom = null;
+            // 校准同「已定稿至」：只在作者改了才写，弹窗开着时定稿可能已经按新样本调过折扣
+            const factor = calibrationFactor();
+            if (factor !== savedCalibration.factor || calibAuto.checked !== savedCalibration.auto) {
+                merged.lengthCalibration = { ...readCalibration(before), factor, auto: calibAuto.checked };
+            }
             await writeVolume(live, merged);
             applyInjection(live, merged);
             status.textContent = '已保存，之后每次请求都会带上当前章节卡。';
@@ -366,7 +393,7 @@ export async function showGuideDialog(getContext) {
                 <li><b>开书讨论</b>：和 AI 聊。不知道怎么聊，点输入框上方「规划提示词」，按阶段一个个填进输入框再发送。</li>
                 <li><b>新建小说世界书</b>：整理定案 → 生成条目 → 创建并绑定 → 开第一卷。两步的结果都会保存，关了弹窗再开不用重新请求，建好书后自动删掉。本书设置（核心看点、节奏、结构、写作要求）和故事线会按讨论自动填好，之后在面板第 1 组随时改。</li>
                 <li><b>开卷排纲</b> → 发送 →<b>「本卷大纲」</b>保存。可以填本卷章数；模型会先写本卷安排（主线节点和各条支线落在哪几章）再排章节卡。</li>
-                <li>每一章：<b>写本章</b> → 发送 →（可选）独立审稿 →<b>定稿归档</b>。想省请求，可以在「设置」里改成每 2～5 章一起定稿。</li>
+                <li>每一章：<b>写本章</b> → 发送 →（可选）独立审稿 →<b>定稿归档</b>。想省请求，可以在「设置」里改成每 2～5 章一起定稿。模型写超四成时插件会自动把告诉它的字数打折扣、写短了就还原并重写这一章（「本卷大纲」里能看、能改），面板上比的仍是卡上的字数。</li>
                 <li>一卷写完：<b>收卷</b> →<b>开下一卷</b>。收卷时会列出本卷新确立的设定（新境界、新规则、和真实历史不同的地方……），确认后追加进核心设定，之后写正文和审稿都按它来。总纲里没有下一卷时，先「规划后续卷」；下一卷还只是粗纲（写着「待细化」或只有几行）时，「下一步」会先提示<b>「细化第 N 卷」</b>，开规划讨论用「细化分卷」写全，不想细化也可以直接开下一卷。后面几卷的大纲已经在别处写好了的：开规划讨论后点「整理进总纲」，选<b>「导入写好的后续卷大纲」</b>，选文件或粘贴，原文按卷写进总纲（不改写、不压缩，也不用改成固定栏目），AI 只查冲突、补新人物条目和故事线；导入稿是重排过的完整分卷、比原来卷数少时，勾上「删掉总纲里的第 N 卷往后」。</li>
             </ol>
         </details>

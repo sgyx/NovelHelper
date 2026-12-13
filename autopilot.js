@@ -12,7 +12,8 @@
 // 中途停下、刷新页面、甚至手动补写了一章，再点开始都能接着跑。
 import { isSendPress } from './st-api.js';
 import { assertSameChat, chapterFromHeading, findState, readBook, activeBook } from './world-state.js';
-import { chapterLabel, chapterTexts, formatCard, nextCard, readVolume, unfinalized, writeVolume } from './volume.js';
+import { applyInjection, chapterLabel, chapterTexts, formatCard, nextCard, readVolume, unfinalized, withLengthSamples, writeVolume } from './volume.js';
+import { needsRewrite, readCalibration } from './length-calibration.js';
 import { latestChapterReply, messageText } from './textfilter.js';
 import { buildLoreRequest, parseLoreResponse } from './lore.js';
 import { parseStateReply, requestLore, requestState, writeFinalize } from './finalize.js';
@@ -294,8 +295,22 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     async function writeStep(volume, card) {
         setPhase(card, '写正文');
         const text = await prepareMain(buildInstruction(volume, card));
+        const before = getContext().chat.length;
         const { count } = await sendAndCheck('write', card, text);
         await log(`写完（约 ${count} 字）`, '', card.number);
+        // 作者定的规则：打着字数折扣还写得比目标短，就撤掉折扣、删掉这一版、按原字数重写（下一轮 step 发现没有正文就会重写）。
+        // 撤掉之后折扣是 100%，重写的这一版再短也不会再触发，不会转圈
+        const context = getContext();
+        const current = readVolume(context);
+        const calibration = readCalibration(current);
+        const words = cardWords(card);
+        if (needsRewrite(calibration, count, words)) {
+            const next = { ...current, lengthCalibration: { ...calibration, factor: 1 } };
+            await writeVolume(context, next);
+            applyInjection(context, next);
+            await trimTo(before);
+            await log(`只写了约 ${count} 字，比目标 ${words} 字短：字数比例从 ${Math.round(calibration.factor * 100)}% 还原到 100%，删掉这一版重写`, 'warn', card.number);
+        }
     }
 
     async function reviewStep(volume, card, reply) {
@@ -431,7 +446,10 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     async function markWrittenStep(volume, card, every) {
         const context = getContext();
         const current = readVolume(context);
-        if (card.number > (current.writtenThrough ?? 0)) await writeVolume(context, { ...current, writtenThrough: card.number });
+        // 记为写完时就记字数校准：攒章时下一章马上要写，等到定稿才调就晚了几章
+        if (card.number > (current.writtenThrough ?? 0)) {
+            await writeVolume(context, withLengthSamples({ ...current, writtenThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message)));
+        }
         await log(`记为写完，每 ${every} 章一起定稿`, '', card.number);
         onChange();
     }
@@ -440,7 +458,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     async function markStep(volume, card) {
         const context = getContext();
         const current = readVolume(context);
-        if (card.number > current.archivedThrough) await writeVolume(context, { ...current, archivedThrough: card.number });
+        if (card.number > current.archivedThrough) {
+            await writeVolume(context, withLengthSamples({ ...current, archivedThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message)));
+        }
         const chapterKey = String(card.number);
         const { [chapterKey]: _review, ...reviews } = run.reviews;
         const { [chapterKey]: _revised, ...revised } = run.revised;

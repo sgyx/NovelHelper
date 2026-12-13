@@ -120,8 +120,8 @@
 2. `【本卷大纲·写作进度】第N卷　本卷目标：…`
 3. `本卷写法：…`（有就每章都带：视角、详略只带一次的话写到中间就忘了）
 4. 进度句：`已定稿至第N章。` 或 `本卷尚未定稿任何章节。`；有 `unfinalized` 时加「第a～b章已写完、还没定稿（剧情状态停在定稿那一章…）」；轻量模式写「已写到第N章」。
-5. `当前章节卡：` + `formatCard`（`章号｜第2卷第7章 章名`、承接、必达、重场、字数、收章、线索）
-6. 有目标字数时 `lengthRule(words)` 的【篇幅】
+5. `当前章节卡：` + `formatCard(volume, writerCard(...))`（`章号｜第2卷第7章 章名`、承接、必达、重场、字数、收章、线索）。字数和重场里的各段字数按字数校准打过折扣（`length-calibration.js`，见 `doc/volume/writing_chapter.md`「字数自动校准」）；审稿用的 `formatCard(volume, card)` 不打折扣
+6. 有目标字数时 `lengthRule(toldWords(...))` 的【篇幅】，也是打过折扣的数
 7. `后续预告（仅供铺垫，不要提前写出）：` 后两章，**只给必达和收章**，防止模型抢写
 8. 【重写目标·本卷结局】（保留结局的重写卷，只在排纲和最后两章带）
 9. `extra`：`writeThreadsBlock`（本章涉及的故事线）、`writeRulesBlock`（本书正文要求）、开关打开时的 `tailRule`（见 `doc/volume/state_in_reply.md`），定稿资料规则放最后

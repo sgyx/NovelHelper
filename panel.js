@@ -424,7 +424,9 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
         lengthButton.textContent = lengthActionLabel;
         lengthButton.title = lengthActionLabel.startsWith('扩写')
             ? '往输入框插一条扩写指令：只把现有重场写厚，不加情节、不改收章点'
-            : '往输入框插一条压缩指令：先删过场和重复描写，必达事件、关键对白和收章点保留';
+            : lengthActionLabel.startsWith('还原')
+                ? '字数打了折扣还写短了：比例还原到 100%，插一条按原字数重写本章的指令，发送后写出新的一版'
+                : '往输入框插一条压缩指令：先删过场和重复描写，必达事件、关键对白和收章点保留';
         bookValue.textContent = book;
         bookValue.dataset.tone = bookTone;
         stateValue.textContent = state;

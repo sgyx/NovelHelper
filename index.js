@@ -40,8 +40,9 @@ import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, writeVolume,
+    INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withLengthSamples, writeVolume,
 } from './volume.js';
+import { needsRewrite, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
 import { bookNames, findVolumeEnd, saveBookData, saveSnapshot } from './snapshot.js';
 import { volumeReviews } from './rewind.js';
@@ -137,7 +138,8 @@ const templates = {
 function chapterInstruction(volume, card) {
     // 有目标字数时在指令里再说一遍上下限：注入的【篇幅】可能被预设里靠后的条目压住，
     // 输入框这条是离生成点最近的位置。没有目标字数时保留原来的「篇幅优先给重场」。
-    const words = cardWords(card);
+    // 字数按校准打过折扣（length-calibration.js），和注入的章节卡、【篇幅】是同一个数
+    const words = toldWords(cardWords(card), readCalibration(volume).factor);
     const { low, high } = words ? wordRange(words) : {};
     const length = words
         ? `全章约${words}字（${low}～${high}字），重场写足，篇幅按【篇幅】要求，收章点之后不再往下写。`
@@ -256,17 +258,24 @@ function describeLength(context, volume) {
     const count = countChars(reply.text);
     const check = lengthCheck(count, words);
     const label = `第${reply.number}章`;
-    const length = words ? `${label} ${count} 字 / 目标 ${words}（${check.note}）` : `${label} ${count} 字（${check.note}）`;
+    // 打了折扣时说一声：作者看到「目标 3500」、输入框里却写「约2100字」，不说会以为插件填错了
+    const told = toldWords(words, readCalibration(volume).factor);
+    const toldNote = words && told !== words ? `，写作时按约 ${told} 字提示` : '';
+    const length = words ? `${label} ${count} 字 / 目标 ${words}（${check.note}${toldNote}）` : `${label} ${count} 字（${check.note}）`;
     const finalized = reply.number <= volume.archivedThrough;
     // 多了给压缩、少了给扩写；已定稿的不给（改了正文得重新定稿，容易把进度弄乱）
     const name = card ? chapterLabel(volume, card) : label;
+    // 打着字数折扣还写短了：按作者定的规则撤掉折扣重写，比扩写更对路（扩写只能在现有情节里加厚）。
+    // 只给还没记为写完的下一章：记为写完之后 nextCard 已经往后走，插进去的会是下一章的指令
+    const rewrite = !finalized && card && card === nextCard(volume) && needsRewrite(readCalibration(volume), count, words);
     const fix = finalized ? null
-        : check.over ? { label: '压缩到目标字数', run: () => insertMain(compressPrompt(name, count, words)) }
+        : rewrite ? { label: '还原字数比例并重写本章', run: () => rewriteShortChapter(card) }
+            : check.over ? { label: '压缩到目标字数', run: () => insertMain(compressPrompt(name, count, words)) }
             : check.under ? { label: '扩写到目标字数', run: () => insertMain(expandPrompt(name, count, words)) }
                 : null;
     // 输入框上方的字数按钮地方小，只放数字
     const lengthShort = words ? `${count}/${words}字` : `${count}字`;
-    return { length: finalized ? `${length} · 已定稿` : length, lengthShort, lengthTone: check.tone, lengthAction: fix?.run ?? null, lengthActionLabel: fix?.label ?? '' };
+    return { length: finalized ? `${length} · 已定稿` : length, lengthShort, lengthTone: rewrite ? 'warn' : check.tone, lengthAction: fix?.run ?? null, lengthActionLabel: fix?.label ?? '' };
 }
 
 function computeNext(context, book, volume, { noNextPlan = false, roughNext = null, written = 0 } = {}) {
@@ -703,6 +712,29 @@ async function insertMain(text, { cursorAt = null } = {}) {
     }
 }
 
+/**
+ * 字数折扣打过头、写短了：比例回到 100%（作者定的规则），再插一条和「写本章」一样的指令重写。
+ * 用同一条写本章指令而不是扩写：字数校准认初稿只认写本章指令写出来的版本，重写的这一版要算数。
+ */
+async function rewriteShortChapter(card) {
+    if (autopilotBusy()) return;
+    try {
+        const context = getContext();
+        activeChat(context);
+        const volume = readVolume(context);
+        const calibration = readCalibration(volume);
+        const next = { ...volume, lengthCalibration: { ...calibration, factor: 1 } };
+        await writeVolume(context, next);
+        applyInjection(context, next);
+        await insertMain(chapterInstruction(next, card));
+        notice(`字数比例已从 ${Math.round(calibration.factor * 100)}% 还原到 100%，按原字数重写第 ${card.number} 章的指令已插进输入框，发送后会写出新的一版（旧的一版定稿时会隐藏）。`, 'success');
+    } catch (error) {
+        notice(error.message || '无法插入重写指令。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
+    }
+}
+
 async function writeChapter() {
     try {
         const context = getContext();
@@ -728,7 +760,7 @@ async function markWrittenAndWrite(number) {
         const context = getContext();
         const volume = readVolume(context);
         if (number > progressThrough(volume)) {
-            const next = { ...volume, writtenThrough: number };
+            const next = withLengthSamples({ ...volume, writtenThrough: number }, context.chat, progressThrough(volume) + 1, number, message => messageText(context, message));
             await writeVolume(context, next);
             applyInjection(context, next);
         }
@@ -747,7 +779,7 @@ async function markDone(number) {
     const context = getContext();
     const volume = readVolume(context);
     if (number > volume.archivedThrough) {
-        const next = { ...volume, archivedThrough: number };
+        const next = withLengthSamples({ ...volume, archivedThrough: number }, context.chat, volume.archivedThrough + 1, number, message => messageText(context, message));
         await writeVolume(context, next);
         applyInjection(context, next);
     }
@@ -1291,6 +1323,8 @@ async function openVolumeChat({ first, continuation = false, light = false }) {
             startedThrough: carried,
             tidiedThrough: light ? previous.tidiedThrough : 0,
             light,
+            // 字数校准跟着书走：同一个写作模型，上一卷摸出来的折扣下一卷接着用，不用从头再超几章
+            lengthCalibration: previous.lengthCalibration,
         });
         // 改名放最后：对话 id 会变
         const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: light ? 'segment' : 'volume', volume: volumeNumber });

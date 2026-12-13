@@ -150,12 +150,18 @@ export function lengthCheck(count, words) {
 }
 
 /**
+ * 压缩、扩写、按审稿补足时说清「以这里的字数为准」：开了字数校准时，注入的章节卡和【篇幅】里是打过折扣的数
+ * （见 length-calibration.js），和这里的真实目标对不上，不说的话模型会往小的那个数压。
+ */
+export const LENGTH_PRIORITY = '字数以这里为准，章节卡和【篇幅】里写的字数不用管。';
+
+/**
  * 扩写指令。只许在已有情节里加厚，不许加事件：扩写之后还要定稿归档，多出来的情节会写进剧情状态，
  * 和大纲后面的章节对不上。
  */
 export function expandPrompt(label, count, words) {
     const { low, high } = wordRange(words);
-    return `把上面的${label}扩写到约${words}字（${low}～${high}字，现在约${count}字）。只在现有情节里加厚：重场的动作过程、对白交锋、人物神态和心理、环境与氛围；不新增情节事件，不改人物知情和道具去向，收章点不变。第一行写章号与章名作为标题，之后只输出扩写后的完整正文。`;
+    return `把上面的${label}扩写到约${words}字（${low}～${high}字，现在约${count}字）。${LENGTH_PRIORITY}只在现有情节里加厚：重场的动作过程、对白交锋、人物神态和心理、环境与氛围；不新增情节事件，不改人物知情和道具去向，收章点不变。第一行写章号与章名作为标题，之后只输出扩写后的完整正文。`;
 }
 
 /**
@@ -164,5 +170,5 @@ export function expandPrompt(label, count, words) {
  */
 export function compressPrompt(label, count, words) {
     const { low, high } = wordRange(words);
-    return `把上面的${label}压缩到约${words}字（${low}～${high}字，现在约${count}字）。删减顺序：过场和赶路、重复的环境与动作描写、反复的心理独白、解释性的旁白。必达事件、关键对白、伏笔和收章点都保留，不改情节、人物知情和道具去向。第一行写章号与章名作为标题，之后只输出压缩后的完整正文。`;
+    return `把上面的${label}压缩到约${words}字（${low}～${high}字，现在约${count}字）。${LENGTH_PRIORITY}删减顺序：过场和赶路、重复的环境与动作描写、反复的心理独白、解释性的旁白。必达事件、关键对白、伏笔和收章点都保留，不改情节、人物知情和道具去向。第一行写章号与章名作为标题，之后只输出压缩后的完整正文。`;
 }

@@ -1,7 +1,7 @@
 // 开书前的讨论整理，和独立审稿的请求拼装。纯逻辑，不碰酒馆接口，方便单独测试。
 import { OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
 import { findCandidates } from './lore.js';
-import { countChars, lengthCheck, parseWords, wordRange } from './wordcount.js';
+import { LENGTH_PRIORITY, countChars, lengthCheck, parseWords, wordRange } from './wordcount.js';
 import { findMark } from './endmark.js';
 import { splitOutline } from './outline-patch.js';
 import { chapterTexts } from './volume.js';
@@ -264,7 +264,7 @@ export function revisionPrompt(review, words = null, count = null) {
     const range = words ? wordRange(words) : null;
     let length = '改完的篇幅和原稿大致相当。';
     if (range && Number.isFinite(count) && count < range.low) {
-        length = `原稿约${count}字，比章节卡的约${words}字短，改完全章要补足到${range.low}～${range.high}字：意见指出的地方和本章重场写足（在原有情节里写细，不加新事件，不改收章点），补篇幅不受前面「原样保留」的限制。`;
+        length = `原稿约${count}字，比本章目标约${words}字短，改完全章要补足到${range.low}～${range.high}字（${LENGTH_PRIORITY.replace(/。$/, '')}）：意见指出的地方和本章重场写足（在原有情节里写细，不加新事件，不改收章点），补篇幅不受前面「原样保留」的限制。`;
     } else if (range) {
         length = '意见要补的地方直接补，不用从别处删；不要为了凑字数或压字数改写意见没提到的段落。';
     }

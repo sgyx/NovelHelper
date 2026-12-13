@@ -62,7 +62,7 @@
     },
     {
       "file": "writing_chapter.md",
-      "summary": "写本章指令与章与章交接规则（CARRY_RULE）、leadingChapter 认章号标题的规则、chapterTexts 取正文、作废标记、目标字数解析与正文计数口径、篇幅要求和压缩扩写指令。",
+      "summary": "写本章指令与章与章交接规则（CARRY_RULE）、leadingChapter 认章号标题的规则、chapterTexts 取正文、作废标记、目标字数解析与正文计数口径、篇幅要求和压缩扩写指令；字数自动校准（按最近几章实写字数给告诉写作模型的字数打折扣）。",
       "keywords": [
         "chapterInstruction",
         "chapterTemplate",
@@ -97,7 +97,20 @@
         "本章字数",
         "压缩到目标字数",
         "扩写到目标字数",
-        "章与章的交接"
+        "章与章的交接",
+        "length-calibration.js",
+        "字数校准",
+        "writerCard",
+        "toldWords",
+        "nextFactor",
+        "recordSamples",
+        "lengthCalibration",
+        "withLengthSamples",
+        "LENGTH_PRIORITY",
+        "draftChapterTexts",
+        "needsRewrite",
+        "rewriteShortChapter",
+        "ACCEPT_OVER"
       ],
       "sections": [
         {

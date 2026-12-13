@@ -54,8 +54,9 @@ stopping = !card || card.number > run.until
 4. recoverPending                          ← 清理上次停在半路的发送
 5. 聊天里没有第 card 章的回复               → writeStep
 6. run.review 且本版正文还没「改过/审过无需改」 → reviewStep
-7. light                                   → markStep（archivedThrough = 本章）
-8. every > 1                               → markWrittenStep（writtenThrough = 本章）
+7. light                                   → markStep（archivedThrough = 本章，记字数校准样本）
+   （writeStep 写完时：开着字数自动校准、正打折扣又写得比目标短 → 折扣回到 100%、删掉这一版，下一轮重写）
+8. every > 1                               → markWrittenStep（writtenThrough = 本章，记字数校准样本）
 9. 否则                                    → finalizeStep（单章定稿）
 step 返回字符串 = 正常停下的原因；返回 undefined = 继续下一轮
 ```

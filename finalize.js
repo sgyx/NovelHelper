@@ -12,7 +12,7 @@ import {
 } from './lore.js';
 import { runTask, findProfile } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
-import { STATE_HISTORY, batchSummaries, chapterNumberIn, isDiscarded, leadingChapter, readVolume, writeVolume } from './volume.js';
+import { STATE_HISTORY, batchSummaries, chapterNumberIn, isDiscarded, leadingChapter, readVolume, withLengthSamples, writeVolume } from './volume.js';
 import { messageText } from './textfilter.js';
 import { cardWords, countChars, lengthCheck } from './wordcount.js';
 import { journalRecord } from './history.js';
@@ -190,7 +190,7 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
         stateAfter: content,
         lore: lore.records,
     });
-    const next = {
+    const advanced = {
         ...volume,
         archivedThrough: number !== null && number > volume.archivedThrough ? number : volume.archivedThrough,
         writtenThrough: Math.max(volume.writtenThrough ?? 0, number ?? 0),
@@ -198,6 +198,8 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
         stateHistory: oldState ? [...volume.stateHistory, { content: oldState, at: new Date().toISOString() }].slice(-STATE_HISTORY) : volume.stateHistory,
         journal: record ? [...volume.journal, record] : volume.journal,
     };
+    // 字数校准：定稿的这一章（一批）记下初稿字数，下一章写作时的折扣按它调。纯计算、不会抛错，放在写世界书之前也安全
+    const next = number === null ? advanced : withLengthSamples(advanced, live.chat, batch ? batch.from : number, number, message => messageText(live, message));
 
     await saveBook(context, target.name, current);
 

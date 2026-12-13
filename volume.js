@@ -1,7 +1,8 @@
 // 本卷大纲与写作进度。存在卷对话自己的 chat_metadata 里：一卷一个对话，大纲天然跟着这一卷走，
 // 也不占世界书。每次请求只注入「当前章 + 后两章预告」，不依赖大纲那条消息还在不在上下文里。
 
-import { cardWords, lengthRule, parseWords } from './wordcount.js';
+import { cardWords, countChars, lengthRule, parseWords } from './wordcount.js';
+import { readCalibration, recordSamples, toldWords, writerCard } from './length-calibration.js';
 import { OUTLINE_KEY } from './constants.js';
 import { getLimit, getSettings } from './settings.js';
 import { tailRule } from './archive-tail.js';
@@ -217,6 +218,7 @@ export function emptyVolume() {
     return {
         volume: null, light: false, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, writtenThrough: 0, tidiedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
         role: '', continuation: null, borrowed: null, draft: null, newBook: null, fromBook: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
+        lengthCalibration: null,
     };
 }
 
@@ -259,6 +261,8 @@ export function readVolume(context) {
         replanFrom: Number.isInteger(saved.replanFrom) ? saved.replanFrom : null,
         rewrite: saved.rewrite && typeof saved.rewrite === 'object' ? saved.rewrite : null,
         epoch: Number.isInteger(saved.epoch) ? saved.epoch : 0,
+        // 字数自动校准（length-calibration.js）：{ auto, factor, samples }。原样存，读的时候由 readCalibration 归一
+        lengthCalibration: saved.lengthCalibration && typeof saved.lengthCalibration === 'object' ? saved.lengthCalibration : null,
     };
 }
 
@@ -321,6 +325,52 @@ export function chapterTexts(chat, from, to, textOf = message => message.mes) {
         if (!before || text.length >= before.length / 2) chapters.set(number, text);
     }
     return [...chapters.entries()].sort((a, b) => a[0] - b[0]).map(([number, text]) => ({ number, text }));
+}
+
+/**
+ * 聊天里第 from～to 章各自的初稿：最后一个由「写本章」指令（含字数还原后的重写）写出来的版本。
+ * 字数校准要的是「按这个字数写，模型写出来多少」，按审稿意见改过、手动压缩扩写过的版本不算 ——
+ * 尤其是压缩：拿压缩后的字数去校准，会以为模型写得不长，下一章又放宽。
+ * 认法：这一版前面最近的一条用户消息里有「章节卡写」（写本章的两种指令都有，修改 / 压缩 / 扩写指令都没有）。
+ * 一版都认不出时（作者自己写的指令）退回第一版。短于同章最长一版一半的不算版本（和 chapterTexts 同一个判断）。
+ */
+const WRITE_INSTRUCTION_RE = /章节卡写/;
+
+export function draftChapterTexts(chat, from, to, textOf = message => message.mes) {
+    const versions = new Map();
+    let lastUser = '';
+    for (const message of chat ?? []) {
+        if (message.is_user) {
+            lastUser = String(textOf(message) ?? '');
+            continue;
+        }
+        if (isDiscarded(message)) continue;
+        const text = String(textOf(message) ?? '');
+        const number = leadingChapter(text);
+        if (number === null || number < from || number > to || parseOutline(text).cards.length) continue;
+        versions.set(number, [...(versions.get(number) ?? []), { text, draft: WRITE_INSTRUCTION_RE.test(lastUser) }]);
+    }
+    return [...versions.entries()].sort((a, b) => a[0] - b[0]).map(([number, items]) => {
+        const longest = Math.max(...items.map(item => item.text.length));
+        const valid = items.filter(item => item.text.length >= longest / 2);
+        return { number, text: (valid.filter(item => item.draft).at(-1) ?? valid[0]).text };
+    });
+}
+
+/**
+ * 进度往前走的时候（定稿、记为写完）把这几章的初稿字数记进字数校准，返回新的卷数据。
+ * 没有目标字数的章不记。各处推进进度都要调它，漏了一处那条路上校准就不动。
+ */
+export function withLengthSamples(volume, chat, from, to, textOf = message => message.mes) {
+    if (!(from <= to)) return volume;
+    const items = draftChapterTexts(chat, from, to, textOf).map(({ number, text }) => ({
+        chapter: number,
+        target: cardWords(volume.cards.find(card => card.number === number)),
+        actual: countChars(text),
+    }));
+    const before = readCalibration(volume);
+    const after = recordSamples(before, items);
+    return after === before ? volume : { ...volume, lengthCalibration: after };
 }
 
 export function chapterLabel(volume, card) {
@@ -401,8 +451,9 @@ export function injectionText(volume, extra = '') {
                 unfinalized(volume) ? `第${unfinalized(volume).from}～${unfinalized(volume).to}章已写完、还没定稿（剧情状态停在定稿那一章，这几章的事以上文为准）。` : '',
             ].join(''),
         '当前章节卡：',
-        formatCard(volume, card),
-        ...(cardWords(card) ? [lengthRule(cardWords(card))] : []),
+        // 写作模型看到的字数按校准打过折扣（卡上、审稿、面板仍是真实目标），见 length-calibration.js
+        formatCard(volume, writerCard(card, cardWords(card), readCalibration(volume).factor)),
+        ...(cardWords(card) ? [lengthRule(toldWords(cardWords(card), readCalibration(volume).factor))] : []),
         ...(later.length ? ['后续预告（仅供铺垫，不要提前写出）：', ...later] : []),
         ...(target ? ['', target] : []),
         ...(extra ? ['', extra] : []),

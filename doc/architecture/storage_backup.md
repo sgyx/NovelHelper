@@ -27,7 +27,7 @@
 | 世界书（快照） | `〔快照〕书名·标签` | 某个时间点的整本副本 + 停用的 `〔快照信息〕` 条目 | 带 |
 | 世界书（重写副本） | `书名·重写第N卷`（`WORK_BOOK_RE = /·重写第\d+卷$/`） | 重写某卷时的工作副本 | 带 |
 | 对话 `chat_metadata.world_info` | `METADATA_KEY` | 对话绑定的世界书名 | 带（随对话） |
-| 对话 `chat_metadata.novel_writing_workflow` | `VOLUME_KEY` | 卷数据：大纲 `cards`、进度、摘要 `summaries`、`stateHistory`、`journal`、讨论对话的 `draft` / `newBook` / `fromBook` / `continuation` / `borrowed`、重写 `rewrite`、`epoch` 等（字段全集见 `emptyVolume`） | 带 |
+| 对话 `chat_metadata.novel_writing_workflow` | `VOLUME_KEY` | 卷数据：大纲 `cards`、进度、摘要 `summaries`、`stateHistory`、`journal`、讨论对话的 `draft` / `newBook` / `fromBook` / `continuation` / `borrowed`、重写 `rewrite`、`epoch`、字数校准 `lengthCalibration` 等（字段全集见 `emptyVolume`） | 带 |
 | 对话 `chat_metadata.novel_writing_workflow_finalize_draft` | `DRAFT_KEY` | 定稿弹窗生成结果，关弹窗再开不用重新请求 | 带 |
 | 对话 `chat_metadata.novel_writing_workflow_autopilot` | `RUN_KEY` | 自动写本卷的运行记录（断线后接着跑） | 带 |
 | 消息 `extra.novel_discarded` | `DISCARDED_FLAG` | 不建分支回退时作废的旧章，导出、查原文、攒章定稿都跳过 | 带 |

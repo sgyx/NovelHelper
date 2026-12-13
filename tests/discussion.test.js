@@ -301,7 +301,7 @@ describe('reviewLength：审稿的字数插件数好给模型', () => {
 describe('revisionPrompt', () => {
     test('原稿偏短：要求补足到范围内', () => {
         const prompt = revisionPrompt('1. 位置：「……」', 6000, 4800);
-        assert.ok(prompt.includes('原稿约4800字，比章节卡的约6000字短，改完全章要补足到5400～6600字'));
+        assert.ok(prompt.includes('原稿约4800字，比本章目标约6000字短，改完全章要补足到5400～6600字'));
         assert.ok(prompt.includes('不加新事件，不改收章点'));
         assert.ok(prompt.endsWith('【审稿意见】\n1. 位置：「……」'));
         assert.ok(prompt.includes('第一行写章号与章名作为标题，之后只输出修改后的完整正文。'));

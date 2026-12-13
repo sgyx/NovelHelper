@@ -9,6 +9,7 @@ import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { DISCARDED_FLAG, isDiscarded, readVolume, writeVolume } from './volume.js';
+import { pruneSamples, readCalibration } from './length-calibration.js';
 import { latestChapterReply, messageText } from './textfilter.js';
 import { draftRangeFor, hideEndFor, rollbackCut } from './finalize.js';
 import { endingOf } from './volume-close.js';
@@ -356,6 +357,8 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
                 replanFrom: replan ? n : null,
                 rolledBack: null,
                 closed: false,
+                // 第 n 章往后要重写：旧字数样本作废，不然重写的章因为「记过了」不再记
+                lengthCalibration: pruneSamples(readCalibration(volume), n),
             };
 
             status.textContent = '正在处理聊天记录…';
