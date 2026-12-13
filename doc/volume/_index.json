@@ -114,7 +114,9 @@
         "raiseFactor",
         "WINDOW",
         "STEP",
-        "lengthRewrites"
+        "lengthRewrites",
+        "activeFactor",
+        "lengthCalibrationOn"
       ],
       "sections": [
         {

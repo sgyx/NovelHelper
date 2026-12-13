@@ -1,5 +1,5 @@
 // 「本卷大纲」和「设置」两个弹窗。只依赖 getContext()，不碰世界书。
-import { FINALIZE_EVERY, LIMITS, finalizeEvery, getLimit, getSettings, saveLimit } from './settings.js';
+import { FINALIZE_EVERY, LIMITS, finalizeEvery, getLimit, getSettings, lengthCalibrationOn, saveLimit } from './settings.js';
 import { buildRoutePicker, describeMainModel } from './route-picker.js';
 import { buildPromptPage } from './prompt-dialog.js';
 import {
@@ -69,7 +69,7 @@ export async function showOutlineDialog(getContext, notice) {
             <label>卷号<input data-volume class="text_pole" type="number" min="1" step="1"></label>
             <label>已定稿至第几章<input data-archived class="text_pole" type="number" min="0" step="1"></label>
         </div>
-        <div class="novel-workflow-route-row">
+        <div class="novel-workflow-route-row" data-calib-row>
             <label>写正文时按卡上字数的<input data-calib-factor class="text_pole" type="number" min="${FACTOR_MIN * 100}" max="${FACTOR_MAX * 100}" step="5">%提示</label>
             <label class="checkbox_label"><input data-calib-auto type="checkbox"> 每章定稿后自动调整</label>
         </div>
@@ -96,8 +96,14 @@ export async function showOutlineDialog(getContext, notice) {
     const savedCalibration = readCalibration(saved);
     calibFactor.value = Math.round(savedCalibration.factor * 100);
     calibAuto.checked = savedCalibration.auto;
-    calibNote.textContent = `${describeCalibration(savedCalibration)}。模型章章写超时调低这个比例（审稿、面板、定稿仍按卡上的字数比）；不想要就填 100 并取消自动调整。`;
+    // 总开关在「设置」里：关着时这两栏不显示，写正文按卡上字数原样提示，存着的比例不动
+    const calibrationOn = lengthCalibrationOn(context);
+    root.querySelector('[data-calib-row]').hidden = !calibrationOn;
+    calibNote.textContent = calibrationOn
+        ? `字数自动校准：${describeCalibration(savedCalibration)}。模型章章写超时调低这个比例（审稿、面板、定稿仍按卡上的字数比）；不想要可以在面板底部「设置」→「常规」里关掉。`
+        : '字数自动校准没开：写正文时按章节卡上的字数原样告诉模型。模型章章写超时，可以在面板底部「设置」→「常规」里打开，插件会按实际字数自动调低告诉它的字数。';
     const calibrationFactor = () => {
+        if (!calibrationOn) return 1;
         const percent = Number.parseInt(calibFactor.value, 10);
         return Number.isInteger(percent) ? Math.min(FACTOR_MAX, Math.max(FACTOR_MIN, percent / 100)) : savedCalibration.factor;
     };
@@ -186,7 +192,7 @@ export async function showOutlineDialog(getContext, notice) {
             if (merged.replanFrom && merged.cards.some(card => card.number === merged.replanFrom)) merged.replanFrom = null;
             // 校准同「已定稿至」：只在作者改了才写，弹窗开着时定稿可能已经按新样本调过折扣
             const factor = calibrationFactor();
-            if (factor !== savedCalibration.factor || calibAuto.checked !== savedCalibration.auto) {
+            if (calibrationOn && (factor !== savedCalibration.factor || calibAuto.checked !== savedCalibration.auto)) {
                 merged.lengthCalibration = { ...readCalibration(before), factor, auto: calibAuto.checked };
             }
             await writeVolume(live, merged);
@@ -314,6 +320,20 @@ export async function showSettingsDialog(getContext) {
         applyInjection(live, readVolume(live));
     });
     tail.append(tailRow, el('span', 'novel-workflow-hint', '打开后，写本章、按审稿意见修改、压缩、扩写（包括重新生成）的回复，会在正文后面附一段【定稿资料】：剧情状态、本章摘要、变化依据。定稿时直接从回复里取，剧情状态不再单独请求，只请求人物条目。这段不算正文字数，审稿、查原文、收卷都只看前面的正文。代价：回复变长约 1500～2000 字，最大回复长度要留够；写作模型多做一件事，正文质量请留意。只在有本卷大纲时生效。定稿弹窗里照样可以点「只重新生成这部分」单独请求剧情状态。'));
+    // 字数自动校准（length-calibration.js）：可选功能，默认关
+    const calibRow = el('label', 'novel-workflow-change-head');
+    const calibBox = el('input');
+    calibBox.type = 'checkbox';
+    calibBox.checked = lengthCalibrationOn(context);
+    calibRow.append(calibBox, el('span', '', '字数自动校准：模型章章写超时，自动调低告诉它的字数'));
+    calibBox.addEventListener('change', () => {
+        const live = getContext();
+        getSettings(live).lengthCalibration = calibBox.checked;
+        live.saveSettingsDebounced();
+        // 注入的章节卡和【篇幅】里的字数立刻换过来，不用等切对话
+        applyInjection(live, readVolume(live));
+    });
+    tail.append(calibRow, el('span', 'novel-workflow-hint', '打开后，写正文时告诉模型的字数（章节卡的字数和重场字数、【篇幅】、写本章指令的上下限）会按最近几章的实际字数打折扣：最近 3 章平均超出目标四成以内不动，超了每次最多调低 10 个百分点；某章写得比目标短就调高 10 个百分点并重写这一章（自动写本卷直接重写，手动时面板给按钮）。章节卡上、审稿、面板、定稿比对的仍是卡上的字数。现在的比例和最近几章的字数在「本卷大纲」里看、改。关掉后按卡上字数原样提示，各卷记下的比例留着，再打开接着用。'));
     list.append(tail);
 
     // 界面：输入框上方的快捷按钮。有人输入框上方已经挤满了别的插件按钮，给个关掉的地方
@@ -393,7 +413,7 @@ export async function showGuideDialog(getContext) {
                 <li><b>开书讨论</b>：和 AI 聊。不知道怎么聊，点输入框上方「规划提示词」，按阶段一个个填进输入框再发送。</li>
                 <li><b>新建小说世界书</b>：整理定案 → 生成条目 → 创建并绑定 → 开第一卷。两步的结果都会保存，关了弹窗再开不用重新请求，建好书后自动删掉。本书设置（核心看点、节奏、结构、写作要求）和故事线会按讨论自动填好，之后在面板第 1 组随时改。</li>
                 <li><b>开卷排纲</b> → 发送 →<b>「本卷大纲」</b>保存。可以填本卷章数；模型会先写本卷安排（主线节点和各条支线落在哪几章）再排章节卡。</li>
-                <li>每一章：<b>写本章</b> → 发送 →（可选）独立审稿 →<b>定稿归档</b>。想省请求，可以在「设置」里改成每 2～5 章一起定稿。模型写超四成时插件会自动把告诉它的字数一点点打折扣、写短了就调回一点并重写这一章（「本卷大纲」里能看、能改），面板上比的仍是卡上的字数。</li>
+                <li>每一章：<b>写本章</b> → 发送 →（可选）独立审稿 →<b>定稿归档</b>。想省请求，可以在「设置」里改成每 2～5 章一起定稿。模型章章写超时可以在「设置」里打开「字数自动校准」：超四成就一点点调低告诉它的字数、写短了调回一点并重写这一章（「本卷大纲」里能看、能改），面板上比的仍是卡上的字数。</li>
                 <li>一卷写完：<b>收卷</b> →<b>开下一卷</b>。收卷时会列出本卷新确立的设定（新境界、新规则、和真实历史不同的地方……），确认后追加进核心设定，之后写正文和审稿都按它来。总纲里没有下一卷时，先「规划后续卷」；下一卷还只是粗纲（写着「待细化」或只有几行）时，「下一步」会先提示<b>「细化第 N 卷」</b>，开规划讨论用「细化分卷」写全，不想细化也可以直接开下一卷。后面几卷的大纲已经在别处写好了的：开规划讨论后点「整理进总纲」，选<b>「导入写好的后续卷大纲」</b>，选文件或粘贴，原文按卷写进总纲（不改写、不压缩，也不用改成固定栏目），AI 只查冲突、补新人物条目和故事线；导入稿是重排过的完整分卷、比原来卷数少时，勾上「删掉总纲里的第 N 卷往后」。</li>
             </ol>
         </details>

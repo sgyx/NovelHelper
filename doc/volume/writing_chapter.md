@@ -15,7 +15,7 @@
 |------|------|
 | `index.js` | `chapterInstruction`（有大纲时的写本章指令）、`chapterTemplate`（没大纲时的空白卡指令）、`CARRY_RULE`（章与章交接）、`writeChapter`、`markWrittenAndWrite`、`describeLength`（面板「本章字数」+ 压缩/扩写按钮）、`insertMain` |
 | `wordcount.js` | 目标字数解析（`parseWords` / `wordsFromScene` / `cardWords`）、正文计数（`countChars`）、`wordRange` / `lengthRule` / `lengthCheck` / `expandPrompt` / `compressPrompt`、`LENGTH_PRIORITY` |
-| `length-calibration.js` | 字数自动校准（1.13.0，1.13.1 改成三章平均 + 小步）：`readCalibration` / `toldWords` / `scaleScene` / `writerCard` / `nextFactor` / `raiseFactor` / `needsRewrite` / `recordSamples` / `pruneSamples` / `describeCalibration` |
+| `length-calibration.js` | 字数自动校准（1.13.0；1.13.1 三章平均 + 小步；1.13.2 可选、默认关）：`readCalibration` / `activeFactor` / `toldWords` / `scaleScene` / `writerCard` / `nextFactor` / `raiseFactor` / `needsRewrite` / `recordSamples` / `pruneSamples` / `describeCalibration` |
 | `volume.js` | 章号识别：`leadingChapter`、`chapterNumberIn`、`parseNumber`；取正文：`chapterTexts`；作废标记 `DISCARDED_FLAG` / `isDiscarded` |
 | `textfilter.js` | `messageText`（页面上看到的正文，已去掉【定稿资料】）、`latestChapterReply`（最近一条以章号开头的回复） |
 | `prompt-extras.js` | 「写本章」附加要求（id `writeChapter`），`withChatExtra` 插在「空行 + 【」之前 |
@@ -70,6 +70,10 @@
   而且排纲时重场配额合计常常只有全章一半，再加两成过场上限，等于让模型最多写七成。现在以全章字数为准、配额只当比例参考，先说怎么把重场写足，再给上限。
 - **扩写只许加厚、压缩规定删减顺序**：扩写/压缩后还要定稿，多出来或删掉的情节会写进剧情状态，和后面的卡对不上。压缩不写顺序时模型常先砍对白和重场。
 - **不用最大 token 截断控字数**：截断会切在半句话上（使用手册「字数控制」）。
+- **字数自动校准是可选功能**（1.13.2）：总开关 `settings.lengthCalibration`（默认 `false`，「设置 → 常规 → 定稿」，`settings.js` 的 `lengthCalibrationOn`）。
+  关着时 `activeFactor(volume, false) = 1`（注入和写本章指令按原字数）、`withLengthSamples(..., on = false)` 原样返回（不记、不动存着的比例）、
+  自动写本卷和面板都不触发写短重写，「本卷大纲」弹窗隐藏比例和自动调整两栏。卷里存的 `lengthCalibration` 原样留着，再打开接着用。
+  新加用到折扣的地方一律走 `activeFactor` / 传 `lengthCalibrationOn(context)`，不要直接读 `readCalibration(volume).factor`。
 - **字数自动校准只改「告诉写作模型的数」**（1.13.0）：模型对数字有反应但偏差稳定（卡上 3500 章章写 5000），上下限写三遍也压不住。
   所以注入的章节卡（`writerCard`：`字数` 和 `重场` 里各段 `N字` 一起按比例改，只改总数的话重场加起来还是原数，模型跟更具体的那个走）、
   【篇幅】、输入框指令的上下限都换成 `toldWords(words, factor)`；章节卡存的、审稿的 `formatCard`、`reviewLength`、面板 `lengthCheck`、定稿比对、改稿 `revisionPrompt` 仍用真实目标。

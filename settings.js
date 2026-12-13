@@ -127,6 +127,9 @@ const DEFAULTS = {
     showChips: true,
     // 写正文时在同一条回复的正文后面附上剧情状态、本章摘要（【定稿资料】），定稿时直接取，剧情状态不再单独请求。默认关。
     stateInReply: false,
+    // 字数自动校准（length-calibration.js）：模型章章写超时自动给告诉它的字数打折扣。可选功能，默认关（1.13.2）：
+    // 它会改写作模型看到的字数、写短了还会重写，不是每个人都要
+    lengthCalibration: false,
     // 自动写本卷时每章先独立审稿、按意见改一轮再定稿（自动写作弹窗里的勾选框）
     autoReview: true,
     // 续写补档：按模型记「单次最多发多少字」{ 模型名: { cap, ok, learned } }，做法同 AI 大纲。
@@ -150,6 +153,11 @@ export function getSettings(context) {
     delete settings.calibration;
     delete settings.autoCalibrate;
     return settings;
+}
+
+/** 字数自动校准开没开。关着时写正文按卡上字数原样提示，不记录、不调整、不重写（各卷存的比例留着，再打开接着用） */
+export function lengthCalibrationOn(context) {
+    return getSettings(context).lengthCalibration === true;
 }
 
 /** 某本书的重写合并记录。存在全局设置里而不是世界书里：不想往作品世界书里塞一条不给模型看的条目。 */

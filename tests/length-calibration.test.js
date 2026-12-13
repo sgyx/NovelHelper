@@ -1,7 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    FACTOR_MAX, FACTOR_MIN, SAMPLE_LIMIT, describeCalibration, needsRewrite, nextFactor, raiseFactor, pruneSamples, readCalibration, recordSamples, scaleScene, toldWords, writerCard,
+    FACTOR_MAX, FACTOR_MIN, activeFactor, SAMPLE_LIMIT, describeCalibration, needsRewrite, nextFactor, raiseFactor, pruneSamples, readCalibration, recordSamples, scaleScene, toldWords, writerCard,
 } from '../length-calibration.js';
 import { draftChapterTexts, emptyVolume, formatCard, injectionText, readVolume, withLengthSamples } from '../volume.js';
 import { compressPrompt, expandPrompt } from '../wordcount.js';
@@ -197,15 +197,26 @@ describe('接到卷数据和提示词上', () => {
 
     test('withLengthSamples 按初稿字数和卡上真实目标记样本', () => {
         const volume = { ...emptyVolume(), cards: [card(5), card(6, null, '无字数')] };
-        const next = withLengthSamples(volume, chat(`第5章 对峙\n${body(5000)}`, `第5章 对峙\n${body(3600)}`, `第6章 夜谈\n${body(4000)}`), 5, 6);
+        const messages = chat(`第5章 对峙\n${body(5000)}`, `第5章 对峙\n${body(3600)}`, `第6章 夜谈\n${body(4000)}`);
+        assert.equal(withLengthSamples(volume, messages, 5, 6), volume, '总开关关着（默认）：不记、不动比例');
+        assert.equal(withLengthSamples(volume, messages, 5, 6, undefined, false), volume);
+        const next = withLengthSamples(volume, messages, 5, 6, undefined, true);
         assert.deepEqual(next.lengthCalibration.samples, [{ chapter: 5, target: 3500, actual: 5000, factor: 1 }]);
         assert.equal(next.lengthCalibration.factor, 0.9);
-        assert.equal(withLengthSamples(volume, [], 5, 6), volume, '没有正文时原样返回');
+        assert.equal(withLengthSamples(volume, [], 5, 6, undefined, true), volume, '没有正文时原样返回');
     });
 
-    test('注入的章节卡和【篇幅】用提示字数；formatCard（审稿用）仍是真实目标', () => {
+    test('总开关：关着不打折扣，存着的比例原样留着', () => {
+        const volume = { ...emptyVolume(), lengthCalibration: { auto: true, factor: 0.6, samples: [] } };
+        assert.equal(activeFactor(volume, true), 0.6);
+        assert.equal(activeFactor(volume, false), 1);
+        assert.equal(readCalibration(volume).factor, 0.6);
+    });
+
+    test('注入的章节卡和【篇幅】用提示字数；formatCard（审稿用）仍是真实目标；开关关着时原样', () => {
         const volume = { ...emptyVolume(), volume: 2, cards: [card(5)], archivedThrough: 4, lengthCalibration: { auto: true, factor: 0.6, samples: [] } };
-        const text = injectionText(volume);
+        assert.match(injectionText(volume, '', activeFactor(volume, false)), /字数｜约3500字/);
+        const text = injectionText(volume, '', activeFactor(volume, true));
         assert.match(text, /字数｜约2100字/);
         assert.match(text, /重场｜重场1：对峙（约700字）；重场2：夜谈约500字/);
         assert.match(text, /【篇幅】本章目标约2100字（1900～2300字/);

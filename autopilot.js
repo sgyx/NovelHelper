@@ -21,7 +21,7 @@ import { runReview } from './review.js';
 import { revisionPrompt } from './discussion.js';
 import { checkEvidence, futureEchoes } from './evidence.js';
 import { cardWords, countChars } from './wordcount.js';
-import { finalizeEvery, getLimit, getSettings } from './settings.js';
+import { finalizeEvery, getLimit, getSettings, lengthCalibrationOn } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { ABORT_NAME } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
@@ -305,7 +305,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const calibration = readCalibration(current);
         const words = cardWords(card);
         const key = String(card.number);
-        if (needsRewrite(calibration, count, words) && !run.lengthRewrites[key]) {
+        if (lengthCalibrationOn(context) && needsRewrite(calibration, count, words) && !run.lengthRewrites[key]) {
             const factor = raiseFactor(calibration.factor);
             const next = { ...current, lengthCalibration: { ...calibration, factor } };
             await writeVolume(context, next);
@@ -453,7 +453,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const current = readVolume(context);
         // 记为写完时就记字数校准：攒章时下一章马上要写，等到定稿才调就晚了几章
         if (card.number > (current.writtenThrough ?? 0)) {
-            await writeVolume(context, withLengthSamples({ ...current, writtenThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message)));
+            await writeVolume(context, withLengthSamples({ ...current, writtenThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message), lengthCalibrationOn(context)));
         }
         await log(`记为写完，每 ${every} 章一起定稿`, '', card.number);
         onChange();
@@ -464,7 +464,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const context = getContext();
         const current = readVolume(context);
         if (card.number > current.archivedThrough) {
-            await writeVolume(context, withLengthSamples({ ...current, archivedThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message)));
+            await writeVolume(context, withLengthSamples({ ...current, archivedThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message), lengthCalibrationOn(context)));
         }
         const chapterKey = String(card.number);
         const { [chapterKey]: _review, ...reviews } = run.reviews;

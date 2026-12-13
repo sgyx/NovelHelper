@@ -2,9 +2,9 @@
 // 也不占世界书。每次请求只注入「当前章 + 后两章预告」，不依赖大纲那条消息还在不在上下文里。
 
 import { cardWords, countChars, lengthRule, parseWords } from './wordcount.js';
-import { readCalibration, recordSamples, toldWords, writerCard } from './length-calibration.js';
+import { activeFactor, readCalibration, recordSamples, toldWords, writerCard } from './length-calibration.js';
 import { OUTLINE_KEY } from './constants.js';
-import { getLimit, getSettings } from './settings.js';
+import { getLimit, getSettings, lengthCalibrationOn } from './settings.js';
 import { tailRule } from './archive-tail.js';
 import { writeRulesBlock } from './book-rules.js';
 import { writeThreadsBlock } from './threads.js';
@@ -360,9 +360,10 @@ export function draftChapterTexts(chat, from, to, textOf = message => message.me
 /**
  * 进度往前走的时候（定稿、记为写完）把这几章的初稿字数记进字数校准，返回新的卷数据。
  * 没有目标字数的章不记。各处推进进度都要调它，漏了一处那条路上校准就不动。
+ * on：设置里的「字数自动校准」开没开（lengthCalibrationOn）。关着时原样返回：不记，也不动存着的比例。
  */
-export function withLengthSamples(volume, chat, from, to, textOf = message => message.mes) {
-    if (!(from <= to)) return volume;
+export function withLengthSamples(volume, chat, from, to, textOf = message => message.mes, on = false) {
+    if (!on || !(from <= to)) return volume;
     const items = draftChapterTexts(chat, from, to, textOf).map(({ number, text }) => ({
         chapter: number,
         target: cardWords(volume.cards.find(card => card.number === number)),
@@ -429,7 +430,8 @@ function rewriteTargetBlock(volume) {
 
 /** 每次请求都注入的内容。后两章只给必达和收章，并明确是预告，防止模型抢写后面的情节。 */
 /** extra：开关打开时附在章节卡后面的【定稿资料】规则；只在有当前章节卡（真要写正文）时才带。 */
-export function injectionText(volume, extra = '') {
+/** factor：写正文时告诉模型的字数按几成给（activeFactor，字数自动校准关着就是 1） */
+export function injectionText(volume, extra = '', factor = 1) {
     const card = nextCard(volume);
     const ending = endingBlock(volume);
     const target = rewriteTargetBlock(volume);
@@ -452,8 +454,8 @@ export function injectionText(volume, extra = '') {
             ].join(''),
         '当前章节卡：',
         // 写作模型看到的字数按校准打过折扣（卡上、审稿、面板仍是真实目标），见 length-calibration.js
-        formatCard(volume, writerCard(card, cardWords(card), readCalibration(volume).factor)),
-        ...(cardWords(card) ? [lengthRule(toldWords(cardWords(card), readCalibration(volume).factor))] : []),
+        formatCard(volume, writerCard(card, cardWords(card), factor)),
+        ...(cardWords(card) ? [lengthRule(toldWords(cardWords(card), factor))] : []),
         ...(later.length ? ['后续预告（仅供铺垫，不要提前写出）：', ...later] : []),
         ...(target ? ['', target] : []),
         ...(extra ? ['', extra] : []),
@@ -497,7 +499,7 @@ export function applyInjection(context, volume) {
         writeRulesBlock(writeRules),
         getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '',
     ].filter(Boolean).join('\n\n');
-    context.setExtensionPrompt(INJECT_KEY, injectionText(volume, extra), 1, 1, false, 0);
+    context.setExtensionPrompt(INJECT_KEY, injectionText(volume, extra, activeFactor(volume, lengthCalibrationOn(context))), 1, 1, false, 0);
 }
 
 /**

@@ -56,6 +56,11 @@ export function readCalibration(volume) {
     };
 }
 
+/** 写正文时实际用的折扣：总开关（设置里的「字数自动校准」）关着就不打折扣，卷里存的比例原样留着 */
+export function activeFactor(volume, on) {
+    return on ? readCalibration(volume).factor : 1;
+}
+
 /** 告诉写作模型的全章字数 */
 export function toldWords(words, factor) {
     if (!positive(words)) return words;

@@ -32,7 +32,7 @@
 | 对话 `chat_metadata.novel_writing_workflow_autopilot` | `RUN_KEY` | 自动写本卷的运行记录（断线后接着跑） | 带 |
 | 消息 `extra.novel_discarded` | `DISCARDED_FLAG` | 不建分支回退时作废的旧章，导出、查原文、攒章定稿都跳过 | 带 |
 | `extension_settings.novelWritingWorkflow.books[书名]` | `bookRegistry` | 重写合并记录 `{ epoch, merges: [{ epoch, from, to, at }] }` | 带（`registry`） |
-| `extension_settings.novelWritingWorkflow` 其余 | `routes`、`limits`、`promptExtras`、`useRegex`、`showChips`、`stateInReply`、`finalizeEvery`、`autoReview`、`autopilotKeepAlive`、`autopilotNotify`、`autopilotMaxErrors`、`caps`、`usage` | 全局设置、按模型的续写分段上限、用量 | **不带** |
+| `extension_settings.novelWritingWorkflow` 其余 | `routes`、`limits`、`promptExtras`、`useRegex`、`showChips`、`stateInReply`、`lengthCalibration`、`finalizeEvery`、`autoReview`、`autopilotKeepAlive`、`autopilotNotify`、`autopilotMaxErrors`、`caps`、`usage` | 全局设置、按模型的续写分段上限、用量 | **不带** |
 | 浏览器 IndexedDB（`localforage` 实例 `novel_writing_workflow`） | `cj:` / `ct:` / `cc:`（续写）、`sj:` / `st:`（加料），后接原文哈希 | 原作全文、分段进度、每段结果 | **不带** |
 
 为什么各放各处（来自代码注释）：

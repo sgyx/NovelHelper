@@ -24,7 +24,7 @@ import { createAutopilot, showAutopilotDialog } from './autopilot.js';
 import { showExportDialog } from './export-dialog.js';
 import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
-import { bookRegistry, finalizeEvery, getLimit, getSettings } from './settings.js';
+import { bookRegistry, finalizeEvery, getLimit, getSettings, lengthCalibrationOn } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { PACES, applyRules, isLight, positionText, readRules, withPlanRules } from './book-rules.js';
 import { showBookRulesDialog } from './book-rules-dialog.js';
@@ -42,7 +42,7 @@ import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordR
 import {
     DISCARDED_FLAG, INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withLengthSamples, writeVolume,
 } from './volume.js';
-import { needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
+import { activeFactor, needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
 import { bookNames, findVolumeEnd, saveBookData, saveSnapshot } from './snapshot.js';
 import { volumeReviews } from './rewind.js';
@@ -139,7 +139,7 @@ function chapterInstruction(volume, card) {
     // 有目标字数时在指令里再说一遍上下限：注入的【篇幅】可能被预设里靠后的条目压住，
     // 输入框这条是离生成点最近的位置。没有目标字数时保留原来的「篇幅优先给重场」。
     // 字数按校准打过折扣（length-calibration.js），和注入的章节卡、【篇幅】是同一个数
-    const words = toldWords(cardWords(card), readCalibration(volume).factor);
+    const words = toldWords(cardWords(card), activeFactor(volume, lengthCalibrationOn(getContext())));
     const { low, high } = words ? wordRange(words) : {};
     const length = words
         ? `全章约${words}字（${low}～${high}字），重场写足，篇幅按【篇幅】要求，收章点之后不再往下写。`
@@ -259,7 +259,7 @@ function describeLength(context, volume) {
     const check = lengthCheck(count, words);
     const label = `第${reply.number}章`;
     // 打了折扣时说一声：作者看到「目标 3500」、输入框里却写「约2100字」，不说会以为插件填错了
-    const told = toldWords(words, readCalibration(volume).factor);
+    const told = toldWords(words, activeFactor(volume, lengthCalibrationOn(context)));
     const toldNote = words && told !== words ? `，写作时按约 ${told} 字提示` : '';
     const length = words ? `${label} ${count} 字 / 目标 ${words}（${check.note}${toldNote}）` : `${label} ${count} 字（${check.note}）`;
     const finalized = reply.number <= volume.archivedThrough;
@@ -267,7 +267,7 @@ function describeLength(context, volume) {
     const name = card ? chapterLabel(volume, card) : label;
     // 打着字数折扣还写短了：按作者定的规则撤掉折扣重写，比扩写更对路（扩写只能在现有情节里加厚）。
     // 只给还没记为写完的下一章：记为写完之后 nextCard 已经往后走，插进去的会是下一章的指令
-    const rewrite = !finalized && card && card === nextCard(volume) && needsRewrite(readCalibration(volume), count, words);
+    const rewrite = !finalized && card && card === nextCard(volume) && lengthCalibrationOn(context) && needsRewrite(readCalibration(volume), count, words);
     const fix = finalized ? null
         : rewrite ? { label: '调高字数比例并重写本章', run: () => rewriteShortChapter(card, reply.index) }
             : check.over ? { label: '压缩到目标字数', run: () => insertMain(compressPrompt(name, count, words)) }
@@ -771,7 +771,7 @@ async function markWrittenAndWrite(number) {
         const context = getContext();
         const volume = readVolume(context);
         if (number > progressThrough(volume)) {
-            const next = withLengthSamples({ ...volume, writtenThrough: number }, context.chat, progressThrough(volume) + 1, number, message => messageText(context, message));
+            const next = withLengthSamples({ ...volume, writtenThrough: number }, context.chat, progressThrough(volume) + 1, number, message => messageText(context, message), lengthCalibrationOn(context));
             await writeVolume(context, next);
             applyInjection(context, next);
         }
@@ -790,7 +790,7 @@ async function markDone(number) {
     const context = getContext();
     const volume = readVolume(context);
     if (number > volume.archivedThrough) {
-        const next = withLengthSamples({ ...volume, archivedThrough: number }, context.chat, volume.archivedThrough + 1, number, message => messageText(context, message));
+        const next = withLengthSamples({ ...volume, archivedThrough: number }, context.chat, volume.archivedThrough + 1, number, message => messageText(context, message), lengthCalibrationOn(context));
         await writeVolume(context, next);
         applyInjection(context, next);
     }
