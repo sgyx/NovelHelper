@@ -148,10 +148,10 @@ describe('futurePlan', () => {
     });
 
     test('全书设定（第一卷之前）单独完整给出；已写完的卷不带，本卷及以后带', () => {
-        const head = `全书主线：架空历史。\n【被改变的历史事件】1931 年某事件不会发生。${'时间线。'.repeat(8000)}`;
+        const head = `全书主线：架空历史。\n【被改变的历史事件】1931 年某事件不会发生。${'时间线。'.repeat(20000)}`;
         const book = novelBook({ outline: `${head}\n\n## 第1卷：留学\n已写完的第一卷\n\n## 第2卷：股市\n本卷计划\n\n## 第3卷：崩盘\n后面的计划` });
         const plan = futurePlan(book, { volume: 2, cards: [] }, 1);
-        assert.equal(plan.setting, head, '3 万多字的设定原样带上，不截');
+        assert.equal(plan.setting, head, '8 万字的设定原样带上，不截');
         assert.ok(plan.setting.includes('1931 年某事件不会发生'));
         assert.ok(plan.text.startsWith('【全书总纲·本卷及以后的计划】\n## 第2卷：股市'));
         assert.ok(plan.text.includes('## 第3卷：崩盘'));
@@ -160,9 +160,9 @@ describe('futurePlan', () => {
     });
 
     test('太长的截断并注明；没分卷的总纲整份当后续安排，并说明里面的设定也算数', () => {
-        const long = futurePlan(novelBook({ outline: `${'设'.repeat(65000)}\n\n## 第1卷\n计划` }), { volume: 1, cards: [] }, null);
+        const long = futurePlan(novelBook({ outline: `${'设'.repeat(105000)}\n\n## 第1卷\n计划` }), { volume: 1, cards: [] }, null);
         assert.ok(long.setting.endsWith('……（后面还有，没带）'));
-        assert.equal(long.setting.length, 60000 + '\n……（后面还有，没带）'.length);
+        assert.equal(long.setting.length, 100000 + '\n……（后面还有，没带）'.length);
         assert.equal(long.settingCut, 5000);
         const flat = futurePlan(makeBook([{ comment: '全书总纲', content: '纲'.repeat(30000) }]), null, null);
         assert.equal(flat.setting, '');

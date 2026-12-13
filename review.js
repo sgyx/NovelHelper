@@ -94,7 +94,8 @@ export async function runReview(context, target, chapterText, cardText, signal =
     if (continuity.recent) extras.push(`${continuity.recent.split('\n').length} 章摘要`);
     if (continuity.pendingChapters.length) extras.push(`还没定稿的第 ${continuity.pendingChapters.join('、')} 章`);
     // 截掉的常常正是排在后面的时间线、和现实不同的设定：审稿可能把作者有意的设定当成错误，要让作者知道
-    const warnings = future.settingCut ? [`全书总纲第一卷之前的设定太长，后面约 ${future.settingCut} 字没带给审稿；和现实、史实不同的设定最好精简后放进核心设定`] : [];
+    // 不再一律建议「放进核心设定」：核心设定每章都发给写作模型，后面才发生的改动放进去等于提前剧透
+    const warnings = future.settingCut ? [`全书总纲第一卷之前的设定太长（审稿最多带 10 万字），后面约 ${future.settingCut} 字没带给审稿；和现实、史实不同的设定要挪到总纲前面，开书时就成立的也可以精简后放进核心设定`] : [];
     return { text, raw, futureSources: future.sources, extras, warnings };
 }
 
