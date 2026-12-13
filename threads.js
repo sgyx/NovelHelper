@@ -72,9 +72,13 @@ export function lastLabel(last) {
     return `第${last.volume}卷${last.chapter ? `第${last.chapter}章` : ''}`;
 }
 
+// 「还没结束」「尚未了结」「快要收束」「不会就此暂停」：关键词前面是否定或「快要」，说的恰恰是还没到。
+// 不先去掉的话「进行中，还没结束」会判成已了结，保存时 normalizeStatus 还会把它落盘成「已了结」，这条线从此不再发给模型
+const NOT_YET_RE = /(?:还|尚|并|也)?(?:没有?|未|不(?:会|能|要)?|别|即将|将要|快要?|接近|准备|等待)\s*(?:就此|就|这样|这么)?\s*(?:被|能|会|要|到)?\s*(?:了结|完结|结束|收束|暂停|搁置|暂缓)/g;
+
 /** 状态归成三种。暂停带着到第几卷恢复；写法走样（「搁置」「完结」）也认 */
 export function statusOf(thread) {
-    const text = String(thread?.status ?? '').trim();
+    const text = String(thread?.status ?? '').trim().replace(NOT_YET_RE, '');
     if (/了结|完结|结束|收束/.test(text)) return { kind: 'done', until: null };
     if (/暂停|搁置|暂缓/.test(text)) {
         const match = text.match(new RegExp(`第\\s*(${NUMBER})\\s*卷`));

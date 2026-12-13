@@ -24,7 +24,7 @@
 
 ```
 #novel-writing-workflow（inline-drawer，默认展开）
-  标题「小说写作助手 v1.12.4」          ← 版本号读自己的 manifest.json（no-store）
+  标题「小说写作助手 v1.12.5」          ← 版本号读自己的 manifest.json（no-store）
   .novel-workflow-compat                ← compatibilityProblems() 非空才显示
   状态区 dl：世界书 / 注意（有才显示）/ 剧情状态 / 本卷进度 / 本章字数（+压缩或扩写按钮）/ 正文模型（+「换」）
   「下一步：xxx」大按钮
@@ -115,7 +115,8 @@
 
 手机切后台、锁屏，或电脑标签页长时间在后台时，浏览器冻结页面、断开连接，酒馆后端发现连接断了就取消发往模型的请求。正在「播放媒体」的页面不冻结，所以自动写作整个运行期间（包括重试等待）循环播放无声音频。
 
-- `silentWav()`：**10 秒**、8000 Hz、8 位单声道，每个采样都是 128（零点）。短于 5 秒 Chrome 当提示音、不建媒体会话。
+- `silentWav()`：**10 秒**、8000 Hz、16 位单声道，每个采样都是 `DC_LEVEL = 32`（约 -60 dBFS 的直流）。短于 5 秒 Chrome 当提示音、不建媒体会话。
+- **不能用全零**（1.12.5 之前就是全零）：Chrome 按实际输出的音量判断页面在不在出声，门槛约 -72 dBFS，全零判成没出声，电脑上没有喇叭图标、手机上照样被冻结。实测 16 算出声、4 不算。直流频率为 0，听不见。也不能调低 `volume`，音量在检测之前乘上去。
 - 用 `<audio>` 不用 Web Audio；**不能设 `muted`**（静音媒体不拿音频焦点）。
 - `startKeepAlive` 必须在点击「开始」时同步调用；被别的 app 抢焦点暂停后，`visibilitychange` / `pointerdown` 时自动接着放。
 - `stopKeepAlive` 只清自己设的 `mediaSession.metadata`（标题 `小说写作助手：自动写作中`），不动别的保活扩展。
@@ -133,7 +134,7 @@
 ## 相关单测
 
 - `tests/notify.test.js`：`chimeWav` 格式和渐入渐出、两种音不同、`notificationSupport` 三种原因。
-- `tests/keepalive.test.js`：无声 WAV 的格式与内容、没有浏览器音频时开关不报错。
+- `tests/keepalive.test.js`：保活 WAV 的格式、每个采样都是 `DC_LEVEL` 且在门槛范围内、没有浏览器音频时开关不报错。
 - `tests/light.test.js`（`lightStage` 等）、`tests/book-rules.test.js` / `tests/draft.test.js` / `tests/wb-check.test.js`（顺带覆盖 `plan-prompts.js`）：「下一步」和「规划提示词」用到的纯逻辑。面板本身和 `computeNext` 没有单测，改完要在酒馆里点一遍。
 
 ## 改动时要同步

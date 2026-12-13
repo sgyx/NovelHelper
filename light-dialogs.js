@@ -21,7 +21,7 @@ import { OUTLINE_PREFIX } from './constants.js';
 import { readJson } from './draft.js';
 import {
     LOOKS_TITLE, PERSONA_TITLE, UPGRADE_INSTRUCTIONS, applyLooks, batchChapters, formatLooks, lightBookEntries, markWants, parseTidy, readLooks,
-    stateContent, tidyInstructions, wantsFromText, wantsText,
+    stateContent, tidyInstructions, upgradedVolume, wantsFromText, wantsText,
 } from './light.js';
 
 function el(tag, className, text) {
@@ -366,7 +366,7 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
     const root = el('div', 'novel-workflow-book-rules');
     root.append(el('h3', '', '升级成剧情模式'));
     root.append(el('p', 'novel-workflow-hint',
-        '写着写着想认真写下去时用：按已写的内容整理出全书总纲、人物条目和故事线，之后按剧情模式写——这一段收卷，再规划后面几卷。人设、看点和已写的正文都留着。'));
+        '写着写着想认真写下去时用：按已写的内容整理出全书总纲、人物条目和故事线，之后按剧情模式写——到目前为止写的算第 1 卷，在这个对话里收卷，再从第 2 卷起规划。人设、看点和已写的正文都留着。'));
     const picker = buildRoutePicker(getContext, ['buildBook'], { busy: () => busy });
     const run = button('整理');
     const { row: actions, status } = actionsRow(run);
@@ -461,11 +461,12 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
             const rules = readRules(data);
             applyRules(data, { ...rules, mode: '', focus: rules.focus || String(generated?.focus ?? '').trim() }, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
             await saveBookData(live, book, data);
-            // 这一段从此算作一卷：卷号就是段号，之后收卷、规划后续卷都按卷来
-            await writeVolume(live, { ...readVolume(live), light: false });
+            // 到目前为止写的所有段合起来算第 1 卷（和总纲对上，见 upgradedVolume），之后收卷、规划后续卷都按卷来
+            assertSameChat(target, getContext());
+            await writeVolume(live, upgradedVolume(readVolume(live)));
             busy = false;
             await popup.complete(live.POPUP_RESULT.AFFIRMATIVE);
-            notice(`已升级成剧情模式：写了全书总纲${loreResult.applied.length ? `、${loreResult.applied.length} 个人物条目` : ''}${threads.length ? '、故事线' : ''}。下一步：这一段写完后「收卷」，再「规划后续卷」。`, 'success');
+            notice(`已升级成剧情模式：写了全书总纲${loreResult.applied.length ? `、${loreResult.applied.length} 个人物条目` : ''}${threads.length ? '、故事线' : ''}。这个对话从现在起算第 1 卷。下一步：写完后「收卷」，再「规划后续卷」。`, 'success');
             onDone?.();
         } catch (error) {
             saveStatus.textContent = error.message || '写回失败。';

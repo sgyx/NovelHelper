@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     bookSections, sectionAt, scanCandidates, regionFor, nameExcerpts, logFor, spotRequest, parsePatches, cleanAnchor,
     locate, paragraphStyle, editFor, resolvePatches, applyEdits, changeList, spicedFileName, wholeLimit, continueRequest,
-    LARGE_REPLACE, WHOLE_DEFAULT,
+    LARGE_REPLACE, WHOLE_DEFAULT, resumeMode, jobEdits,
 } from '../spice.js';
 import { cutAtChapter } from '../chunking.js';
 
@@ -272,5 +272,27 @@ describe('续写只用到第几章', () => {
         assert.ok(cutAtChapter('没有章节的一段话', 1).error);
         const twice = `${makeBook(5)}第二卷 新篇\n${makeBook(5)}`;
         assert.equal(cutAtChapter(twice, 2).repeated, true);
+    });
+});
+
+describe('接回整本进度、书又超过整本上限', () => {
+    const job = {
+        mode: 'whole',
+        spots: [{ result: { patches: [{ on: true, edit: { start: 1, end: 1, text: '逐处' } }] } }],
+        whole: { result: { patches: [{ on: true, edit: { start: 0, end: 0, text: '整本' } }] } },
+    };
+
+    test('超过上限时退回逐处，导出的也是逐处的改动', () => {
+        assert.equal(resumeMode(job, false), 'spots');
+        assert.equal(resumeMode(job, true), 'whole');
+        assert.equal(resumeMode({ ...job, mode: 'spots' }, true), 'spots');
+        assert.deepEqual(jobEdits({ ...job, mode: resumeMode(job, false) }).map(edit => edit.text), ['逐处']);
+        assert.deepEqual(jobEdits(job).map(edit => edit.text), ['整本']);
+    });
+
+    test('没勾的、没算出位置的改动不导出', () => {
+        const spots = [{ result: { patches: [{ on: false, edit: { text: 'a' } }, { on: true, edit: null }, { on: true, edit: { text: 'b' } }] } }, { result: null }];
+        assert.deepEqual(jobEdits({ mode: 'spots', spots, whole: {} }).map(edit => edit.text), ['b']);
+        assert.deepEqual(jobEdits({ mode: 'whole', spots, whole: { result: null } }), []);
     });
 });

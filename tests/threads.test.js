@@ -188,3 +188,21 @@ describe('接到别的流程上', async () => {
         assert.match(planInjection(book, 3), /【故事线（各条线走到了哪一步）】\n【主线】/);
     });
 });
+
+describe('状态里的否定和「快要」不算了结', () => {
+    test('「进行中，还没结束」仍是进行中，保存一次也不会落成已了结', () => {
+        for (const status of ['进行中，还没结束', '尚未了结', '未完结', '没有收束', '还没有结束', '不会就此结束', '即将了结', '快要结束了', '接近收束']) {
+            assert.equal(statusOf({ status }).kind, 'active', status);
+        }
+        const [thread] = mergeThreads([], [{ name: '复仇线', status: '进行中，还没结束', progress: '刚开始' }]).threads;
+        assert.equal(thread.status, '进行中');
+    });
+
+    test('真的了结照认；否定只管紧跟着的那个词', () => {
+        for (const status of ['已了结', '结束', '第3卷已完结', '已收束', '没想到就这么结束了']) {
+            assert.equal(statusOf({ status }).kind, 'done', status);
+        }
+        assert.deepEqual(statusOf({ status: '暂停至第5卷，还没结束' }), { kind: 'paused', until: 5 });
+        assert.equal(statusOf({ status: '还没暂停' }).kind, 'active');
+    });
+});

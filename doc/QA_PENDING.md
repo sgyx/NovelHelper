@@ -1,53 +1,43 @@
 # 待确认事项
 
-> 更新：2026-12-13 · 来源：建知识库时逐模块读代码发现的疑点
+> 更新：2026-12-13 · 来源：建知识库时逐模块读代码发现的疑点（原「疑似 bug」6 条和「回退到第 1 章」已在 1.12.5 修掉）
 
 读代码定不下来的事、疑似 bug、代码和文档（手册 / 注释 / 界面文字）对不上的地方，都记在这里。
 确认后：是 bug 就修并写进 CHANGELOG；是有意的就把原因补进对应文档或代码注释；然后从这里删掉。
 **这里的内容都不是事实，不要当依据。**
 
-## 疑似 bug（建议优先实测）
-
-1. **回退到已隐藏的章，切点可能算错**（`rollback.js`）：分支切点用的是 `hideEndFor(chat, n)`，而 `hideEndFor` 会跳过已隐藏的消息。定稿默认只留最近几章可见，如果回退到一个已经被隐藏的章（比如定稿了 10 章、保留 2 章可见、回退到第 3 章），切点可能落在第 9 章前面。这样分支里会留下旧的第 3～8 章，`rehide` 还会把它们取消隐藏。`hideEndFor` 没有单测，需要实跑。
-2. **只替换末卷时，【暗线】【结局】会丢**（`outline-patch.js` 的 `trailingBlockStart` / `keepTrailingBlocks`）：末卷后面的尾段之后如果还有一行「第N卷之后：待定」，尾段识别不到。收卷的 `mergeOutline` 和整理进总纲的 `mergePlanOutline` 只替换末卷时，模型没带上的尾段会静默丢掉，也不提醒（已实测）。1.12.3 只修了「删末卷」这条路。
-3. **Markdown 小节标题以「第N卷」开头会切出假卷**（`outline-patch.js` 的 `headingNumber`）：卷内写「### 第九卷伏笔安排」会切出一个假的第 9 卷，真正的「## 第九卷」被降级。纯文本总纲里不以句号结尾的短行（「第二卷的决战推迟了」）也可能被切。没有单测。是修，还是继续靠提示词让作者避开？
-4. **故事线状态误判**（`threads.js` 的 `statusOf`）：状态里只要出现「结束」等字就判成已了结，「进行中，还没结束」保存一次就落盘成「已了结」（已实测）。
-5. **整本加料的模式对不上**（`spice-dialog.js` 的 `openBook`）：接回一份 `mode: 'whole'` 的进度、而书已超过整本上限时，只把单选框切到逐处，没有改 `job.mode`。之后取改动仍按整本，导出的可能是整本的补丁。没实测。
-6. **升级成剧情模式后卷号对不上**（`light.js`）：升级时总纲只写一个「## 第1卷」，但当前对话的卷号等于段号（可能是 3）。之后收卷的判断和 `outlineHasVolume(段号 + 1)` 可能都对不上。没实跑。
-
 ## 代码与文档 / 注释 / 界面文字不一致
 
-7. 定稿隐藏旧版本：手册说「本卷大纲没保存时不隐藏」，但 `finalize.js` 的 `draftRangeFor`（同一章旧版本的隐藏）不管大纲存没存都会做。
-8. 正文清理：`textfilter.js` 的清理流程第 4 步跑了「仅显示」类正则，但设置弹窗里的说明写着「不用『仅显示』脚本」。
-9. 回退弹窗说「后悔了可以整本还原」，但插件里没有「从快照整本还原」的入口（只能靠酒馆里手动切到快照书）。
-10. 加料出错：手册说「别的错误跳过这一处接着跑」，代码是连续两处失败就停。
-11. 手册「规划提示词」一节说「导入大纲」是三步，代码里是五步（多了分卷、加料）。
-12. `plan-prompts.js` 里 `skeleton` 的 `desc` 还写着「目标/压力/升级/反转/高潮/钩子」，和现在的 `VOLUME_FIELDS` 对不上（用户可见文案）。
-13. `continuation.js` 注释说原作正文「在选文件的那一刻就存好」，实际是点「开始补档」时才写进 IndexedDB。
-14. `panel.js` 注释说它「能脱离酒馆单独打开预览页」，但仓库里没有预览页文件。
-15. 整本备份不包含 IndexedDB 里的续写补档、原作加料进度，手册只写了「全局设置不在备份里」，没提这一项。
+1. 定稿隐藏旧版本：手册说「本卷大纲没保存时不隐藏」，但 `finalize.js` 的 `draftRangeFor`（同一章旧版本的隐藏）不管大纲存没存都会做。
+2. 正文清理：`textfilter.js` 的清理流程第 4 步跑了「仅显示」类正则，但设置弹窗里的说明写着「不用『仅显示』脚本」。
+3. 回退弹窗说「后悔了可以整本还原」，但插件里没有「从快照整本还原」的入口（只能靠酒馆里手动切到快照书）。
+4. 加料出错：手册说「别的错误跳过这一处接着跑」，代码是连续两处失败就停。
+5. 手册「规划提示词」一节说「导入大纲」是三步，代码里是五步（多了分卷、加料）。
+6. `plan-prompts.js` 里 `skeleton` 的 `desc` 还写着「目标/压力/升级/反转/高潮/钩子」，和现在的 `VOLUME_FIELDS` 对不上（用户可见文案）。
+7. `continuation.js` 注释说原作正文「在选文件的那一刻就存好」，实际是点「开始补档」时才写进 IndexedDB。
+8. `panel.js` 注释说它「能脱离酒馆单独打开预览页」，但仓库里没有预览页文件。
+9. 整本备份不包含 IndexedDB 里的续写补档、原作加料进度，手册只写了「全局设置不在备份里」，没提这一项。
 
 ## 是否有意（需要作者说明）
 
-16. `volume-close.js` 的 `applyClose` 新建「前情提要」「核心设定」时没设 `ignoreBudget`，和 `constants.js` 注释「建的时候都设成不受预算限制」不一致。老书目前只能靠体检的 `protectKeyEntries` 补。
-17. `createNovelBook` 建的人物条目不设 `preventRecursion`，定稿时新建的会设。
-18. `discussion.js` 的 `futurePlan` 去前缀用 `.replace(OUTLINE_PREFIX, '')`，而 `stripOutlinePrefix` 只认开头，两处口径不同。
-19. 轻量审稿换成了 `LIGHT_REVIEW_INSTRUCTIONS`，但 `runTask` 的 `format` 仍是剧情模式那句（「必查项在前」）。
-20. `parseOutline` 认【暂留】但不保存，保存大纲后这一栏就丢了（注释说只是防止它被拼进第 1 章）。
-21. 定稿弹窗 `applyTail` 失败时没有显示模型原始输出。
-22. `hideEndFor` 在第 1 章时直接返回 -1，回退到第 1 章只报「找不到第 1 章的回复」。
-23. 保留结局的合并里：副本有、主书也有、但起点快照没有的条目，不会出现在合并列表里。
-24. 收卷弹窗的卷号可以改，写回时没有任何校验。
-25. `mergeImport` 的标黄提醒不考虑删卷（讨论模式删卷会标黄，导入模式不会）。
-26. 升级成剧情模式只改当前对话的 `volume.light`，之前各段对话仍是轻量。
-27. `markWants` 用双向包含匹配，模型写一行很短的字会勾掉所有包含它的「想看」；`discussionContext` 超上限时是 `break` 不是 `continue`。
-28. `findChapters` 先删掉「万」再交给 `parseNumber`，汉字写的万位章号会解析错。
-29. `prompt-dialog.js` 的 `defaultText` 没有 `spice` / `spiceWhole`；`newbook.js` 的 `wbSecrets`、`wb-check-dialog.js` 的 `wbStyle` 不在 `PROMPT_GROUPS` 里，这几步没法加附加要求。
-30. `caps` 里的 `ok` 计数没有显式保存，只在下次设置保存时顺带落盘。
-31. 加料弹窗的 `showInfo` 用「标题是否以『第 』（带空格）开头」判断认没认出章节，全书都是「第 1 章」写法时会误报。
-32. `mount()` 只在 DOMContentLoaded 时执行一次，没有重试。
+10. `volume-close.js` 的 `applyClose` 新建「前情提要」「核心设定」时没设 `ignoreBudget`，和 `constants.js` 注释「建的时候都设成不受预算限制」不一致。老书目前只能靠体检的 `protectKeyEntries` 补。
+11. `createNovelBook` 建的人物条目不设 `preventRecursion`，定稿时新建的会设。
+12. `discussion.js` 的 `futurePlan` 去前缀用 `.replace(OUTLINE_PREFIX, '')`，而 `stripOutlinePrefix` 只认开头，两处口径不同。
+13. 轻量审稿换成了 `LIGHT_REVIEW_INSTRUCTIONS`，但 `runTask` 的 `format` 仍是剧情模式那句（「必查项在前」）。
+14. `parseOutline` 认【暂留】但不保存，保存大纲后这一栏就丢了（注释说只是防止它被拼进第 1 章）。
+15. 定稿弹窗 `applyTail` 失败时没有显示模型原始输出。
+16. 保留结局的合并里：副本有、主书也有、但起点快照没有的条目，不会出现在合并列表里。
+17. 收卷弹窗的卷号可以改，写回时没有任何校验。
+18. `mergeImport` 的标黄提醒不考虑删卷（讨论模式删卷会标黄，导入模式不会）。
+19. 升级成剧情模式只改当前对话的 `volume.light`，之前各段对话仍是轻量。
+20. `markWants` 用双向包含匹配，模型写一行很短的字会勾掉所有包含它的「想看」；`discussionContext` 超上限时是 `break` 不是 `continue`。
+21. `findChapters` 先删掉「万」再交给 `parseNumber`，汉字写的万位章号会解析错。
+22. `prompt-dialog.js` 的 `defaultText` 没有 `spice` / `spiceWhole`；`newbook.js` 的 `wbSecrets`、`wb-check-dialog.js` 的 `wbStyle` 不在 `PROMPT_GROUPS` 里，这几步没法加附加要求。
+23. `caps` 里的 `ok` 计数没有显式保存，只在下次设置保存时顺带落盘。
+24. 加料弹窗的 `showInfo` 用「标题是否以『第 』（带空格）开头」判断认没认出章节，全书都是「第 1 章」写法时会误报。
+25. `mount()` 只在 DOMContentLoaded 时执行一次，没有重试。
 
 ## 没核实的酒馆行为
 
-33. `scanDepth: 1` 是不是「只扫最新一条消息」：按字段含义和代码注释写的，没对照酒馆源码。
-34. `setExtensionPrompt` 各注入键的位置和深度参数在酒馆里的具体含义。
+26. `scanDepth: 1` 是不是「只扫最新一条消息」：按字段含义和代码注释写的，没对照酒馆源码。
+27. `setExtensionPrompt` 各注入键的位置和深度参数在酒馆里的具体含义。

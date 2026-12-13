@@ -113,11 +113,17 @@ runTask('buildBook', system: UPGRADE_INSTRUCTIONS,
   人物条目按块解析 → applyLoreChanges（create）
   threads → mergeThreads([], …) → applyThreads
   applyRules({ ...rules, mode: '', focus: rules.focus || 生成的 focus })   ← 书从此是剧情模式
-  writeVolume({ ...当前本卷数据, light: false })                         ← 这一段算作一卷，卷号就是段号
+  writeVolume(upgradedVolume(当前本卷数据))  → { …, light: false, volume: 1 }   ← 到目前为止所有段合起来算第 1 卷
 ```
 
 `UPGRADE_INSTRUCTIONS` 要求总纲开头写全书主线（没定的写「待定」），只写一卷「## 第1卷：卷名」概括已写部分并注明「已写完（第1～N章）」，
-最后一行「第1卷之后：待定」，**不替作者规划后面的卷**。之后按剧情模式：这一段收卷，再规划后续卷。人设、看点、已写正文都留着。
+最后一行「第1卷之后：待定」，**不替作者规划后面的卷**。之后按剧情模式：当前对话收第 1 卷，再规划后续卷（从第 2 卷起）。人设、看点、已写正文都留着。
+
+**卷号为什么改成 1**（1.12.5）：轻量模式的卷号就是段号，写到第 3 段时是 3。以前升级只改 `light`，总纲里只有「第1卷」，
+收卷弹窗却默认收第 3 卷（总纲里找不到），「下一步」查 `outlineHasVolume(4)`，规划后续卷也从第 4 卷算起。
+现在 `upgradedVolume` 把当前对话的卷号改成 1；章号、`startedThrough` / `archivedThrough` 不动（前几段的正文在别的对话里，
+这个对话只管自己写的那几章，收卷的摘要也只覆盖这一段，作者可以在收卷弹窗里补）。对话名「书名 第N段」不改
+（`nameCurrentChat` 只给默认时间戳名的对话改名）。测试：`tests/light.test.js`「升级成剧情模式后的卷号」。
 
 ## 数据格式
 
@@ -187,7 +193,7 @@ runTask('buildBook', system: UPGRADE_INSTRUCTIONS,
 - **〔看点〕必须停用**：它不是给写正文用的，`applyLooks` 每次写都强制 `disable = true`。
 - **`arrangeBatch` 读世界书后要校验对话没切走**（`assertWritingChat`），并且按「现在的」本卷数据只改 `replanFrom`，否则会整份覆盖别的对话的本卷数据。
 - **`markWants` 是宽匹配**：模型在【这批写到的想看】里写了很短的一行（比如两个字），会把所有包含这两个字的想看都勾掉。
-- **升级只改当前对话的 `light`**：`applyRules` 把书级 mode 清空后整本书都按剧情模式走，但之前各段对话里的 `volume.light` 仍是 `true`（只影响显示措辞）。
+- **升级只改当前对话的 `light` 和卷号**：`applyRules` 把书级 mode 清空后整本书都按剧情模式走，但之前各段对话里的 `volume.light` 仍是 `true`、卷号仍是段号（只影响显示措辞）。当前对话的卷号改成 1（`upgradedVolume`），别改回「卷号 = 段号」。
 - **轻量开书只能在新对话里**：`assertFreshChat` 的条件和 `index.js` 里「用现成世界书开书」重新体检的放行条件要一致。
 
 ## 相关单测

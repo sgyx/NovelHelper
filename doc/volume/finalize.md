@@ -12,7 +12,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `finalize.js` | `showFinalizeDialog`（弹窗）、`requestState` / `requestLore` / `batchNote` / `parseStateReply`（请求与解析，自动写本卷共用）、`writeFinalize`（唯一的写回入口）、`hideEndFor` / `draftRangeFor`（隐藏范围） |
+| `finalize.js` | `showFinalizeDialog`（弹窗）、`requestState` / `requestLore` / `batchNote` / `parseStateReply`（请求与解析，自动写本卷共用）、`writeFinalize`（唯一的写回入口）、`hideEndFor` / `draftRangeFor`（隐藏范围）、`rollbackCut`（回退切点，见 `doc/lifecycle/rollback_rewrite.md`） |
 | `world-state.js` | `archiveInstructions`（剧情状态任务指令）、`splitArchive` / `normalizeMarks`、`formatState`、`findState` / `updateState`、`readBook` / `worldRequest`、`assertSameChat` |
 | `lore.js` | `LORE_INSTRUCTIONS`、`findCandidates` / `buildLoreRequest`、`parseLoreResponse`、`applyLoreChanges`、`diffSentences`、`constantChars` |
 | `evidence.js` | 原文依据核对：`normalizeForMatch`、`quoteFound`、`checkEvidence`、`parseChangeBasis`、`EVIDENCE_LABELS` |
@@ -156,7 +156,7 @@ user：`{ 定稿章节, 本章涉及的现有条目（findCandidates，最多 MA
 
 - `writeFinalize` 是**唯一**写回入口，弹窗和自动写本卷必须都走它；两边各写一份，撤销记录、隐藏范围迟早对不上，卷内回退就会退错。
 - `writeFinalize` 第 5 步之后不能新增会抛错的逻辑（见上「世界书写成功后不再抛错」）。
-- `hideEndFor` / `draftRangeFor` 跳过作废消息（`isDiscarded`），`draftRangeFor` 用「比最长版短一半以上不算版本」防止聊天回复被当成最后一版留下、真正文被藏掉。这两个函数没有单测，改时要手工验证。
+- `hideEndFor` / `draftRangeFor` 跳过作废消息（`isDiscarded`），`draftRangeFor` 用「比最长版短一半以上不算版本」防止聊天回复被当成最后一版留下、真正文被藏掉。`hideEndFor` 还跳过已隐藏的消息（`is_system`），这对「隐藏旧章」是对的，但不能拿来当回退切点（回退用 `rollbackCut`）。`draftRangeFor` 没有单测，`hideEndFor` 只在 `tests/rollback-cut.test.js` 里有对照用例，改时要手工验证。
 - 隐藏只打标记不删消息，下标不变，批次里逐章处理不会错位；但每次 `hideChatMessageRange` 作用于**当前**对话，必须先确认没切走。
 - `splitArchive` 的标记（剧情状态、本章摘要、变化依据、完）与 `archive-tail.js` 的 `splitTail`、`normalizeMarks` 共用同一套写法；改标记名要三处一起改，并同步 `tailRule`。守护：`tests/markers.test.js`、`tests/parser-edges.test.js`。
 - 批次摘要必须能按章拆：`batchSummaries` 的章号正则要和 `chapterLabel` 产出的格式（可带「第N卷」）兼容。守护：`tests/finalize-batch.test.js`「分章摘要加粗、带卷号、列表符号都能拆开」。
@@ -172,7 +172,8 @@ user：`{ 定稿章节, 本章涉及的现有条目（findCandidates，最多 MA
 - `tests/lore.test.js`：候选条目、`buildLoreRequest`、`parseLoreResponse`、`diffSentences`、`applyLoreChanges`（跳过手改 / 已删 / 重名）、`constantChars`。
 - `tests/chatname-draft.test.js`：`readDraft` / `draftUsable` / `saveDraft` / `clearDraft`。
 - `tests/history.test.js`：`journalRecord`、`planUndo`、`applyUndo`。
-- 没有单测：`writeFinalize`、`hideEndFor`、`draftRangeFor`、`parseStateReply`、弹窗逻辑。
+- `tests/rollback-cut.test.js`：`rollbackCut`，顺带对照 `hideEndFor` 跳过已隐藏消息、第 1 章返回 -1。
+- 没有单测：`writeFinalize`、`draftRangeFor`、`parseStateReply`、弹窗逻辑。
 
 ## 改动时要同步
 

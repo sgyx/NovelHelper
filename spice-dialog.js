@@ -8,7 +8,7 @@ import { buildRoutePicker } from './route-picker.js';
 import { getRoute, getSettings } from './settings.js';
 import {
     DEFAULT_SCENE_WORDS, DEFAULT_SKIP_WORDS, SPICE_FORMAT, SPICE_LEAD, SPICE_REMINDER, SPOT_INSTRUCTIONS,
-    applyEdits, bookSections, changeList, continueRequest, logFor, parsePatches, regionFor, resolvePatches,
+    applyEdits, bookSections, changeList, continueRequest, jobEdits, logFor, parsePatches, regionFor, resolvePatches, resumeMode,
     scanCandidates, sectionAt, spicedFileName, splitWords, spotRequest, wholeInstructions, wholeLimit, wholeRequest,
 } from './spice.js';
 
@@ -243,10 +243,7 @@ export async function showSpiceDialog({ getContext, notice }) {
     }
 
     function acceptedCount() {
-        if (!job) return 0;
-        const spotEdits = job.spots.flatMap(spot => spot.result?.patches ?? []).filter(patch => patch.on && patch.edit).length;
-        const wholeEdits = (job.whole.result?.patches ?? []).filter(patch => patch.on && patch.edit).length;
-        return job.mode === 'whole' ? wholeEdits : spotEdits;
+        return job ? jobEdits(job).length : 0;
     }
 
     function refresh() {
@@ -321,7 +318,12 @@ export async function showSpiceDialog({ getContext, notice }) {
         }
         if (charset) job.charset = charset;
         applyJob(job);
-        if (job.mode === 'whole' && !wholeAllowed()) root.querySelector('input[name="nws-mode"][value="spots"]').checked = true;
+        const usable = resumeMode(job, wholeAllowed());
+        if (usable !== job.mode) {
+            job.mode = usable;
+            root.querySelector('input[name="nws-mode"][value="spots"]').checked = true;
+            scheduleSave();
+        }
         $('[data-resume]').replaceChildren();
         showInfo();
         renderQueue();
@@ -743,15 +745,8 @@ export async function showSpiceDialog({ getContext, notice }) {
 
     /* ---- 导出 ---- */
 
-    function chosenEdits() {
-        if (job.mode === 'whole') {
-            return (job.whole.result?.patches ?? []).filter(patch => patch.on && patch.edit).map(patch => ({ ...patch.edit, label: '整本' }));
-        }
-        return job.spots.flatMap(spot => (spot.result?.patches ?? []).filter(patch => patch.on && patch.edit).map(patch => ({ ...patch.edit })));
-    }
-
     function merged() {
-        const result = applyEdits(text, chosenEdits());
+        const result = applyEdits(text, jobEdits(job));
         const lines = changeList(sections, result.applied);
         if (result.skipped.length) lines.push('', `有 ${result.skipped.length} 处改动和别处改到了同一段原文，没有合进去：`, ...changeList(sections, result.skipped));
         return { ...result, lines };

@@ -8,32 +8,39 @@
 // 限流按报错里的时间等一两分钟）。这段时间没有请求，只在请求时放的话页面照样会在等待中被冻结，
 // 计时器停了，醒来时已经过了很久，或者干脆被系统回收。
 //
-// 细节沿用用户之前做的「后台保活」扩展（在模拟器上验证过切后台、锁屏能撑两分钟以上）：
+// 细节沿用用户之前做的「后台保活」扩展：
 // - 10 秒的 WAV：Chrome 对 5 秒以下的短音频当提示音，不建媒体会话、不出通知，享受不到「在放音乐」的待遇；
-// - 每个采样都是 8 位 PCM 的零点 128，完全无声；
+// - 采样不是全零，而是恒定的极小直流偏移（16 位的 32，约 -60 dBFS）：Chrome 按实际输出的音量判断页面
+//   「有没有在出声」（门槛约 -72 dBFS），全零被判成没出声 —— 电脑上标签页没有喇叭图标，手机上切后台照样断
+//   （1.12.5 之前就是这样）。直流没有振动、频率是 0，喇叭放不出、耳朵听不见，但 Chrome 的音量检测照样算数。
+//   实测 16（约 -66）算出声、4（约 -78）不算，取 32 留余量；
+// - 不能调低 volume：音量是在 Chrome 检测之前乘上去的，调低就被判成没出声；
 // - 用 <audio> 不用 Web Audio：安卓 Chrome 的媒体通知和音频焦点只跟 <audio>/<video> 走；
 // - 不能设 muted：静音的媒体不拿音频焦点、不出通知，等于没放。
 
-/** 无声 WAV 的字节（纯逻辑，方便测试）。seconds 秒、rate 采样率、8 位单声道 */
+/** 听不见的 WAV 的字节（纯逻辑，方便测试）。seconds 秒、rate 采样率、16 位单声道，每个采样都是 DC_LEVEL */
+export const DC_LEVEL = 32;
+
 export function silentWav(seconds = 10, rate = 8000) {
     const n = seconds * rate;
-    const buffer = new ArrayBuffer(44 + n);
+    const buffer = new ArrayBuffer(44 + n * 2);
     const view = new DataView(buffer);
     const text = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
     text(0, 'RIFF');
-    view.setUint32(4, 36 + n, true);
+    view.setUint32(4, 36 + n * 2, true);
     text(8, 'WAVE');
     text(12, 'fmt ');
     view.setUint32(16, 16, true);
     view.setUint16(20, 1, true);
     view.setUint16(22, 1, true);
     view.setUint32(24, rate, true);
-    view.setUint32(28, rate, true);
-    view.setUint16(32, 1, true);
-    view.setUint16(34, 8, true);
+    view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
     text(36, 'data');
-    view.setUint32(40, n, true);
-    new Uint8Array(buffer, 44).fill(128);
+    view.setUint32(40, n * 2, true);
+    // 逐个按小端写（WAV 规定小端），不依赖本机字节序
+    for (let i = 0; i < n; i++) view.setInt16(44 + i * 2, DC_LEVEL, true);
     return buffer;
 }
 

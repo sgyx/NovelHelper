@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     LOOKS_TITLE, PERSONA_TITLE, applyLooks, batchChapters, batchPrompt, findLooksEntry, formatLooks, lightBookEntries, lightStage, markWants,
-    parseLooks, parseTidy, readLooks, stateContent, tidyInstructions, wantsFromText, wantsText, LIGHT_REVIEW_INSTRUCTIONS, UPGRADE_INSTRUCTIONS,
+    parseLooks, parseTidy, readLooks, stateContent, tidyInstructions, wantsFromText, wantsText, LIGHT_REVIEW_INSTRUCTIONS, UPGRADE_INSTRUCTIONS, upgradedVolume,
 } from '../light.js';
 import { emptyVolume, chapterLabel, injectionText, leadingChapter } from '../volume.js';
 import { formatRules, isLight, parseRules } from '../book-rules.js';
@@ -146,5 +146,18 @@ describe('审稿与升级', () => {
     test('升级：总纲只概括已写的部分，后面待定', () => {
         assert.match(UPGRADE_INSTRUCTIONS, /第1卷之后：待定/);
         assert.match(UPGRADE_INSTRUCTIONS, /不要替作者规划后面的卷/);
+    });
+});
+
+describe('升级成剧情模式后的卷号', () => {
+    test('写到第 3 段时升级：当前对话算第 1 卷，和总纲里唯一的「第1卷」对上，下一卷是第 2 卷', () => {
+        const volume = { ...emptyVolume(), volume: 3, light: true, startedThrough: 60, archivedThrough: 75, tidiedThrough: 75 };
+        const upgraded = upgradedVolume(volume);
+        assert.equal(upgraded.volume, 1);
+        assert.equal(upgraded.light, false);
+        // 章号和进度不动：前几段的正文在别的对话里，这个对话只管自己写的这几章
+        assert.equal(upgraded.startedThrough, 60);
+        assert.equal(upgraded.archivedThrough, 75);
+        assert.match(UPGRADE_INSTRUCTIONS, /## 第1卷/);
     });
 });

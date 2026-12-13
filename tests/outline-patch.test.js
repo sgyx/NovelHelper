@@ -551,3 +551,71 @@ describe('mergeOutline：分隔行走样', () => {
         assert.deepEqual(merged.warnings, []);
     });
 });
+
+describe('末卷尾段后面还跟着「第N卷之后：待定」', () => {
+    const OLD = ['全书主线：复仇。', '', '## 第一卷 起', '第一卷内容。', '', '## 第二卷 承', '第二卷内容，写得比较长一些。',
+        '', '【暗线】师父是幕后黑手。', '', '【结局】主角放下仇恨。', '', '第2卷之后：待定'].join('\n');
+
+    test('收卷只替换末卷：模型没带的【暗线】【结局】和待定行原样补回', () => {
+        const merged = mergeOutline(OLD, '本卷完成：与计划一致\n〔第2卷〕\n第二卷新写法，内容改成这样那样。', 1);
+        assert.deepEqual(merged.keptBlocks, ['暗线', '结局']);
+        assert.match(merged.text, /第二卷新写法[\s\S]*【暗线】师父是幕后黑手。\n\n【结局】主角放下仇恨。\n\n第2卷之后：待定$/);
+    });
+
+    test('整理进总纲只替换末卷：同样补回', () => {
+        const merged = mergePlanOutline(OLD, { volumes: [{ volume: 2, content: '第二卷新写法，改了很多很多。' }] }, 1);
+        assert.deepEqual(merged.keptBlocks, ['暗线', '结局']);
+        assert.match(merged.text, /改了很多很多。\n\n【暗线】[\s\S]*【结局】主角放下仇恨。\n\n第2卷之后：待定$/);
+    });
+
+    test('模型自己写了待定行就不重复补', () => {
+        const merged = mergePlanOutline(OLD, { volumes: [{ volume: 2, content: '第二卷新写法。\n\n【暗线】改了。\n\n【结局】也改了。\n\n第2卷之后：待定' }] }, 1);
+        assert.deepEqual(merged.keptBlocks, []);
+        assert.equal(merged.text.match(/第2卷之后/g).length, 1);
+    });
+
+    test('收末卷：「实际写成」放在尾段和待定行之前', () => {
+        const merged = mergeOutline(OLD, '本卷完成：主角提前下山。', 2);
+        assert.match(merged.text, /第二卷内容，写得比较长一些。\n实际写成：主角提前下山。\n\n【暗线】/);
+        assert.match(merged.text, /第2卷之后：待定$/);
+    });
+
+    test('追加新卷时旧待定行照旧去掉，尾段挪到新末卷后面', () => {
+        const merged = mergePlanOutline(OLD, { volumes: [{ volume: 3, content: '第三卷内容。\n第3卷之后：待定' }] }, 1);
+        assert.doesNotMatch(merged.text, /第2卷之后/);
+        assert.match(merged.text, /## 第三卷\n第三卷内容。\n第3卷之后：待定\n\n【暗线】[\s\S]*【结局】主角放下仇恨。$/);
+    });
+});
+
+describe('「第N卷」开头的小节标题和短句不是卷标题', () => {
+    test('比卷标题低一级的 Markdown 小节「### 第九卷伏笔安排」不切出假卷', () => {
+        const text = ['## 第八卷 风起', '第八卷内容。', '### 第九卷伏笔安排', '玉佩要在第九卷揭开。', '第八卷其余内容。', '', '## 第九卷 云涌', '第九卷内容。'].join('\n');
+        const split = splitOutline(text);
+        assert.deepEqual(split.sections.map(section => [section.number, section.lines[0]]), [[8, '## 第八卷 风起'], [9, '## 第九卷 云涌']]);
+        assert.ok(split.sections[0].lines.includes('第八卷其余内容。'));
+    });
+
+    test('低一级的小节就算像标题也不算卷：卷标题有自己的一级', () => {
+        const text = ['## 第一卷 起', '### 第二卷 的铺垫', '内容。', '## 第二卷 承', '内容。', '## 第三卷 转', '内容。'].join('\n');
+        assert.deepEqual(splitOutline(text).sections.map(section => section.lines[0]), ['## 第一卷 起', '## 第二卷 承', '## 第三卷 转']);
+    });
+
+    test('卷标题本来就用 ### 写的照常切', () => {
+        const text = ['# 全书', '### 第一卷 起', '内容。', '### 第二卷 承', '内容。'].join('\n');
+        assert.deepEqual(splitOutline(text).sections.map(section => section.number), [1, 2]);
+    });
+
+    test('卷号后面直接接「的」或伏笔、安排这类说明词，不算标题', () => {
+        assert.equal(headingNumber('第二卷的决战推迟了'), null);
+        assert.equal(headingNumber('## 第九卷伏笔安排'), null);
+        assert.equal(headingNumber('第三卷剧情要点'), null);
+        const plain = ['第一卷 起', '第二卷的决战推迟了', '第一卷其余内容', '第二卷 承', '第二卷内容'].join('\n');
+        assert.deepEqual(splitOutline(plain).sections.map(section => section.lines[0]), ['第一卷 起', '第二卷 承']);
+    });
+
+    test('卷名紧贴卷号的标题照认', () => {
+        assert.equal(headingNumber('第一卷潜龙在渊'), 1);
+        assert.equal(headingNumber('## 第三卷中原风云'), 3);
+        assert.equal(headingNumber('第二卷：伏笔'), 2);
+    });
+});

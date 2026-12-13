@@ -32,6 +32,7 @@
   打开时 savedJobs() 扫 sj:* → 「保存的加料进度」（接回 / 丢弃）
   选 txt → decode → \r\n 统一成 \n → openBook(text)
      sections = bookSections(text)；hashText 查 sj:<hash>，没有就 emptyJob + 存 st:<hash>
+     job.mode = resumeMode(job, 整本没超上限)：存的是整本、书又超过整本上限时改成逐处并保存
   ── 长篇逐处 ──
   扫描全书 → scanCandidates(text, sections, { sceneWords, skipWords }) → 勾选 → addSpot
   也可「加这一章」：按章号（section.number）或标题里的字 → addSpot({ pos: section.start })（整章，没有 snippet）
@@ -45,7 +46,7 @@
   生成 → ask({ system: wholeInstructions({ reroute }), material: wholeRequest, promptId 'spiceWhole', more: MORE_WHOLE })
        → resolvePatches(text, patches, { allowReroute })
   ── 导出 ──
-  chosenEdits()（按 job.mode 取逐处或整本里勾选且有 edit 的）→ applyEdits(text, edits)
+  jobEdits(job)（按 job.mode 取逐处或整本里勾选且有 edit 的）→ applyEdits(text, edits)
      → 下载 spicedFileName(title)；改动清单 changeList(sections, applied/skipped)
 ```
 
@@ -121,6 +122,9 @@ pos 前留 40%。起点往后挪到下一个换行（只在 `min(2000, max × 0.
 `wholeLimit(cap)`：`spice` 路由对应模型在 `caps` 里记过上限 → `min(WHOLE_HARD, floor(cap × 0.7))`
 （`WHOLE_HARD = 200000`）；没记过 → `WHOLE_DEFAULT = 80000`。全书 `text.length` 超过就禁用「短篇整本」单选。
 `caps` 只由续写补档写入（见 `doc/continuation/chunking.md`），加料从不学习上限。
+
+接回一份整本进度时，如果这本书现在超过了整本上限（换了上限更小的模型），`resumeMode` 退回逐处，**进度里的 `job.mode` 一起改并保存**，
+不能只改单选框：导出和「勾了几处」都按 `job.mode` 取改动（`jobEdits`），1.12.5 之前只改了单选框，界面显示逐处、导出的却是整本那份补丁。
 
 ### 失败怎么停（`runSpots`）
 
@@ -243,6 +247,8 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - 「就地资料」：短章整章 / 长章节选且 pos 在范围内、人物摘录只取加料点之前且不超预算、已加料记录只带勾过的、请求包含各块、接着写的请求带末尾
 - 「解析与定位」：拆插入 / 替换 / 记录与完整性、缺字段标坏、清理引号和「之后」、不看标点全半角、省略号截短与重复计数、段落样式
 - 「落成改动与合成」：句中插入拆段、半句挪到句末、段末插入、替换句中一句、替换整段保留缩进、改写到结尾、`resolvePatches` 坐标与默认不勾、重叠只用先出现的、改动清单与文件名、整本上限
+
+- 「接回整本进度、书又超过整本上限」：`resumeMode` 退回逐处、`jobEdits` 按模式取勾上且有位置的改动
 
 弹窗层 `spice-dialog.js`（暂停、连续失败停、toast 收集、截断续写拼接、导出）没有单测。
 

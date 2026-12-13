@@ -73,13 +73,13 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | 世界书整本写回（`saveBookData` 等） | 两个流程同时读改写会丢一方的改动，靠 `autopilotBusy()` 拦手动入口；写完必须塞缓存、刷编辑器，否则酒馆拿旧缓存发给模型或把旧版本存回去 |
 | `llm.js` 的 `EMPTY_REPLY` 措辞 | 自动写本卷按报错文字分类，改出「过滤」「超时」这类词，分类就变了 |
 | `book-workflow.js` 的 `createNovelBook` 给总纲设的字段 | `scanDepth: 1`、非常驻。改掉任何一项，写正文就会带上后续计划，模型提前写剧情 |
-| `outline-patch.js` 的 `headingNumber` / `HEAD_RE` | Markdown 标题行首是「第N卷」就一定算卷标题，附录小标题会切出假卷，之后按卷替换会把不该换的一起换掉。没有单测守着 |
-| `outline-patch.js` 的 `mergeOutline` / `mergePlanOutline` | 「已写完的卷一律不动」的唯一保证；末卷尾段（【暗线】【结局】）的保留有已知缺口，见 `doc/QA_PENDING.md` |
+| `outline-patch.js` 的 `headingNumber` / `HEAD_RE` / `META_RE` / `volumeLevel` | 认错一行卷标题，就切出假卷，之后按卷替换会把不该换的一起换掉，不报错。和卷标题同级、卷号后带空格的小节仍会被当成卷标题。改规则先拿真实总纲前后对比切分结果 |
+| `outline-patch.js` 的 `mergeOutline` / `mergePlanOutline` | 「已写完的卷一律不动」的唯一保证；末卷尾段（【暗线】【结局】，连同「第N卷之后：待定」）靠 `trailingBlockStart` 识别，漏认就静默丢 |
 | `volume.js` 的 `leadingChapter` | 拒绝规则防止「聊天被当成正文」。放宽后定稿会藏掉真正的正文；审稿、定稿、导出、查原文、隐藏都靠它认章 |
 | `volume.js` 的 `parseOutline` / `outlineText` | 必须能互相往返；字段顺序（重场在字数前）错了会静默串到别的卡 |
 | `volume.js` 的 `mergeCards` | `through` 必须传 `progressThrough`，只按已定稿算会丢掉写完没定稿的卡 |
 | 正文类指令的收尾句 | 「之后只输出……正文。」被 `archive-tail.js` 的 `OUTPUT_ONLY_RE` 识别，改了句子，【定稿资料】钩子静默失效 |
-| `finalize.js` 的 `writeFinalize` | 弹窗和自动写本卷唯一的写回入口；`saveBook` 之后再有会抛错的步骤，重试一次就把同一章的变化叠两遍。`hideEndFor` / `draftRangeFor` 没有单测 |
+| `finalize.js` 的 `writeFinalize` | 弹窗和自动写本卷唯一的写回入口；`saveBook` 之后再有会抛错的步骤，重试一次就把同一章的变化叠两遍。`hideEndFor` 跳过已隐藏的消息，只能用来算隐藏范围，回退切点用 `rollbackCut`；`draftRangeFor` 没有单测 |
 | `world-state.js` 的 `splitArchive` + `archive-tail.js` 的 `splitTail` | 共用一组标记，改名要一起改；剧情状态首行「当前剧情状态｜截至…」还被 `history.js` 解析 |
 | `volume-close.js` 的 `applyClose` | 每项带生成时的旧内容，写前重读比对防覆盖手改；`plan.settings` 的 `null` / `''` / 非空 含义不同，传错会删掉各卷记下的设定 |
 | `autopilot-logic.js` 的 `pendingStillOurs` / `looksLikeReview` | 前者放宽会误删已定稿正文（1.9.3 出过）；后者是防「没审就定稿」的唯一检查 |
@@ -89,13 +89,13 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `backup-data.js` 的 `relatedBookNames` | 前缀里的「·」不能省；新持久数据放到 `books` 以外或 IndexedDB，整本备份不带，换电脑静默丢失 |
 | `chunking.js` 的 `findChapters` / `makeChunks` | 章节识别五处共用；切段必须首尾相接不丢字 |
 | `spice.js` 的 `resolvePatches` | 逐处加料必须传 `offset: region.start`，漏了改动落到全书开头附近，不报错 |
-| `book-rules.js` 的 `parseRules`、`threads.js` 的 `statusOf` | 解析规则防误吞；状态判断有已知误判，见 `doc/QA_PENDING.md` |
+| `book-rules.js` 的 `parseRules`、`threads.js` 的 `statusOf` | 解析规则防误吞；状态判成「已了结」的线不再发给模型，否定词靠 `NOT_YET_RE` 先去掉 |
 | `wb-check.js` 的 `PLUGIN_TITLES` / `IMPORTED_FIELD` | 漏登记的插件条目会被体检停用或删掉；原书条目必须靠条目上的标记识别 |
 
 ## 当前进度
 
-- ✅ 当前版本 1.12.4（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 当前版本 1.12.5（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份
 - ✅ 续写已有小说、原作加料、查原文、轻量模式、世界书体检
-- ✅ 开发知识库 doc/（2026-12-13 建立，31 篇）；疑点 34 条待作者确认，见 `doc/QA_PENDING.md`
+- ✅ 开发知识库 doc/（2026-12-13 建立，31 篇）；疑点 27 条待作者确认，见 `doc/QA_PENDING.md`
 - ⚠️ 弹窗层和请求层没有单测，只能靠真酒馆手动验证；用户在云酒馆上用真实预设，本地没走过的要说明

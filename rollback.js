@@ -10,7 +10,7 @@ import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { DISCARDED_FLAG, isDiscarded, readVolume, writeVolume } from './volume.js';
 import { latestChapterReply, messageText } from './textfilter.js';
-import { draftRangeFor, hideEndFor } from './finalize.js';
+import { draftRangeFor, hideEndFor, rollbackCut } from './finalize.js';
 import { endingOf } from './volume-close.js';
 import { applyUndo, legacyRange, planUndo, stamp, stateFromHistory, trimHistory } from './history.js';
 import { applyRewind, buildRewindRequest, parseRewind, rewindInstructions } from './rewind.js';
@@ -360,7 +360,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
 
             status.textContent = '正在处理聊天记录…';
             const textOf = message => messageText(live, message);
-            const cut = hideEndFor(live.chat, n, textOf);
+            const cut = rollbackCut(live.chat, n, textOf);
             let branched = false;
             if ($('[data-branch]').checked && cut >= 0) {
                 // 先给旧对话打上「已回退」：分支会复制这份数据，进了分支再整体覆盖成回退后的进度。

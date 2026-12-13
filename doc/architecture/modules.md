@@ -11,7 +11,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.12.4`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
+| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.12.5`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
 | `package.json` | 只给本地和 CI 跑检查用（`npm run check` / `npm test`），酒馆加载时不读；`"type": "module"`，没有任何依赖 |
 | `tools/check.mjs` | 静态检查：每个根目录 .js 语法、扩展内部具名导入是否真的导出、manifest 版本号是 x.y.z、入口文件存在 |
 | `.github/workflows/check.yml` | 每次 push / PR：Node 22 跑 `node tools/check.mjs` 和 `node --test "tests/**/*.test.js"` |

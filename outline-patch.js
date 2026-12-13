@@ -19,6 +19,10 @@ const PATCH_RE = new RegExp(`^[ \\t#*>]*(?:〔\\s*第\\s*(${NUMBER})\\s*卷[^〕
 const RANGE_RE = new RegExp(`^[ \\t#*>【\\[（(「]*第\\s*${NUMBER}\\s*卷\\s*[～~至到—–-]+\\s*第?\\s*${NUMBER}\\s*卷`);
 // 「像标题」：卷号后面紧跟行尾、空白或标点，而不是接着说话（「第九卷伏笔：玉佩」「第三卷的决战推迟了」）
 const TITLE_LIKE_RE = new RegExp(`^[ \\t#*>【\\[（(「]*第\\s*${NUMBER}\\s*卷(?:$|[\\s:：、·.,，*】\\]）)」｜|（(—–-])`);
+// 卷号后面直接接着说明词（「第九卷伏笔安排」「第三卷剧情要点」「第二卷的决战推迟了」）：这是在说某一卷的事，不是那一卷的标题。
+// 当成标题会提前切出一个假卷，真正的卷标题反而被当成续行，之后按卷替换会把夹在中间的上一卷内容一起换掉。
+// 只认紧贴卷号的这几个词：卷名紧贴卷号的标题（「第一卷潜龙在渊」）很常见，不能一律要求卷号后面有空格或标点
+const META_RE = new RegExp(`^[ \\t#*>【\\[（(「]*第\\s*${NUMBER}\\s*卷(?:的|伏笔|安排|计划|大纲|要点|节奏|设计|说明|备注|补充|总结|回顾|剧情|主线|开头|结尾|收尾|前半|后半|中段)`);
 // 「本卷完成」说明超过这么多行，多半是混进了没认出来的分卷新写法，要提醒作者看一眼
 const NOTE_MAX_LINES = 8;
 
@@ -33,12 +37,26 @@ export function headingNumber(line) {
     if (!text || [...text].length > 60 || /[。！？…]$/.test(text)) return null;
     // 「第8卷之后：待定」是收尾说明，不是卷标题；当成标题会切出一个不存在的第 8 卷
     if (new RegExp(`^[ \\t#*>]*第\\s*${NUMBER}\\s*卷之后`).test(text)) return null;
-    if (RANGE_RE.test(text)) return null;
+    if (RANGE_RE.test(text) || META_RE.test(text)) return null;
     const match = text.match(HEAD_RE);
     return match ? parseNumber(match[1]) : null;
 }
 
 const titleLike = line => TITLE_LIKE_RE.test(String(line ?? '').trim());
+
+/** Markdown 卷标题最常用的那一级；并列时取浅的 */
+function volumeLevel(lines) {
+    const counts = new Map();
+    for (const line of lines) {
+        const level = mdLevel(line);
+        if (level !== null && headingNumber(line) !== null) counts.set(level, (counts.get(level) ?? 0) + 1);
+    }
+    let best = null;
+    for (const [level, count] of counts) {
+        if (best === null || count > counts.get(best) || (count === counts.get(best) && level < best)) best = level;
+    }
+    return best;
+}
 
 /**
  * 按卷标题切开总纲。返回 { head, sections: [{ number, lines }] }，head 是第一个卷标题之前的部分（全书主线、设定等）。
@@ -54,9 +72,13 @@ export function splitOutline(text) {
     // 所以有 Markdown 卷标题的总纲里，不是 Markdown 标题的行还得「像标题」（卷号后面紧跟空白或标点）才算。
     // 纯文本总纲不加这道限制：那种总纲里卷标题本来就没有统一样式，收紧了反而切不开。
     const markdown = lines.some(line => headingNumber(line) !== null && mdLevel(line) !== null);
+    // 卷标题有自己的一级（多数卷标题用的那一级）：比它深的 Markdown 小节（「## 第八卷」里的「### 第九卷 的铺垫」）是卷内的小节，
+    // 就算写得像标题也不算新的一卷。按「多数」不按「最浅」：有一行误写成「# 第九卷」时，不至于把其余卷标题全降成小节
+    const level = markdown ? volumeLevel(lines) : null;
     for (const line of lines) {
         let number = headingNumber(line);
         if (number !== null && markdown && mdLevel(line) === null && !titleLike(line)) number = null;
+        if (number !== null && level !== null && mdLevel(line) !== null && mdLevel(line) > level) number = null;
         const current = sections.at(-1);
         if (number !== null && (!current || number > current.number)) sections.push({ number, lines: [line] });
         else if (current) current.lines.push(line);
@@ -259,13 +281,17 @@ function newHeading(lastHeading, number) {
 // 尾段：空行隔开、以【】开头的段落（【暗线】【结局】这类全书性的说明）
 const BLOCK_RE = /^[ \t#*>]*【([^】]{1,20})】/;
 
+// 尾段里还可能有一段「第N卷之后：待定」，常常排在【暗线】【结局】后面。也算尾段：
+// 不算的话从末尾往前找时第一段就不是【】开头，整组尾段都认不出来，只替换末卷时会被模型的新写法一起换掉
+const isTrailingHead = line => BLOCK_RE.test(line) || AFTER_RE.test(line);
+
 /** 返回尾段开始的行号（lines 已去掉末尾空行；等于 lines.length 表示没有尾段）。标题所在的第一段永远不算。 */
 function trailingBlockStart(lines) {
     let cut = lines.length;
     while (cut > 1) {
         let start = cut;
         while (start > 0 && lines[start - 1].trim()) start--;
-        if (start <= 1 || !BLOCK_RE.test(lines[start])) break;
+        if (start <= 1 || !isTrailingHead(lines[start])) break;
         cut = start - 1;
         while (cut > 1 && !lines[cut - 1].trim()) cut--;
     }
@@ -294,10 +320,16 @@ function blockParagraphs(lines) {
 function keepTrailingBlocks(oldLines, body) {
     const core = splitTrailing(oldLines).core;
     const labels = new Set(body.map(line => line.match(BLOCK_RE)?.[1]).filter(Boolean));
+    const hasAfter = body.some(line => AFTER_RE.test(line));
     const kept = [];
     const extra = [];
     for (const paragraph of blockParagraphs(core.slice(trailingBlockStart(core)))) {
-        const label = paragraph[0].match(BLOCK_RE)[1];
+        const label = paragraph[0].match(BLOCK_RE)?.[1];
+        // 「第N卷之后：待定」：新写法里自己写了就用它的，没写就照旧接在最后；不算进补回的名单（不是作者要核对的内容）
+        if (!label) {
+            if (!hasAfter) extra.push('', ...paragraph);
+            continue;
+        }
         if (labels.has(label)) continue;
         kept.push(label);
         extra.push('', ...paragraph);

@@ -58,6 +58,20 @@ export function hideEndFor(chat, keepFrom, textOf = message => message.mes) {
 }
 
 /**
+ * 回退到第 n 章时聊天从哪里切开：返回第 n 章（第一版）的那条指令之前一条消息的下标，找不到返回 -1。
+ * 不能复用 hideEndFor：酒馆隐藏消息就是把它标成 is_system，hideEndFor 会跳过；
+ * 定稿后只留最近几章可见，回退到已经隐藏的章（定稿 10 章、留 2 章、回退到第 3 章）时它会找到第 9 章，
+ * 分支里就留下了旧的第 3～8 章，rehide 先全部取消隐藏还会把它们重新发给模型。
+ * 这里只跳过作废的旧章和用户消息；同一章被隐藏的旧版本也算，切在最早那一版之前。
+ */
+export function rollbackCut(chat, n, textOf = message => message.mes) {
+    let index = chat.findIndex(message => !message.is_user && !isDiscarded(message) && (leadingChapter(textOf(message)) ?? 0) >= n);
+    if (index <= 0) return -1;
+    while (index > 0 && chat[index - 1].is_user) index--;
+    return index - 1;
+}
+
+/**
  * 同一章的旧版本（按审稿意见改过、或重写过的初稿）：返回要隐藏的 [起, 止]，没有返回 null。
  * 从第一版到最后一版之前的消息全藏掉（中间的修改指令和审稿意见也在里面），最后一版留着。
  * 开头那条「写本章」指令在第一版之前，不受影响。

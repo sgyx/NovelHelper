@@ -112,7 +112,7 @@
 ```json
 {
   "format": "novel-helper-book", "version": 1,
-  "exportedAt": "ISO 时间", "extensionVersion": "1.12.4",
+  "exportedAt": "ISO 时间", "extensionVersion": "1.12.5",
   "book": "主书名",
   "character": { "name": "", "avatar": "" },
   "worldBooks": [ { "name": "主书名", "data": { "entries": { } } }, { "name": "〔快照〕主书名·第1卷末", "data": { } } ],

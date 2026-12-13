@@ -613,3 +613,19 @@ export const WHOLE_HARD = 200000;
 export function wholeLimit(cap) {
     return cap > 0 ? Math.min(WHOLE_HARD, Math.floor(cap * 0.7)) : WHOLE_DEFAULT;
 }
+
+/**
+ * 接回进度时实际用哪种模式。存下的是整本、但这本书现在超过了整本上限（换了上限更小的模型）时只能逐处。
+ * 进度里的 mode 要跟着改，不能只改界面上的单选框：导出和「勾了几处」都按进度里的 mode 取改动，
+ * 只改单选框的话界面显示逐处，导出的却是整本那份补丁。
+ */
+export function resumeMode(job, wholeAllowed) {
+    return job?.mode === 'whole' && wholeAllowed ? 'whole' : 'spots';
+}
+
+/** 要合进原文的改动：按进度里的模式取整本或逐处的结果，只要勾上的、算出了位置的 */
+export function jobEdits(job) {
+    const usable = patches => (patches ?? []).filter(patch => patch.on && patch.edit);
+    if (job?.mode === 'whole') return usable(job.whole?.result?.patches).map(patch => ({ ...patch.edit, label: '整本' }));
+    return (job?.spots ?? []).flatMap(spot => usable(spot.result?.patches).map(patch => ({ ...patch.edit })));
+}
