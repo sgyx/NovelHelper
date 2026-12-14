@@ -287,7 +287,7 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
             const keep = getLimit(live, 'keepChapters');
             const end = hideEndFor(live.chat, to - keep + 1, message => messageText(live, message));
             if (end >= 0) await hideChatMessageRange(0, end, false);
-            await finish('已写回剧情状态和看点记录。在输入框里写上接下来想看什么，发送后保存这批章节卡。');
+            await finish('已写回剧情状态和看点记录。接着写上接下来想看什么，插入排一批的指令发送后，保存这批章节卡。');
         } catch (error) {
             saveStatus.textContent = error.message || '写回失败。';
             busy = false;
@@ -299,7 +299,7 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
         busy = true;
         refresh();
         try {
-            await finish('跳过了整理。在输入框里写上接下来想看什么，发送后保存这批章节卡。');
+            await finish('跳过了整理。接着写上接下来想看什么，插入排一批的指令发送后，保存这批章节卡。');
         } catch (error) {
             status.textContent = error.message || '操作失败。';
             busy = false;

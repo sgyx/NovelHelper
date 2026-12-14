@@ -41,7 +41,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 | 分组 | 主要文件 | 能否单测 |
 |------|---------|---------|
-| 入口与界面 | `index.js`、`panel.js`、`dialogs.js`、`style.css` | ❌ 弹窗层 |
+| 入口与界面 | `index.js`、`panel.js`、`dialogs.js`、`fill-form.js` + `fill-dialog.js`（分栏填写）、`style.css` | ❌ 弹窗层（`fill-form.js` ✅） |
 | 酒馆接口 | `st-api.js`、`world-state.js`（世界书读写入口） | 部分 |
 | 模型请求 | `llm.js`、`settings.js`、`route-picker.js`、`prompt-extras.js`、`textfilter.js`、`json-repair.js` | 部分 |
 | 开书 | `newbook.js`、`book-workflow.js`、`draft.js`、`lore.js`、`book-rules.js`、`threads.js` | ✅ 纯逻辑部分 |
@@ -51,7 +51,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | 续写加料 | `continuation.js`、`chunking.js`、`spice.js`、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
 | 轻量与体检 | `light.js`、`wb-check.js` 及各自的 `*-dialog.js` | ✅ 纯逻辑部分 |
 
-全部 72 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
+全部 74 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
 
 ## 最高频硬约束
 
@@ -95,7 +95,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 ## 当前进度
 
-- ✅ 当前版本 1.13.3（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 当前版本 1.13.4（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份
 - ✅ 续写已有小说、原作加料、查原文、轻量模式、世界书体检
 - ✅ 开发知识库 doc/（2026-12-13 建立，31 篇）；疑点 29 条待作者确认，见 `doc/QA_PENDING.md`

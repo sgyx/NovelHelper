@@ -82,7 +82,7 @@
      cut >= 0 → rehide(n-1, keep, startedThrough)
      没建分支：cut 之后的消息全部打 DISCARDED_FLAG，saveChat，再隐藏
      建了分支：nameCurrentChat(kind: 'branch')（放最后，对话 id 会变）
-     勾了重排 → 关弹窗后 onReplan(n) 插入重排指令
+     勾了重排 → 关弹窗后 onReplan(n)：分栏填写弹窗填【调整】，再插入重排指令
 ```
 
 `rehide`：先把整个对话取消隐藏，再逐章隐藏旧草稿（`draftRangeFor`），按「保留最近 keep 章」从头隐藏，最后把作废

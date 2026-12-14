@@ -2,7 +2,7 @@
 
 > 类别：architecture · 更新：2026-12-13 · 状态：已实现
 
-扩展是 72 个平铺在仓库根目录的 ES 模块（无构建、无依赖、无子目录），酒馆按 `manifest.json` 的
+扩展是 74 个平铺在仓库根目录的 ES 模块（无构建、无依赖、无子目录），酒馆按 `manifest.json` 的
 `"js": "index.js"` 加载入口，再顺着 `import` 把其余文件拉进来。文件多、全在一层，第一次看很难找到
 「某个功能在哪」。这篇按功能分组列出**全部** .js 文件，并写清依赖方向和「纯逻辑 / 弹窗层」的拆法 ——
 新增文件时照这个拆法放，单测和静态检查才管得到。
@@ -11,7 +11,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.13.3`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
+| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.13.4`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
 | `package.json` | 只给本地和 CI 跑检查用（`npm run check` / `npm test`），酒馆加载时不读；`"type": "module"`，没有任何依赖 |
 | `tools/check.mjs` | 静态检查：每个根目录 .js 语法、扩展内部具名导入是否真的导出、manifest 版本号是 x.y.z、入口文件存在 |
 | `.github/workflows/check.yml` | 每次 push / PR：Node 22 跑 `node tools/check.mjs` 和 `node --test "tests/**/*.test.js"` |
@@ -28,6 +28,8 @@
 | `index.js` | 唯一装配点：挂面板和快捷按钮、注册酒馆事件、`refreshStatus` 算状态区和「下一步」、所有按钮的 handler、各类注入的设置与撤销。见 `doc/architecture/panel_ui.md`、`doc/architecture/st_integration.md` | |
 | `panel.js` | 面板和输入框上方快捷按钮的长相与文案（`GROUPS` 按钮表、`buildPanel`、`buildChipBar`）。**不引用任何模块**，可脱离酒馆调样式 | |
 | `dialogs.js` | 「本卷大纲」「设置」「写正文用的模型」「上手指南」（`showGuideDialog`）四个弹窗 | |
+| `fill-form.js` | 分栏填写的纯逻辑：`parseFillForm` 从指令末尾拆出登记过的填写栏（`FILL_SLOTS`）、`buildFilled` 按原格式拼回、取消后带回草稿 | ✅ |
+| `fill-dialog.js` | 「分栏填写」弹窗 `showFillDialog`（开卷排纲、重排、排一批、空白章节卡），草稿只放内存 | |
 | `prompt-dialog.js` | 设置弹窗的「提示词」页：下拉选提示词 + 编辑附加要求，可展开看默认提示词全文 | |
 | `overview.js` | 「总览」只读弹窗 | |
 | `overview-data.js` | 总览用的纯逻辑：把卷数据和世界书整理成展示结构 | ✅ |
@@ -165,7 +167,7 @@ index.js（唯一装配点，谁都不 import 它）
 
 ## 核心设计（为什么这样做）
 
-- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 72 个文件在一层，靠这张表导航。
+- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 74 个文件在一层，靠这张表导航。
 - **纯逻辑能在 Node 里跑**：`st-api.js` 在 Node 里加载时所有内部文件都 import 失败、全部走顶替（不打日志），所以依赖它的纯逻辑文件照样能被 `node --test` 导入。`llm.js` 也能测：上下文是参数，测试传一个只有 `generateRaw` / `extensionSettings` 的假对象（见 `tests/llm-empty.test.js`）。
 - **`st-api.js` 用了顶层 `await`**（`await Promise.all([load(...)])`）：所有直接或间接依赖它的模块都要等这几个内部文件加载完才执行。动态 import 失败返回 `{}`，不会让整个扩展起不来。
 

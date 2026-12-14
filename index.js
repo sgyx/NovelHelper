@@ -51,6 +51,8 @@ import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
 import { showPlanExtendDialog } from './plan-dialog.js';
 import { outlineHasVolume, outlineVolumeRough, planInjection } from './planning.js';
 import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
+import { parseFillForm } from './fill-form.js';
+import { showFillDialog } from './fill-dialog.js';
 
 // 规划讨论对话专用的注入：总纲和退役名单。和本卷大纲分开一个键，互不覆盖。
 const PLAN_INJECT_KEY = 'novel-writing-workflow-plan';
@@ -320,13 +322,13 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
     if (!volume.cards.length) {
         const found = findOutlineReply(context);
         if (found) return { label: '保存本卷大纲', desc: `最近的回复里解析到 ${found.parsed.cards.length} 章，存进本卷后每次请求自动带上章节卡`, icon: 'fa-table-list', action: openOutline };
-        return { label: '开卷排纲', desc: '插入排纲指令，填好卷号和本卷主线后发送', icon: 'fa-list-ol', action: async () => insertMain(await outlineTemplate(volume)) };
+        return { label: '开卷排纲', desc: '分栏填好卷号和本卷主线，插入排纲指令后发送', icon: 'fa-list-ol', action: async () => insertMain(await outlineTemplate(volume), { form: '开卷排纲' }) };
     }
     if (volume.replanFrom) {
         if (findReplanReply(context, volume.replanFrom)) {
             return { label: '保存重排的大纲', desc: `最近的回复是从第 ${volume.replanFrom} 章起重排的章节卡，存进本卷（前面已定稿的卡保留）`, icon: 'fa-table-list', action: openOutline };
         }
-        return { label: `重排第${volume.replanFrom}章起的大纲`, desc: '回退时选了重新排纲：插入重排指令，在【调整】里写想怎么改后发送', icon: 'fa-list-ol', action: async () => insertMain(await replanTemplate(volume, volume.replanFrom)) };
+        return { label: `重排第${volume.replanFrom}章起的大纲`, desc: '回退时选了重新排纲：写好想怎么调整，插入重排指令后发送', icon: 'fa-list-ol', action: async () => insertMain(await replanTemplate(volume, volume.replanFrom), { form: `重排第${volume.replanFrom}章起的大纲` }) };
     }
     const card = nextCard(volume);
     // 攒着没定稿的章：本卷写完了，或者攒够了设置里的章数，先定稿（收卷要用定稿时存的摘要和剧情状态）
@@ -456,7 +458,7 @@ function lightNext(context, volume) {
         case 'newSegment':
             return { label: '开新对话接着写', desc: '这个对话已经写了很多章，换个对话接着写：剧情状态、看点和最后一章的结尾都会带过去', icon: 'fa-forward-step', action: openNextSegment };
         default:
-            return { label: '排一批', desc: '插入排下一批章节卡的指令，写上接下来想看什么后发送', icon: 'fa-list-ol', action: arrangeBatch };
+            return { label: '排一批', desc: '写上接下来想看什么，插入排下一批章节卡的指令后发送', icon: 'fa-list-ol', action: arrangeBatch };
     }
 }
 
@@ -684,9 +686,39 @@ async function openExport() {
 
 // 插指令进行中（切连接配置要等几秒）：再点一次直接忽略，不然会并发跑两条 /profile、插两份指令
 let inserting = false;
+// 分栏填写弹窗开着：再点一次排纲 / 写本章不再叠一个弹窗
+let filling = false;
 
-async function insertMain(text, { cursorAt = null } = {}) {
+/**
+ * 带填写栏的指令先弹窗分栏填（fill-form.js），返回拼好的指令；作者取消、或弹窗已经开着返回 null。
+ * 没有可填的栏、或设置里关掉了分栏填写，原样返回，照旧整条插进输入框。
+ */
+async function fillIn(text, title) {
+    const context = getContext();
+    if (getSettings(context).fillForm === false) return text;
+    const form = parseFillForm(text);
+    if (!form) return text;
+    if (filling) return null;
+    filling = true;
+    try {
+        return await showFillDialog({ getContext, title, form, draftKey: `${context.chatId}|${title}` });
+    } finally {
+        filling = false;
+    }
+}
+
+/** form：指令名（弹窗标题）。给了就先走分栏填写，取消就什么都不插 */
+async function insertMain(text, { cursorAt = null, form = '' } = {}) {
     if (autopilotBusy() || inserting) return;
+    if (form) {
+        const filled = await fillIn(text, form);
+        if (filled === null) return;
+        // 拼回的栏目顺序、空行可能和原文不一样，原来按原文算的光标位置不再准，放到末尾
+        if (filled !== text) cursorAt = null;
+        text = filled;
+        // 弹窗开着的这段时间自动写本卷可能已经开始了
+        if (autopilotBusy()) return;
+    }
     // 开了「正文结尾附带剧情状态」：要输出整章正文的指令，把「只输出正文」改成「写完正文再附定稿资料」，
     // 不改的话输入框里的「只输出正文」和注入里的规则互相矛盾，模型多半听离得近的那句，资料就不写了
     if (getSettings(getContext()).stateInReply && isChapterInstruction(text)) text = withTailHook(text);
@@ -754,7 +786,7 @@ async function writeChapter() {
         const card = nextCard(volume);
         if (!card) {
             notice(volume.cards.length ? '本卷大纲里的章节都已定稿。' : '还没有保存本卷大纲，已插入空白章节卡。', 'warning');
-            return insertMain(withChatExtra(templates['写本章'], getPromptExtra(context, 'writeChapter')));
+            return insertMain(withChatExtra(templates['写本章'], getPromptExtra(context, 'writeChapter')), { form: '填写章节卡' });
         }
         await insertMain(chapterInstruction(volume, card));
     } catch (error) {
@@ -832,13 +864,17 @@ async function arrangeBatch() {
         if (nextCard(volume)) notice(`这一批还有没写的章节卡（第 ${nextCard(volume).number} 章起），保存新排的卡时会换掉它们。`, 'warning');
         const data = await readBook(context, baseBookName(bound));
         const rules = readRules(data);
-        const text = batchPrompt({ from, count: BATCH_SIZE, looks: readLooks(data), position: positionText(rules), plan: rules.plan });
-        // 读世界书要走网络：这段时间切了对话，writeVolume 会写进当前（别的）对话，整份覆盖它的本卷数据。
+        const prompt = batchPrompt({ from, count: BATCH_SIZE, looks: readLooks(data), position: positionText(rules), plan: rules.plan });
+        // 分栏填写放在记 replanFrom 之前：取消了就当没点过，不留下「这一批从第几章起」的记号
+        const text = await fillIn(withChatExtra(prompt, getPromptExtra(context, 'outline')), '排一批');
+        if (text === null) return;
+        // 读世界书要走网络、弹窗也可能开了很久：这段时间切了对话，writeVolume 会写进当前（别的）对话，整份覆盖它的本卷数据。
         // 确认没切走，并且按现在的本卷数据写，只改 replanFrom
         const live = getContext();
         assertWritingChat(chat, live);
+        if (autopilotBusy()) return;
         await writeVolume(live, { ...readVolume(live), replanFrom: from });
-        await insertMain(withChatExtra(text, getPromptExtra(context, 'outline')));
+        await insertMain(text);
     } catch (error) {
         notice(error.message || '无法插入排一批的指令。', 'error');
     } finally {
@@ -1376,7 +1412,7 @@ async function runSide(fallback, task) {
 function openRollback() {
     return runSide('无法打开回退。', async target => {
         assertWritable(getContext());
-        await showRollbackDialog({ getContext, notice, target, onReplan: async from => insertMain(await replanTemplate(readVolume(getContext()), from)) });
+        await showRollbackDialog({ getContext, notice, target, onReplan: async from => insertMain(await replanTemplate(readVolume(getContext()), from), { form: `重排第${from}章起的大纲` }) });
     });
 }
 
@@ -1588,7 +1624,7 @@ function mount() {
             },
             usage: () => void showUsageDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开用量统计。', 'error')),
             mainModel: openMainModel,
-            '开卷排纲': async () => insertMain(await outlineTemplate(readVolume(getContext()))),
+            '开卷排纲': async () => insertMain(await outlineTemplate(readVolume(getContext())), { form: '开卷排纲' }),
             bookRules: openBookRules,
             threads: openThreads,
             importDraft: openImportDraft,

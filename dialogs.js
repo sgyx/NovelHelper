@@ -349,6 +349,16 @@ export async function showSettingsDialog(getContext) {
         getContext().saveSettingsDebounced();
     });
     ui.append(chipsRow, el('span', 'novel-workflow-hint', '「写作助手」打开完整面板（状态和全部功能）；在小说的对话里还会显示「下一步」、本章字数（差太多时点它插入压缩或扩写指令）和误开世界书的提醒。关掉后从扩展面板里用。'));
+    const fillRow = el('label', 'novel-workflow-change-head');
+    const fillBox = el('input');
+    fillBox.type = 'checkbox';
+    fillBox.checked = getSettings(context).fillForm !== false;
+    fillRow.append(fillBox, el('span', '', '带填写栏的指令先在弹窗里分栏填'));
+    fillBox.addEventListener('change', () => {
+        getSettings(getContext()).fillForm = fillBox.checked;
+        getContext().saveSettingsDebounced();
+    });
+    ui.append(fillRow, el('span', 'novel-workflow-hint', '开卷排纲、重排大纲、排一批、没有大纲时的空白章节卡：先弹一个窗，卷号、本卷主线、调整等每栏一个输入框，填完按原格式拼好插进输入框。关掉后照旧把整条指令插进输入框，自己在里面填。'));
     list.append(ui);
 
     general.append(el('p', 'novel-workflow-hint', '修改即时保存。'));
@@ -412,7 +422,7 @@ export async function showGuideDialog(getContext) {
             <ol>
                 <li><b>开书讨论</b>：和 AI 聊。不知道怎么聊，点输入框上方「规划提示词」，按阶段一个个填进输入框再发送。</li>
                 <li><b>新建小说世界书</b>：整理定案 → 生成条目 → 创建并绑定 → 开第一卷。两步的结果都会保存，关了弹窗再开不用重新请求，建好书后自动删掉。本书设置（核心看点、节奏、结构、写作要求）和故事线会按讨论自动填好，之后在面板第 1 组随时改。</li>
-                <li><b>开卷排纲</b> → 发送 →<b>「本卷大纲」</b>保存。可以填本卷章数；模型会先写本卷安排（主线节点和各条支线落在哪几章）再排章节卡。</li>
+                <li><b>开卷排纲</b>：先在弹窗里分栏填好卷号、本卷主线 → 插入后发送 →<b>「本卷大纲」</b>保存。可以填本卷章数；模型会先写本卷安排（主线节点和各条支线落在哪几章）再排章节卡。</li>
                 <li>每一章：<b>写本章</b> → 发送 →（可选）独立审稿 →<b>定稿归档</b>。想省请求，可以在「设置」里改成每 2～5 章一起定稿。模型章章写超时可以在「设置」里打开「字数自动校准」：超四成就一点点调低告诉它的字数、写短了调回一点并重写这一章（「本卷大纲」里能看、能改），面板上比的仍是卡上的字数。</li>
                 <li>一卷写完：<b>收卷</b> →<b>开下一卷</b>。收卷时会列出本卷新确立的设定（新境界、新规则、和真实历史不同的地方……），确认后追加进核心设定，之后写正文和审稿都按它来。总纲里没有下一卷时，先「规划后续卷」；下一卷还只是粗纲（写着「待细化」或只有几行）时，「下一步」会先提示<b>「细化第 N 卷」</b>，开规划讨论用「细化分卷」写全，不想细化也可以直接开下一卷。后面几卷的大纲已经在别处写好了的：开规划讨论后点「整理进总纲」，选<b>「导入写好的后续卷大纲」</b>，选文件或粘贴，原文按卷写进总纲（不改写、不压缩，也不用改成固定栏目），AI 只查冲突、补新人物条目和故事线；导入稿是重排过的完整分卷、比原来卷数少时，勾上「删掉总纲里的第 N 卷往后」。</li>
             </ol>
@@ -420,7 +430,7 @@ export async function showGuideDialog(getContext) {
         <details>
             <summary><b>轻量模式怎么写</b>（轻量开书的书）</summary>
             <ol>
-                <li><b>排一批</b>：默认 4 章，在最后一栏写一句「接下来想看什么」再发送 →<b>保存这批章节卡</b>。</li>
+                <li><b>排一批</b>：默认 4 章，在弹出的窗口里写一句「接下来想看什么」，插入后发送 →<b>保存这批章节卡</b>。</li>
                 <li><b>写第 N 章</b>：一章章写，不用定稿，点「写下一章」时会把刚写的那章记为写完。</li>
                 <li>一批写完：<b>整理并排下一批</b>，更新人物现状、关系进度和用过的花样，免得写崩或重复；整理不了也可以跳过。</li>
                 <li>一个对话写满 30 章，按提示<b>开新对话接着写</b>。</li>

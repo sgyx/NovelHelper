@@ -1002,3 +1002,57 @@
     text-align: right;
     white-space: nowrap;
 }
+
+/* 分栏填写（fill-dialog.js） */
+.novel-workflow-fill {
+    display: grid;
+    gap: 0.6rem;
+}
+
+.novel-workflow-fill h3,
+.novel-workflow-fill p {
+    margin: 0;
+}
+
+.novel-workflow-fill-field {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.novel-workflow-fill-field textarea {
+    width: 100%;
+    min-height: 3rem;
+    resize: vertical;
+}
+
+.novel-workflow-fill-field input[type="text"] {
+    width: 100%;
+}
+
+.novel-workflow-fill-card {
+    display: grid;
+    gap: 0.35rem;
+}
+
+/* 章节卡每项「名｜框」一行：名字固定宽度，框占满剩下的，手机上也不换行挤成竖条。
+   要带上外层 class：.novel-workflow-archive label 写了 display: block，单个 class 压不过它 */
+.novel-workflow-fill .novel-workflow-fill-card-row {
+    display: grid;
+    grid-template-columns: 2.6em 1fr;
+    align-items: start;
+    gap: 0.4rem;
+}
+
+.novel-workflow-fill-card-row span {
+    padding-top: 0.35rem;
+    font-weight: bold;
+}
+
+.novel-workflow-fill-card-row textarea {
+    min-height: 2.2rem;
+}
+
+.novel-workflow-fill-head summary {
+    cursor: pointer;
+    opacity: 0.8;
+}

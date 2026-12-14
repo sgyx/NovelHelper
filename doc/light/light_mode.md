@@ -69,7 +69,7 @@ lightStage(volume, { replyChapter, batchFrom, segmentChapters = SEGMENT_CHAPTERS
 
 - `replyChapter`：`latestChapterReply(context)?.number`；`batchFrom`：`volume.replanFrom` 且 `findReplanReply` 找到第一张卡正好是这一章的排卡回复。
 - **写完一章不用定稿**：`markDone(n)` 只把 `archivedThrough` 推到 n 并重设注入。进度只靠这一步往前走——点「写下一章」时顺手把刚写的那章记为写完，想改这一章要先改好再点。
-- `arrangeBatch`：`from = archivedThrough + 1`，`batchPrompt({ from, count: BATCH_SIZE, looks, position: positionText(rules), plan: rules.plan })`，
+- `arrangeBatch`：先 `fillIn` 弹窗填【接下来想看什么】（取消就不记 `replanFrom`、不插），`from = archivedThrough + 1`，`batchPrompt({ from, count: BATCH_SIZE, looks, position: positionText(rules), plan: rules.plan })`，
   写 `replanFrom = from`（借用剧情模式「回退后重排」的机制：保存章节卡时按章号合并，前面写完的卡留着，`dialogs.js` 的 `mergeCards`），再 `insertMain`。
   这一批还有没写的卡时提醒「保存新排的卡时会换掉它们」。
 - 定稿归档按钮在轻量书里点了只提示「轻量模式不用逐章定稿」。

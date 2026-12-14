@@ -29,7 +29,8 @@
       → withPlanRules(…, planRules())     ← 现读主书的〔本书设置〕（baseBookName，重写副本按主书）
       → withPlanThreads(…, planThreads()) ← 现读对话绑定书（重写时是工作副本）的故事线
       → withChatExtra(…, 'outline' 附加要求)
-  └ insertMain → 输入框；作者填【卷号】【本卷章数】【本卷主线或调整】后发送（排纲在聊天里生成，用酒馆连接）
+  └ insertMain(text, { form: '开卷排纲' }) → 分栏填写弹窗填【卷号】【本卷章数】【本卷主线或调整】【上卷结尾或补充资料】
+      → 按原格式拼回插进输入框 → 作者发送（排纲在聊天里生成，用酒馆连接）。弹窗见 panel_ui.md「分栏填写」
 
 「下一步」= 保存本卷大纲（findOutlineReply 找到能解析出卡的回复）
   └ showOutlineDialog

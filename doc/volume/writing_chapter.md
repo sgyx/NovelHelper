@@ -27,8 +27,8 @@
   └ writeChapter()
       card = nextCard(volume)
       有卡 → chapterInstruction(volume, card)
-      没卡 → templates['写本章'] = chapterTemplate('章号｜\n承接｜…')（作者自己填卡）
-  └ insertMain(text)
+      没卡 → templates['写本章'] = chapterTemplate('章号｜\n承接｜…')（作者自己填卡；insertMain 带 form，先在分栏填写弹窗逐项填）
+  └ insertMain(text)（有卡时不弹窗：只有一栏可选的本章补充）
       开了「正文结尾附带剧情状态」且 isChapterInstruction(text) → withTailHook(text)（见 state_in_reply.md）
       输入框里已有同一条指令 → 不重复插
       switchMainProfile：按设置切到写正文用的连接

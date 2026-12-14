@@ -113,14 +113,14 @@ export const GROUPS = [
                 mode: 'plot',
                 icon: 'fa-list-ol',
                 label: '开卷排纲',
-                desc: '插入排纲指令并调出全书总纲；填好卷号和本卷主线后发送',
+                desc: '分栏填好卷号和本卷主线，插入排纲指令（会调出全书总纲）后发送',
             },
             {
                 id: 'arrangeBatch',
                 mode: 'light',
                 icon: 'fa-list-ol',
                 label: '排一批',
-                desc: '插入排下一批章节卡的指令（默认 4 章），写上接下来想看什么后发送',
+                desc: '写上接下来想看什么，插入排下一批章节卡的指令（默认 4 章）后发送',
             },
             {
                 id: 'outline',

@@ -1,6 +1,6 @@
 # 面板、「下一步」、弹窗约定与提醒
 
-> 类别：architecture · 更新：2026-12-13 · 状态：已实现
+> 类别：architecture · 更新：2026-12-14 · 状态：已实现
 
 插件的界面入口有三处：酒馆扩展抽屉里的**面板**、输入框上方的**快捷按钮栏**（含一个装着完整面板的弹出菜单）、
 输入框左侧的**定稿归档图标**。日常写作只点「下一步」一个按钮：它按当前对话的进度算出该做什么。
@@ -18,13 +18,14 @@
 | `notify.js` | 自动写作结束提醒：`notifyDone`、`prepareNotify`、`notificationSupport`、`chimeWav` |
 | `keepalive.js` | 后台保活：`startKeepAlive` / `stopKeepAlive` / `keepAliveState` / `onKeepAliveChange`、`silentWav` |
 | `wheel.js` | 弹窗长文本滚轮穿透 `installWheelPassThrough` |
+| `fill-form.js` / `fill-dialog.js` | 分栏填写：带填写栏的指令先拆成「说明正文 + 栏目」弹窗填，再按原格式拼回（1.13.4） |
 | `style.css` | 面板、弹窗、快捷按钮、各弹窗的样式 |
 
 ## 面板结构
 
 ```
 #novel-writing-workflow（inline-drawer，默认展开）
-  标题「小说写作助手 v1.13.3」          ← 版本号读自己的 manifest.json（no-store）；TauriTavern 里后面加「 · TauriTavern」
+  标题「小说写作助手 v1.13.4」          ← 版本号读自己的 manifest.json（no-store）；TauriTavern 里后面加「 · TauriTavern」
   .novel-workflow-compat                ← compatibilityProblems() 非空才显示
   状态区 dl：世界书 / 注意（有才显示）/ 剧情状态 / 本卷进度 / 本章字数（+压缩或扩写按钮）/ 正文模型（+「换」）
   「下一步：xxx」大按钮
@@ -94,6 +95,27 @@
 - `notice(message, level)` 是 `toastr[level](message, '小说写作助手', { escapeHtml: true })`。
 - 指令**只插进输入框、不自动发送**（`insertTemplate` 接在已有文字后面、光标放到末尾或第一个空位 `firstBlank`）；自动写本卷是唯一例外。
 
+### 分栏填写（1.13.4）
+
+开卷排纲、重排、排一批、空白章节卡这几条指令末尾有作者要填的【栏目】。`insertMain(text, { form: '弹窗标题' })`（排一批直接调 `fillIn`）先走 `fillIn`：
+
+```
+fillIn(text, title)
+  设置 fillForm === false → 原样返回（照旧整条插入）
+  parseFillForm(text) → null（末尾没有登记过的栏）→ 原样返回
+  弹窗已开着（filling）→ null
+  showFillDialog → 拼好的指令 / 取消返回 null（insertMain 什么都不插）
+```
+
+- **只认末尾连续的、`FILL_SLOTS` 里登记过的栏**：从最后一行往上扫，碰到第一个没登记的【标题】就停。说明正文里有以【本卷主线或调整】开头的句子，按名字全文找会把它当成栏目。附加要求、本书定位、故事线都插在第一个填写栏之前（`withChatExtra` / `withPlanRules` / `withPlanThreads` 找「空行 + 【」），标题没登记，正好隔开。
+- 重写卷的【重写说明】夹在栏目中间，登记成只读（`info`），不登记的话扫到它就停，卷号和章数会漏掉。续写卷的【章号】说明在卷号前面，没登记，留在说明正文里。
+- 标题后整段括号（「（可选；……）」）是提示，不当值；章节卡每行都是「名｜值」才拆成逐项输入框。
+- 拼回：栏目之间空一行，卷号、章数写在标题同一行（和 `outlineBase` 预填「【卷号】第3卷」一致），空栏只留标题。**没改动时拼回和原文完全一样**（单测守着），所以发出去的文字和以前手填一样，`OUTPUT_ONLY_RE` 等识别不受影响；`withTailHook` 在拼回之后才加。
+- 排一批要在记 `replanFrom` **之前**填：取消了不能留下「这一批从第几章起」的记号；填完再 `assertWritingChat`（弹窗可能开了很久）。
+- 取消时填过的内容按「对话 id + 标题」存在 `fill-dialog.js` 的内存 Map 里，下次打开带回；不存设置，刷新就没了。
+- 有大纲的写本章只有一栏可选的【本章补充或调整】，不走弹窗（每章多点一下不值）。
+- 新增带填写栏的指令：栏名登记进 `FILL_SLOTS`，入口传 `form`；栏名要和模板里「独占一行」的标题完全一致。
+
 ## 上手指南（`showGuideDialog`）
 
 面板底部「上手指南」打开，一个只读弹窗：开始前（只做一次）→ 选一种开书方式（六种入口）→ 「下一步」说明 → 可折叠的「剧情模式怎么写」「轻量模式怎么写」「用现成世界书开书怎么用」→ 自动写本卷 → 备份 → 用量 → 可折叠的「模型怎么选」。
@@ -133,6 +155,7 @@
 
 ## 相关单测
 
+- `tests/fill-form.test.js`：开卷排纲 / 重排 / 排一批 / 空白章节卡 / 写本章补充的拆分，说明正文里同名句子不误认，附加要求和本书设置插在前面不误认，未改动时拼回与原文一致，草稿带回规则。
 - `tests/notify.test.js`：`chimeWav` 格式和渐入渐出、两种音不同、`notificationSupport` 三种原因。
 - `tests/keepalive.test.js`：保活 WAV 的格式、每个采样都是 `DC_LEVEL` 且在门槛范围内、没有浏览器音频时开关不报错。
 - `tests/light.test.js`（`lightStage` 等）、`tests/book-rules.test.js` / `tests/draft.test.js` / `tests/wb-check.test.js`（顺带覆盖 `plan-prompts.js`）：「下一步」和「规划提示词」用到的纯逻辑。面板本身和 `computeNext` 没有单测，改完要在酒馆里点一遍。
