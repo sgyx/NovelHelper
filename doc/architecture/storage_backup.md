@@ -97,7 +97,8 @@
   当前对话绑的书 → baseBookName 去掉「·重写第N卷」→ 主书名
   context.saveChat()                                 ← 先落盘防抖中的消息
   worldRequest('list') → relatedBookNames（主书 + 「〔快照〕书名·」前缀 + 本书的重写副本）→ 逐本 get
-  POST /api/characters/chats { metadata: true } → relatedChats（chat_metadata.world_info 是上面任一本）
+  listCharacterChats(metadata) → relatedChats（chat_metadata.world_info 是上面任一本）
+    └ POST /api/characters/chats { metadata: true }；一个都没带 chat_metadata（TauriTavern）→ 逐个 /api/chats/get 读文件头补上
   逐个 POST /api/chats/get 读全文
   buildBackup → 下载「书名_整本备份_YYYYMMDD-HHmm.json」
 恢复：选文件 → parseBackup 校验 → restoreConflicts 列出同名覆盖 → 勾「我知道会覆盖」→ restoreBook

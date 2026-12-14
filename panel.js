@@ -477,8 +477,8 @@ export function buildPanel(handlers) {
     drawer.append(header, inner.content);
     root.append(drawer);
 
-    function setVersion(text) {
-        version.textContent = text ? `v${text}` : '';
+    function setVersion(text, host = '') {
+        version.textContent = [text ? `v${text}` : '', host].filter(Boolean).join(' · ');
     }
 
     function setCompat(problems) {

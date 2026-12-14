@@ -1,7 +1,7 @@
 // 「备份与恢复」弹窗：把一本书的世界书（含快照、重写副本）、全部讨论和卷对话、合并记录打包成一个 json 文件，
 // 换电脑、换酒馆、误删世界书时用它整本恢复。哪些东西算这本书的、文件格式和校验见 backup-data.js。
 import { METADATA_KEY, updateWorldInfoList } from './st-api.js';
-import { activeBook, worldRequest } from './world-state.js';
+import { activeBook, listCharacterChats, worldRequest } from './world-state.js';
 import { saveBookData } from './snapshot.js';
 import { bookRegistry, getSettings } from './settings.js';
 import {
@@ -34,18 +34,6 @@ async function extensionVersion() {
     } catch {
         return '';
     }
-}
-
-/** 这个角色下的全部对话（带第一行的元数据）。 */
-async function listChats(context, avatar) {
-    const response = await fetch('/api/characters/chats', {
-        method: 'POST',
-        headers: context.getRequestHeaders(),
-        body: JSON.stringify({ avatar_url: avatar, metadata: true }),
-    });
-    if (!response.ok) throw new Error(`读取对话列表失败（HTTP ${response.status}）。`);
-    const data = await response.json();
-    return Array.isArray(data) ? data : Object.values(data ?? {});
 }
 
 async function readChat(context, character, fileName) {
@@ -86,7 +74,7 @@ export async function exportBook(getContext, onProgress = () => {}) {
     for (const name of names) worldBooks.push({ name, data: await worldRequest(context, 'get', { name }) });
 
     onProgress('正在读取对话…');
-    const chats = relatedChats(await listChats(context, character.avatar), names, METADATA_KEY);
+    const chats = relatedChats(await listCharacterChats(context, character, { metadata: true, onProgress }), names, METADATA_KEY);
     const chatData = [];
     for (const [index, chat] of chats.entries()) {
         onProgress(`正在读取对话 ${index + 1}/${chats.length}…`);
@@ -226,7 +214,8 @@ export async function showBackupDialog({ getContext, notice }) {
             const character = currentCharacter(live);
             const backup = parseBackup(await file.text());
             const existingBooks = (await worldRequest(live, 'list', {})).map(item => item.file_id);
-            const existingChats = (await listChats(live, character.avatar)).map(chat => chat.file_name).filter(Boolean);
+            // 只要文件名查重名，不用元数据（也就不会在 TauriTavern 上逐个读对话）
+            const existingChats = (await listCharacterChats(live, character)).map(chat => chat.file_name).filter(Boolean);
             const conflicts = restoreConflicts(backup, existingBooks, existingChats);
             pickStatus.textContent = '';
             renderPreview(backup, conflicts, character);

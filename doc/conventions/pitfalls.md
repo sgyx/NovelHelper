@@ -10,6 +10,7 @@
 - **面板整个消失**：浏览器加载 ES 模块时，有一个具名导入对不上，整个扩展就加载失败，不报任何提示。原因多半是改了导出名、挪了函数。`node --check` 查不出来，要跑 `npm run check`（`tools/check.mjs`）。
 - **直接 import 酒馆内部文件**：酒馆一改名，同样是整个扩展加载失败。酒馆内部的函数一律从 `st-api.js` 拿，缺失时那里有顶替和兜底。见 `doc/architecture/st_integration.md`。
 - **老酒馆列世界书 404**（1.10.3）：`/api/worldinfo/list` 是酒馆 1.15.0 才有的接口，老版本上「创建并绑定」会报 HTTP 404。现在 404 时改用 `/api/settings/get` 返回的 `world_names`。最低可用版本是 1.13.2。
+- **TauriTavern 上整本备份不含卷对话**（1.13.3）：它的 `/api/characters/chats` 不认 `metadata: true`，列表里没有 `chat_metadata`，按书名筛对话一个都筛不出，备份照样成功。现在统一走 `world-state.js` 的 `listCharacterChats`，缺元数据时逐个读文件头。新写「按对话元数据找对话」的地方也要用它，别再直接 fetch 这个接口。见 `doc/architecture/st_integration.md`。
 - **世界书写回后的三件事**：直接写后端以后，要塞缓存、刷编辑器、发更新事件。少一样，酒馆会拿旧缓存发给模型，或者编辑器把旧版本整本存回去。
 
 ## 对话与并发

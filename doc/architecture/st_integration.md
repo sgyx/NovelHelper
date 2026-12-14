@@ -1,6 +1,6 @@
 # 与酒馆（SillyTavern）的集成
 
-> 类别：architecture · 更新：2026-12-13 · 状态：已实现
+> 类别：architecture · 更新：2026-12-14 · 状态：已实现
 
 扩展完全跑在酒馆前端里，没有自己的后端：世界书、对话、设置都存在酒馆服务器上，模型请求也走酒馆。
 它用到的酒馆能力分三层：稳定的 `getContext()`、酒馆内部模块里的函数、酒馆后端的 HTTP 接口。
@@ -12,7 +12,7 @@
 | 文件 | 职责 |
 |------|------|
 | `st-api.js` | 酒馆内部函数的唯一出口：动态加载、缺失顶替、`compatibilityProblems` 启动自检 |
-| `world-state.js` | 世界书后端接口 `worldRequest`（含老酒馆 `/list` 404 兜底）、`readBook`、当前对话 `activeChat` / `activeBook` / `assertSameChat` |
+| `world-state.js` | 世界书后端接口 `worldRequest`（含老酒馆 `/list` 404 兜底）、`readBook`、角色对话列表 `listCharacterChats`（TauriTavern 缺元数据时逐个补读）、当前对话 `activeChat` / `activeBook` / `assertSameChat` |
 | `snapshot.js` | 整本写回 `saveBookData`（写后端 + 塞缓存 + 刷编辑器 + 发 `WORLDINFO_UPDATED`）、新建书 `writeNewBook` |
 | `book-workflow.js` | 绑书 `bindBook`（写 `chat_metadata` 并回读确认）、建书 `createNovelBook`、对话改名 `nameCurrentChat` |
 | `volume.js` | 卷数据存 `chat_metadata[VOLUME_KEY]`；本卷注入 `applyInjection` |
@@ -83,6 +83,7 @@
 | `hideChatMessageRange` | chats.js | 执行 `/hide a-b` / `/unhide a-b` 斜杠命令 |
 | `branchChat` | bookmarks.js | 抛 `missing` |
 | `getSanitizedFilename` | utils.js（走服务器） | 本地去掉 `\/:*?"<>|` 和控制字符、首尾点和空白，截 200 字 |
+| `hostName` | 看 `window.__TAURITAVERN__` | 原版返回空串；只用于面板版本号旁的标注，兼容处理不按它分支 |
 
 `compatibilityProblems()` 检查的 7 项：`createWorldInfoEntry`、`assignLorebookToChat`、`branchChat`、`doNewChat`、
 `ConnectionManagerRequestService.sendRequest`、`generateRaw`、`Popup`。
@@ -93,6 +94,26 @@
 
 - README：按 **1.19** 的前端扩展接口开发和测试；对照酒馆源码 **1.13.2 起**扩展用到的接口都有，更老的没实际跑过。
 - 所有面向用户的报错统一建议「更新到 1.19 或更新的版本」。
+- 第三方的 TauriTavern 也能用（见下一节），面板版本号后面标「TauriTavern」（`st-api.js` 的 `hostName`）。
+
+### 第三方 TauriTavern（1.13.3）
+
+[TauriTavern](https://github.com/Darkatse/TauriTavern) 是把酒馆做成原生 App（Tauri，桌面 + 安卓 / iOS）的第三方版本：前端从上游同步（2.5.1 对应 1.19.1，见它仓库里的 src/compat-version.js），
+后端 `/api/...` 换成了前端路由 + Rust 实现。2026-12-14 按它 2.5.1 的源码逐项核对过：`st-api.js` 的 5 个内部文件和全部导出、正则引擎、
+扩展用到的 `getContext()` 成员、18 个事件、面板挂载点、`localforage` 都在；世界书四个接口（含读不存在的书回空书）、`/api/chats/get`、`/api/chats/save`（认 `force`）、
+`/api/settings/get` 行为和原版一致；`chat[]` 是完整历史（它仓库里 ExtensionDEV.md 说「只加载最近 N 条」是旧说法，现行契约见它的 docs/CurrentState/ChatPayload.md）。
+
+**唯一的差别**：`/api/characters/chats` 不认 `metadata: true`，返回的列表里没有 `chat_metadata`。整本备份按它筛「属于这本书的对话」，
+结果一个都筛不出，备份照样成功 —— 完全静默。总览的「读取各卷逐章大纲」、重写的 `copyInUse` 同样靠它。现在三处都走
+`world-state.js` 的 `listCharacterChats(context, character, { metadata: true })`：**列表非空却没有任何一项带 `chat_metadata` 时**（`needsMetadataFallback`），
+逐个 POST `/api/chats/get` 取第一行文件头的 `chat_metadata` 补上；单个对话读失败直接报错，不跳过（跳过等于又静默漏备份）。
+
+- 为什么按「接口返回了什么」判断，不按 `hostName()` 分支：原版只要有一个对话带元数据就走原路，和以前完全一样；TauriTavern 哪天修好了接口，自动回到快路。
+- 原版里一个角色的对话全是空文件时也会走兜底，结果一样，只是多读几次。
+- 恢复备份前查重名只要文件名，`listCharacterChats` 不带 `metadata`，不触发逐个读。
+
+其他差别目前不影响扩展：`saveMetadata()` 只存元数据、不顺带存消息（扩展改消息 `extra` 的两处都显式 `saveChat()`）；生成请求由原生层托管，
+手机切后台单次请求不容易断，但自动写本卷两次请求之间的等待仍在 WebView 里，无声音频保活在 WebView 里是否有效没验证（见 `doc/QA_PENDING.md`）。
 
 ### 老酒馆的世界书名单兜底（1.10.3）
 
@@ -179,7 +200,8 @@ Chat Completion 把 IN_PROMPT 注入挂在 Main Prompt 旁边；预设的提示�
 ## 相关单测
 
 - `tests/st-api.test.js`：内部模块都加载不到时能导入、`METADATA_KEY` 兜底、顶替不了时报能看懂的错、删条目兜底、文件名清理兜底、自检列出缺的能力。
-- `tests/world-request.test.js`：新酒馆用 `/list`；老酒馆 404 改用 `world_names`；两头都取不到时报错并提示更新；其他错误不兜底；报错写清操作类型。
+- `tests/world-request.test.js`：新酒馆用 `/list`；老酒馆 404 改用 `world_names`；两头都取不到时报错并提示更新；其他错误不兜底；报错写清操作类型。对话列表：带元数据时只发一次请求、缺元数据时逐个读文件头补上、不要元数据时不兜底、单个读失败报错、`{ error: true }` 当没有对话。
+- `tests/st-api.test.js` 另有 `hostName` 的识别。
 - `tests/prompt-guard.test.js`：已有不补、缺了插在系统消息之后、两段合并、多模态和宏替换下也认得。
 - `tests/chatname-draft.test.js`：默认名识别、各类对话命名、重名加序号。
 

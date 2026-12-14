@@ -1,6 +1,6 @@
 // 「总览」弹窗：只读查看本卷各章进度与摘要、剧情状态、人物条目，以及全书总纲、各卷回顾、各卷逐章大纲。
 // 只看不改：没有保存按钮，免得想核对一下前情时误把大纲改掉。
-import { activeBook, readBook } from './world-state.js';
+import { activeBook, listCharacterChats, readBook } from './world-state.js';
 import { readVolume } from './volume.js';
 import { bookRegistry } from './settings.js';
 import { bookParts, chapterRows, pickVolumeChats } from './overview-data.js';
@@ -70,14 +70,8 @@ function loreList(lore) {
 /** 读这个角色的全部对话（只读第一行的元数据），挑出各卷现在算数的卷对话。酒馆版本太旧不支持时返回 null。 */
 async function loadVolumeChats(context, bookName) {
     const character = context.characters[context.characterId];
-    const response = await fetch('/api/characters/chats', {
-        method: 'POST',
-        headers: context.getRequestHeaders(),
-        body: JSON.stringify({ avatar_url: character.avatar, metadata: true }),
-    });
-    if (!response.ok) throw new Error(`读取对话列表失败（HTTP ${response.status}）。`);
-    const data = await response.json();
-    const chats = Array.isArray(data) ? data : Object.values(data ?? {});
+    // 酒馆不认 metadata 参数（TauriTavern）时，listCharacterChats 会逐个读对话补上元数据
+    const chats = await listCharacterChats(context, character, { metadata: true });
     if (chats.length && !chats.some(chat => chat && 'chat_metadata' in chat)) return null;
     return pickVolumeChats(chats, bookName, bookRegistry(context, bookName));
 }

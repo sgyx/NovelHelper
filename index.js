@@ -1,5 +1,5 @@
 import { installWheelPassThrough } from './wheel.js';
-import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, hideChatMessageRange, loadWorldInfo, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
+import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, hideChatMessageRange, hostName, loadWorldInfo, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
 import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
 } from './world-state.js';
@@ -1554,7 +1554,7 @@ async function showVersion(target) {
     try {
         const response = await fetch(new URL('./manifest.json', import.meta.url), { cache: 'no-store' });
         const manifest = await response.json();
-        target.setVersion(String(manifest.version ?? ''));
+        target.setVersion(String(manifest.version ?? ''), hostName());
     } catch (error) {
         console.warn('[novel-writing-workflow] 读取版本号失败。', error);
     }

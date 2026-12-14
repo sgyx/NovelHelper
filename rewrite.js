@@ -9,7 +9,7 @@
 // - 改结局：后面各卷接不上了。合并时主世界书整本换成副本，之后的旧卷对话标成旧版，从这里接着开下一卷。
 import { doNewChat, createWorldInfoEntry, setWIOriginalDataValue } from './st-api.js';
 import { RECAP_TITLE, STATE_TITLE } from './constants.js';
-import { activeChat, assertNovelBook, assertSameChat, findState, readBook } from './world-state.js';
+import { activeChat, assertNovelBook, assertSameChat, findState, listCharacterChats, readBook } from './world-state.js';
 import { bindBook, nameCurrentChat } from './book-workflow.js';
 import { applyLoreChanges, diffSentences, isLoreEntry } from './lore.js';
 import { findProfile, runTask } from './llm.js';
@@ -32,14 +32,8 @@ import {
 async function copyInUse(context, work) {
     try {
         const character = context.characters[context.characterId];
-        const response = await fetch('/api/characters/chats', {
-            method: 'POST',
-            headers: context.getRequestHeaders(),
-            body: JSON.stringify({ avatar_url: character.avatar, metadata: true }),
-        });
-        if (!response.ok) return true;
-        const data = await response.json();
-        const chats = Array.isArray(data) ? data : Object.values(data ?? {});
+        // 读失败会抛错，落到下面的 catch，同样当作在用
+        const chats = await listCharacterChats(context, character, { metadata: true });
         if (!chats.some(chat => chat && 'chat_metadata' in chat)) return true;
         return chats.some(chat => {
             const rewrite = chat?.chat_metadata?.[VOLUME_KEY]?.rewrite;

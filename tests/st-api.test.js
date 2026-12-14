@@ -31,3 +31,18 @@ test('自检列出缺的能力', () => {
     assert.ok(problems.length >= 5);
     assert.ok(problems.some(text => text.includes('新建世界书条目')));
 });
+
+test('宿主识别：有 window.__TAURITAVERN__ 才认作 TauriTavern', () => {
+    const saved = globalThis.__TAURITAVERN__;
+    try {
+        delete globalThis.__TAURITAVERN__;
+        assert.equal(api.hostName(), '');
+        globalThis.__TAURITAVERN__ = { abiVersion: 1, api: {} };
+        assert.equal(api.hostName(), 'TauriTavern');
+        globalThis.__TAURITAVERN__ = true;
+        assert.equal(api.hostName(), '');
+    } finally {
+        if (saved === undefined) delete globalThis.__TAURITAVERN__;
+        else globalThis.__TAURITAVERN__ = saved;
+    }
+});

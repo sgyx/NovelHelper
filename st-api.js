@@ -158,6 +158,18 @@ export async function getSanitizedFilename(name) {
     return String(name ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 200);
 }
 
+/* ───────────── 宿主识别 ───────────── */
+
+/**
+ * 跑在哪个酒馆里。TauriTavern（第三方的原生 App 版酒馆）会在页面上挂 window.__TAURITAVERN__；原版没有，返回空串。
+ * 只用来在面板版本号旁标一下、方便用户报问题时说清环境。兼容处理一律按「接口实际返回了什么」判断，
+ * 不按这里分支：TauriTavern 修好了某个接口，扩展就该自动走回原路，而不是一直绕。
+ */
+export function hostName() {
+    const host = globalThis.__TAURITAVERN__;
+    return host && typeof host === 'object' ? 'TauriTavern' : '';
+}
+
 /* ───────────── 启动自检 ───────────── */
 
 /**

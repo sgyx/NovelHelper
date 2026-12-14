@@ -11,7 +11,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.12.5`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
+| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.13.3`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
 | `package.json` | 只给本地和 CI 跑检查用（`npm run check` / `npm test`），酒馆加载时不读；`"type": "module"`，没有任何依赖 |
 | `tools/check.mjs` | 静态检查：每个根目录 .js 语法、扩展内部具名导入是否真的导出、manifest 版本号是 x.y.z、入口文件存在 |
 | `.github/workflows/check.yml` | 每次 push / PR：Node 22 跑 `node tools/check.mjs` 和 `node --test "tests/**/*.test.js"` |
@@ -38,7 +38,7 @@
 | 文件 | 职责 | 可单测 |
 |------|------|------|
 | `st-api.js` | 酒馆「内部」函数的唯一出口（动态 import + 顶替 + `compatibilityProblems` 自检）。见 `doc/architecture/st_integration.md` | ✅ |
-| `world-state.js` | 世界书 HTTP 读写 `worldRequest` / `readBook`（含老酒馆列名单兜底）、当前对话与绑定的书 `activeChat` / `activeBook` / `assertSameChat`；剧情状态的指令 `archiveInstructions`、解析 `splitArchive`、写回 `updateState` | ✅ |
+| `world-state.js` | 世界书 HTTP 读写 `worldRequest` / `readBook`（含老酒馆列名单兜底）、角色对话列表 `listCharacterChats`（缺元数据时逐个补读）、当前对话与绑定的书 `activeChat` / `activeBook` / `assertSameChat`；剧情状态的指令 `archiveInstructions`、解析 `splitArchive`、写回 `updateState` | ✅ |
 | `book-workflow.js` | 绑书 `bindBook`、建书 `createNovelBook`、对话改名 `nameCurrentChat`；建书提示词 `BUILD_BOOK_INSTRUCTIONS` 与 `proposedEntries` 解析 | |
 | `snapshot.js` | 世界书整本写回 `saveBookData`、新建副本 `writeNewBook`、快照存取 `saveSnapshot` / `readSnapshot` / `findVolumeEnd` / `markLaterStale` | 纯 |
 | `prompt-guard.js` | 预设缺 Main Prompt 时补回 IN_PROMPT 注入（`ensureInjections`） | ✅ |

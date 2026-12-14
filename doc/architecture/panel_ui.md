@@ -24,7 +24,7 @@
 
 ```
 #novel-writing-workflow（inline-drawer，默认展开）
-  标题「小说写作助手 v1.12.5」          ← 版本号读自己的 manifest.json（no-store）
+  标题「小说写作助手 v1.13.3」          ← 版本号读自己的 manifest.json（no-store）；TauriTavern 里后面加「 · TauriTavern」
   .novel-workflow-compat                ← compatibilityProblems() 非空才显示
   状态区 dl：世界书 / 注意（有才显示）/ 剧情状态 / 本卷进度 / 本章字数（+压缩或扩写按钮）/ 正文模型（+「换」）
   「下一步：xxx」大按钮

@@ -154,6 +154,64 @@ async function listBooksFromSettings(context) {
     return names.map(name => ({ file_id: name, name }));
 }
 
+/* ───────────── 角色的对话列表 ───────────── */
+
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * 列出某个角色的全部对话。metadata 为真时每项还要带 chat_metadata（备份、总览、重写判断「哪些对话属于这本书」靠它）。
+ *
+ * 为什么不能只发 metadata: true 就完事：原版酒馆的 /api/characters/chats 认这个参数，把每个对话第一行的元数据一起返回；
+ * 第三方的 TauriTavern（至少到 2.5.1）不认，返回的列表里一个 chat_metadata 都没有。调用方拿它按书名筛，
+ * 结果是「一个都不属于这本书」—— 整本备份照样成功，但里面没有任何卷对话，换设备恢复时才发现，完全静默。
+ *
+ * 兜底只在「列表非空、却没有任何一项带 chat_metadata」时触发：原版酒馆只要有一个对话读得出元数据就走原路，
+ * 和以前完全一样。兜底逐个用 /api/chats/get 读对话，取第一行（文件头）的 chat_metadata —— 两边都支持这个接口。
+ * 不按「是不是 TauriTavern」来分支：它哪天修好了就自动回到快路；原版里全是空对话时走兜底也只是多读几次、结果一样。
+ * 单个对话读失败直接报错而不是跳过：跳过就等于又把它静默地排除出备份。
+ */
+export async function listCharacterChats(context, character, { metadata = false, onProgress } = {}) {
+    const response = await fetch('/api/characters/chats', {
+        method: 'POST',
+        headers: context.getRequestHeaders(),
+        body: JSON.stringify(metadata ? { avatar_url: character.avatar, metadata: true } : { avatar_url: character.avatar }),
+    });
+    if (!response.ok) throw new Error(`读取对话列表失败（HTTP ${response.status}）。`);
+    const data = await response.json();
+    // 角色没有对话目录时原版回 { error: true }，当成没有对话
+    const chats = (Array.isArray(data) ? data : Object.values(data ?? {})).filter(isPlainObject);
+    if (!metadata || !needsMetadataFallback(chats)) return chats;
+
+    const result = [];
+    for (const [index, chat] of chats.entries()) {
+        if (!chat.file_name) continue;
+        onProgress?.(`正在读取对话信息 ${index + 1}/${chats.length}…`);
+        const chatMetadata = await readChatMetadata(context, character, chat.file_name);
+        result.push(chatMetadata ? { ...chat, chat_metadata: chatMetadata } : chat);
+    }
+    return result;
+}
+
+/** 列表里的对话都没带元数据（酒馆不认 metadata 参数）：要逐个读。纯函数，方便测试。 */
+export function needsMetadataFallback(chats) {
+    return chats.length > 0 && !chats.some(chat => isPlainObject(chat) && 'chat_metadata' in chat);
+}
+
+async function readChatMetadata(context, character, fileName) {
+    const name = String(fileName).replace(/\.jsonl$/i, '');
+    const response = await fetch('/api/chats/get', {
+        method: 'POST',
+        headers: context.getRequestHeaders(),
+        cache: 'no-store',
+        body: JSON.stringify({ ch_name: character.name, file_name: name, avatar_url: character.avatar }),
+    });
+    if (!response.ok) throw new Error(`读取对话「${name}」的信息失败（HTTP ${response.status}）。`);
+    const messages = await response.json();
+    // 第一项是文件头；空对话没有文件头，当成没有元数据（原版列表里空对话同样不带 chat_metadata）
+    const header = Array.isArray(messages) ? messages[0] : null;
+    return isPlainObject(header?.chat_metadata) ? header.chat_metadata : null;
+}
+
 export async function readBook(context, name) {
     const data = await worldRequest(context, 'get', { name });
     if (!data?.entries || typeof data.entries !== 'object' || Array.isArray(data.entries)) {

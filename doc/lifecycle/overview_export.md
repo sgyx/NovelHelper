@@ -37,8 +37,9 @@
      全书总纲（去掉 OUTLINE_PREFIX）、前情提要
      各卷：先按 parts.reviews（卷回顾）列出已收卷的卷
      [读取各卷逐章大纲] → loadVolumeChats
-          POST /api/characters/chats { avatar_url, metadata: true }
-          返回里一个带 chat_metadata 的都没有 → null（酒馆太旧）
+          listCharacterChats(metadata)：POST /api/characters/chats { avatar_url, metadata: true }，
+            一个都没带 chat_metadata（TauriTavern）→ 逐个读文件头补上
+          补完仍一个都没有（全是空对话）→ null
           pickVolumeChats(chats, 书名, bookRegistry(context, 书名))
        → renderVolumes(found)：卷号 = 卷回顾卷号 ∪ 找到的卷对话卷号；
          每卷：卷回顾 + 来自哪个对话的逐章大纲（另有几个旧版对话、是否只剩旧版）
