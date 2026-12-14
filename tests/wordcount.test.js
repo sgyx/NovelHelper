@@ -112,6 +112,9 @@ describe('lengthRule / lengthCheck', () => {
         const rule = lengthRule(6000);
         assert.ok(rule.startsWith('【篇幅】本章目标约6000字（5400～6600字，不含标题）'));
         assert.ok(rule.includes('也不要超过6600字'));
+        // 往长里推只点对白、反应和局面：点了动作过程和环境细节，模型拿走位和写景撑字数
+        assert.ok(rule.includes('不靠走位、环境描写和小动作凑字数'));
+        assert.ok(!rule.includes('动作过程') && !rule.includes('环境细节'));
         assert.equal(lengthRule(null), '');
         assert.equal(lengthRule(0), '');
     });
@@ -138,6 +141,7 @@ describe('expandPrompt / compressPrompt', () => {
         const expand = expandPrompt('本章', 3000, 6000);
         assert.ok(expand.startsWith('把上面的本章扩写到约6000字（5400～6600字，现在约3000字）'));
         assert.ok(expand.includes('不新增情节事件'));
+        assert.ok(expand.includes('不靠走位、环境描写和小动作凑字数') && !expand.includes('动作过程'));
         const compress = compressPrompt('第3章', 9000, 6000);
         assert.ok(compress.startsWith('把上面的第3章压缩到约6000字（5400～6600字，现在约9000字）'));
         assert.ok(compress.includes('删减顺序：过场和赶路'));
