@@ -68,7 +68,7 @@
       "key": "continuation",
       "name": "续写已有小说、原作加料、查原文",
       "path": "doc/continuation/_index.json",
-      "about": "续写已有小说（导入原作 txt → 分段补档 → 生成续写世界书 → 续写讨论 → 续写卷，含「只借设定开新书」）、原作加料（在写完的书上打补丁导出加料版 txt）、查原文（按问题查本卷已写章节原文）。改 continuation.js / chunking.js / spice.js / spice-pick.js / spice-batch.js / spice-dialog.js / lookup.js / recall.js，或改 txt 编码识别、章节识别、按模型记上限（caps）之前必读。",
+      "about": "续写已有小说（导入原作 txt → 分段补档 → 生成续写世界书 → 续写讨论 → 续写卷，含「只借设定开新书」）、原作加料（在写完的书上打补丁导出加料版 txt）、查原文（按问题查本卷已写章节原文）。改 continuation.js / chunking.js / spice.js / spice-pick.js / spice-batch.js / spice-group.js / spice-dialog.js / lookup.js / recall.js，或改 txt 编码识别、章节识别、按模型记上限（caps）之前必读。",
       "doc_count": 5,
       "when_to_read": "改 txt 导入与分段补档、续写世界书生成、原作加料补丁、查原文",
       "status": "已完成"

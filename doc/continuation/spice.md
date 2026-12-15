@@ -1,4 +1,4 @@
-# 原作加料：找位置、就地资料、补丁与正文两种输出、成批、合成
+# 原作加料：找位置、就地资料、补丁与正文两种输出、成批、暗线、合成
 
 > 类别：continuation · 更新：2026-12-15 · 状态：已实现
 
@@ -14,6 +14,8 @@
   - **按词扫描**（1.16.0 起）：本地扫出一笔带过的地方，位置也由本地按那句话算好（`spice-batch.js` 的 `scanSpot`），
     之后和作者自己点的走同一条路（只写正文）。成批跑要的东西（让模型先筛一遍、哪种失败停哪种跳过、自动重写一次、
     开跑前的预告和试写、导出带标记）也在 `spice-batch.js`；
+  - **暗线**（1.17.0 起）：几场按顺序推进的戏插在原文的空档里。本地找几个人同时出现的地方，模型从清单里挑几处、写每处推进到哪一步，
+    作者改过后入队；位置是清单上那一处的后面，同样只写正文，写的时候多带设定、阶段表和前面几处的记录。纯逻辑在 `spice-group.js`；
   - **整章**（和 1.16.0 之前存下的扫描进度，`id` 以 `s` 开头的条目）：发整章（或节选），模型输出补丁
     （在哪句话之后插入、把哪句换掉），本地按原句定位。
 - **短篇整本**：整本连同要求发出去，输出补丁，可选允许「改写到结尾」。
@@ -30,14 +32,15 @@
 | `spice.js` | 纯逻辑：分节 `bookSections` / `sectionAt`、扫描 `scanCandidates`、就地资料 `regionFor` / `nameExcerpts` / `logFor` / `spotRequest`、提示词 `SPOT_INSTRUCTIONS` / `wholeInstructions`、解析 `parsePatches` / `cleanAnchor`、定位 `indexNormalized` / `locate` / `editFor` / `resolvePatches`、排段落 `layoutEdit` / `paragraphStyle` / `paragraphsOf`、合成 `applyEdits` / `changeList` / `spicedFileName`、整本上限 `wholeLimit` |
 | `spice-pick.js` | 纯逻辑（作者自己点位置那条路）：全书分段 `detectWrap` / `buildParagraphs` / `paraAt` / `paraText` / `pickStyle`、百分比 `percentAt` / `posAtPercent`、正文窗口 `windowAround` / `growWindow`、搜索 `searchBook`、请求 `atContext` / `atRequest` / `AT_INSTRUCTIONS`、解析与检查 `parseProse` / `checkProse`、落成改动 `proseResult` / `pickedSpot` / `draftOf`、删掉 `deleteEdit` / `deleteResult`、多版本 `addVersion` / `versionResult`、查后文 `fixSpot` / `FIX_INSTRUCTIONS`、只导出改动 `changesDoc` |
 | `spice-batch.js` | 纯逻辑（成批）：一句话的范围 `sentenceAt`、扫描命中落在哪 `scanSpot`、筛选 `triageRange` / `triageBatches` / `triageRequest` / `parseTriage` / `TRIAGE_INSTRUCTIONS`、跑的规则 `failureKind` / `resultTrouble` / `retryNudge` / `countsAsFailure` / `betterResult` / `STOP_AFTER` / `QUOTA_STRIKES`、导出 `markEdits` / `mapPercent` |
-| `spice-dialog.js` | `showSpiceDialog`：导入、找位置（`openReader` / `growReader` / `runFind` / `showPick` / `queuePicked`）、扫描、队列（`renderQueue`，含版本切换和查后文的 `followBox`）、逐处生成（`runSpots`）、整本生成、预览勾选（`patchView`）、导出；进度存 IndexedDB |
+| `spice-group.js` | 纯逻辑（暗线）：几个人同时出现的地方 `meetings` / `sampleMeetings`、排阶段 `planRequest` / `parsePlan` / `PLAN_INSTRUCTIONS`、组里的一处 `groupSpot` / `groupMembers`、按顺序 `groupGate` / `groupStale`、写一处时多带的资料 `groupBlock` |
+| `spice-dialog.js` | `showSpiceDialog`：导入、找位置（`openReader` / `growReader` / `runFind` / `showPick` / `queuePicked`）、扫描、队列（`renderQueue`，含版本切换和查后文的 `followBox`）、暗线（`renderGroupRows` / `moveRow` / `renderGroups`）、逐处生成（`runSpots`）、整本生成、预览勾选（`patchView`）、导出；进度存 IndexedDB |
 | `chunking.js` | 复用 `findChapters`、`decode`、`hashText`、`isBlockedError`、`isGenericError` |
 | `evidence.js` | `normalizeForMatch`：比对时去标点、NFKC |
 | `endmark.js` | `END_RULE` / `takeEnd`：【完】结束标记与截断判断 |
 | `autopilot.js` | `captureToasts`：请求期间收集酒馆弹出的报错提示 |
 | `autopilot-logic.js` | `classifyError` / `quotaDelay`：报错分类和限流等多久，`failureKind` 复用 |
 | `keepalive.js` | 成批跑和筛选期间的后台保活（和自动写本卷共用开关） |
-| `tests/spice.test.js`、`tests/spice-pick.test.js`、`tests/spice-batch.test.js` | 见文末 |
+| `tests/spice.test.js`、`tests/spice-pick.test.js`、`tests/spice-batch.test.js`、`tests/spice-group.test.js` | 见文末 |
 
 ## 流程 / 调用链
 
@@ -79,6 +82,17 @@
   runSpots 每处 writeSpot(spot)：atRequest → ask → proseResult；resultTrouble 有问题 → 带 retryNudge 再写一次 → betterResult
      请求失败 → failureKind：blocked / other 跳过，fatal 立刻停，quota 等 wait 秒再写这一处
      连着 STOP_AFTER 处没写成 → 停
+  ── 逐处 · 暗线 ──
+  找这几个人同时出现的地方 → meetings(text, paraIndex, sections, 人名) → job.groupDraft.rows（每处 { first, last, start, end, paras, section, snippet, step, on }）
+  让模型排阶段 → picked = sampleMeetings(rows.length)
+     → runTask('spice', { promptId: 'spiceGroup', system: PLAN_INSTRUCTIONS, user: planRequest(...), markers: PLAN_MARKERS })
+     → parsePlan(raw, picked.length) → rows[picked[n - 1]] 勾上、填 step；setting 写进 groupDraft
+  换位置 → openReader(那一处) → 点一段 → moveRow(段号)（不走 showPick）
+  把这组加进队列 → job.groups.push({ id: 'g…', want, names, setting, stepwise: true })
+     → 每个勾上的 row：groupSpot(...)（id '<组 id>-<段落起点>'，接在 row.last 那一段后面）进 job.spots
+  写第 N 处 / 生成还没写的 → runSpots：暗线条目先看 groupGate（前一处没写成或没勾上 → 挂着）
+     和 stepwise（成批时每组只写一处）→ writeSpot：groupBlock(...) 作为 atRequest 的 group 参数，
+     logFor 只看别的组和普通条目（同组的记录已经在 groupBlock 里）
   ── 逐处 · 整章（和旧进度里 id 以 s 开头的条目）──
   「加这一章」：按章号（section.number）或标题里的字 → addSpot({ pos: section.start })（整章，没有 snippet）
   runSpots → writeSpot 里 spot.at 不存在时走：
@@ -290,6 +304,49 @@
 
 **防剧透**（`job.spoiler`）：候选和队列的标题行不显示原文和命中的词，只有章名和百分比；展开一处看正文不受影响。
 
+### 暗线：一组按顺序推进的改动（`spice-group.js`）
+
+原文基本不动，在几处空档里插入一串有先后进展的戏。界面上叫「加一条暗线」（方案里的 A4）。
+
+**位置为什么本地找**。读全书挑位置要几十上百次请求；暗线要的只是「这几个人在哪些地方碰得上面」，按名字在本地就能找全。
+`meetings`：一段里出现了其中至少两个名字（只给一个名字就是这个人出现的段）算一次；用 `indexOf` 在全文上找再 `paraAt` 换算成段号，
+830 万字、9000 章约 10 毫秒。合并规则：
+- 同一章里隔得不到 `MEET_GAP = 1500` 字的并成一处（两人说话常隔着几段旁白，每段列一处清单会长几倍）；**不跨章并**：
+  上一章结尾和下一章开头隔得再近也是两场戏，并了新内容会接在下一章里。
+- 同段的最后一段后面，紧挨着（空白不超过 `TAIL_GAP = 300` 字、同一章）提到其中任何一个人的段落也并进来：
+  「苏晴问林风去了哪里。」后面的「林风说去镇上了。」只点了一个人，接在前一段后面写会把一问一答切开。
+- `last` 是新内容接在后面的那一段；`snippet` 是第一段里从第一个名字前一点起的 80 字。
+
+**排阶段**。清单超过 `MEET_MAX = 150` 处时 `sampleMeetings` 均匀取（头尾都留），从 1 编号发给模型，每行「编号｜章名｜全书 x%｜摘句」。
+模型输出〓设定〓 + 〓阶段〓（每行「编号｜这一场推进到哪一步」）+ 【完】。`parsePlan` 认 `**3**｜`、`第2处：` 这类写法，
+编号超出清单、重复的不认；没写〓阶段〓标记时在整段回复里找这种行；一行都没有算 `missing`，界面列出回复开头。
+提示词里写死了挑的原则：按先后一步步推进、到结尾不能公开、挑能单独相处的地方、别挤在同一章。
+请求走 `runTask('spice', …)`，`promptId: 'spiceGroup'`，附加要求页里没有这一条（和 `spiceTriage` 一样：不写正文，不该带文风尺度那条）。
+
+**作者审过再入队**。模型挑的只是勾选和填好的 `step`：作者可以取消、改说法、勾别的地方、「换位置」（`moving` 状态下点正文里的一段，
+`moveRow` 把这一处的 `last` 改过去，不弹出选中框）。草稿 `job.groupDraft` 存在进度里：排阶段花了一次请求，关弹窗不能丢。
+勾上的没写推进到哪一步的不让入队。
+
+**组里一处的请求**。`groupSpot` 是一条接在 `last` 段后面的普通条目（`replace: false`），多 `group` / `step`。写的时候
+`groupBlock` 拼成一整块作为 `atRequest` 的 `group` 参数，放在【作者的要求】后面：
+- 【这条暗线的设定】（`group.setting`，空时用 `want`）；
+- 【阶段表】全组各处，标出「← 这一处」和「（已写）」；
+- 【这条暗线前面几处已经写了什么】前面写成且勾上的各处的记录（没有记录用正文前 200 字）；
+- 【这一处推进到哪一步】+ 只写到这一步、不能被原文里的其他人发现、不能推翻原文后面的事、收尾回到【位置之后的原文】第一段的状态。
+通用要求为空时的兜底换成「按下面这条暗线的设定和阶段表写这一处」，不能用「把略过的场面写出来」（会去补原文这里本来的那场戏）。
+同组的不再进【已加料记录】（`logFor` 传过滤后的列表），免得一件事说两遍；别的组和普通条目照常进。
+
+**按顺序写**。
+- `groupGate`：前面有没写成或没勾上的（`patch.edit && patch.on`），后面的挂着：`runSpots` 里跳过，没有结果的记 `note`，
+  有结果的不记（`note` 在已生成的条目上会当成「重新生成出了问题」显示，等前一处好了也还挂着）。挂起不算失败，不计入连着没写成。
+- `stepwise`（默认真）：成批跑（`list.length > 1`）时每组只写一处，其余挂着。理由：后一处接着前一处写，前一处写歪了后面全歪。
+  组面板里的「写第 N 处」只跑下一处；勾了「一口气写完」变成「写剩下的 N 处」（只含还没写过的，写好了没勾的那一处单独「重新写第 N 处」）。
+- `groupStale`：前面某一处的 `result.at` 比这一处新（重写过、换过版本），这一处提醒「是按旧的写的」。不自动重写后面的。
+- 勾选组里一处的补丁时整个重画队列（`patchView` 的回调里 `if (spot.group) renderQueue()`）：后面几处的提醒和组面板的「下一处」都跟着变。
+
+**做不到的写在界面上**：原文其余部分不动，所以原文里的其他人到结尾都不会知道；原文后面接不住的事不能发生；不保证全书没有矛盾；
+要公开、要改后面的走向用续写。
+
 ### 就地资料怎么拼（`spotRequest`）
 
 ```
@@ -438,12 +495,15 @@ pos 前留 40%。起点往后挪到下一个换行（只在 `min(2000, max × 0.
             scan: { words, skip, kind, where: 'replace'|'before'|'after' },   // 怎么找到的、怎么放的
             elided: '一夜无话',                               // where 是 replace 时，要换掉的那句里一笔带过的说法
             names: [...] }],                                 // 筛选时认出的这一处的人物
+  groups: [{ id: 'g<时间戳>', want, names, setting, stepwise }],   // 暗线（1.17.0，可缺）
+  groupDraft: { want, names, steps, setting, planned, rows: [{ first, last, start, end, paras, section, snippet, step, on, moved? }] },   // 还没入队的暗线草稿（1.17.0，可缺）
+  // 暗线的条目：id 是 '<组 id>-<段落起点>'，多 group: '<组 id>'、step: '这一处推进到哪一步'（1.17.0）
   // 补丁上 1.16.0 多一个 doubt: 'refusal'|'length'|'short'|''（存疑的原因，成批跑按它决定要不要自动重写）
   whole: { want, reroute, status, note, result: { patches, log, complete, at } | null },
   updatedAt }
 ```
 
-`JOB_VERSION` 没有因为 1.14.0、1.15.0、1.16.0 升：新字段都是可缺的，旧进度原样接回。**不要为加字段升版本**：
+`JOB_VERSION` 没有因为 1.14.0 到 1.17.0 升：新字段都是可缺的，旧进度原样接回。**不要为加字段升版本**：
 `openBook` 遇到版本不对的进度会用空进度盖掉它（见下面「不变量」）。旧版插件读到 `p` 开头的条目也认：
 它有 `pos` 和 `snippet`，重新生成时会按扫描那条路走，结果仍是带 `edit` 的补丁。
 补丁的 `type` 多了 `'delete'`（`insert` 为空串的 `edit`），`jobEdits` / `applyEdits` 不看 `type`，照常合成；
@@ -500,6 +560,11 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - **`spiceCap` 与续写的 `modelKey` 取键规则必须一致**（见分段那篇）。
 - **显示层判断「认没认出章节」用的是标题是否以「第 」（带空格）开头**（`showInfo`）：全书标题都写成「第 1 章」这种带空格的，信息行会误报「没认出章节标题」。只影响提示文字。
 - **`scanCandidates` 算了 `score`，界面没用它排序**，候选按书中顺序列出。
+- **暗线条目的 id 不用 `p<start>`**（`<组 id>-<段落起点>`）：作者在同一段上点的那一处和暗线的一处可以同时存在，同 id 会互相覆盖。
+  所以 `spotAt(start)`（点段落时找「已经在队列里的那一处」）要跳过暗线条目，不然点那一段会把暗线那一处的要求、放法拿去改。
+- **暗线的挂起在 `runSpots` 里、`writeSpot` 之前判**：漏了这一步，前一处没写成时后一处照样写，接着一场不存在的戏，而且不报错。
+- **同组的条目不进【已加料记录】**：`writeSpot` 给 `logFor` 的是去掉同组其它条目的列表。不去掉，前面几处的记录会在 `groupBlock` 和【已加料记录】里各出现一次；
+  后面几处（书里更靠后、但先写好了的）也会混进来，模型会提前知道后面的进展。
 - **`JUMP_RE` 是写死的**（翌日、第二天、天亮、醒来……）：别的题材里「时间跳走了」的说法（「三日后」「待到伤愈」）认不出来，
   那种候选会落到 `after`（接在最后一个命中的词那一段后面）。位置在候选列表里写着，不对的靠「到正文里点」。
 
@@ -525,6 +590,11 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - 「多个版本与接着写」：每次写成记一版并选中最新的、切换后结果跟着换、旧进度补第一版、超过上限丢最早的、接着写的请求带已写部分
 - 「查后文」：只找位置之后的、请求只带这一段和前后一小截、只动几个字的正常勾上、原样抄一遍算不用改、长短差太多默认不勾、原文本身像拒绝语的不误判
 
+`tests/spice-group.test.js`：
+- 「几个人同时出现的地方」：同段两个人才算与先后、只写一个名字、隔得近的并成一处且紧跟着只提一个人的段落也算、不跨章并、清单太长均匀取
+- 「排阶段」：请求里的各块与编号清单、拆设定和各处（编号超出与重复不认、加粗与「第 N 处」）、没写标记也认、一行都没有算没按格式写
+- 「组里的一处」：接在最后一段后面与 id、前一处没写成或没勾时挂着、前面重写过的提醒、请求里的设定阶段表和前面记录（以及兜底要求）、第一处没有前面记录、成员按位置排
+
 `tests/spice-batch.test.js`：
 - 「扫描：三种更像一笔带过的」：场面词后接跳过词、一笔带过的说法单独出现与 `*`、`*` 不跨标点、落在章尾、只是提到的与章名里的、旧进度两栏重复的词、候选太多先丢只是提到的
 - 「扫描命中的位置」：一句话的范围、换掉一笔带过的那句并落成改动、接在「翌日」前一段后面、同段里把段拆开、场面词和「第二天」同句时换掉、什么都没有时接在段后、请求里的说明和 nudge
@@ -549,11 +619,18 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 没在酒馆里点过的：同一处连着 3 次限流停、筛选拆到只剩一处还被拦记成「是」。
 已知的小毛病：一笔带过的说法排在场面词**前面**时（「一番激战过后，城门破了」），两者各算一处候选，落在同一句话附近；
 都入队的话两处改动重叠，导出时只合先出现的那处。
-**三版都没有用真模型跑过**：`checkProse` 的几个门槛是估的；筛选提示词判得准不准、`retryNudge` 那句话管不管用都不知道。
+1.17.0 用假接口走过（《雨夜记》，40 章、两人同段 14 处）：找人物同时出现、排阶段（挑 4 处、填设定和每处推进到哪一步）、
+去掉「只看挑中的」再勾一处并写上推进到哪一步、「换位置」到正文里点一段、加进队列、「生成还没写的」只写第 1 处其余挂着、
+「写第 2 处」（请求里带第 1 处的记录、同组的不进【已加料记录】）、勾「一口气写完」后第 3 处被拦跳过、第 4、5 处因前一处没写成挂着、
+单独重试第 3 处后写完、重写第 1 处后第 2 处以后提醒「是按旧的写的」、取消勾选第 2 处后组面板变成「重新写第 2 处」且只重写这一处、
+第 2 处没勾时单独重写第 3 处被挂起、关弹窗刷新后草稿和组都在、模型没按格式排时的提示、防剧透下草稿表不显示原文、带标记导出、手机宽度。
+性能：830 万字、9000 章，找两个人同时出现约 10 毫秒（3150 处），排阶段的请求约 9500 字。
+没在酒馆里点过的：排阶段时被拦（走 `failureKind` 的说明，没有拆批）。
+**四版都没有用真模型跑过**：`checkProse` 的几个门槛是估的；筛选提示词判得准不准、`retryNudge` 那句话管不管用都不知道。
 
 ## 改动时要同步
 
-- 使用手册「原作加料」各小节（两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成、重写一次最多 3000 字、最多 5 版、查后文「不到一半或超过两倍」，以及成批的 `*` 最多 10 个字、600 字内、章尾 300 字、筛选约一千字 / 一批 10 处约一万字、先试写 3 处（超过 4 处才出现）、限流等一分钟最多两分钟 / 连着 3 次、连着 3 处没写成、标记「〔加料〕」「〔加料完〕」等数字和文字，改常量要一起改。
+- 使用手册「原作加料」各小节（两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成、重写一次最多 3000 字、最多 5 版、查后文「不到一半或超过两倍」，以及成批的 `*` 最多 10 个字、600 字内、章尾 300 字、筛选约一千字 / 一批 10 处约一万字、先试写 3 处（超过 4 处才出现）、限流等一分钟最多两分钟 / 连着 3 次、连着 3 处没写成、标记「〔加料〕」「〔加料完〕」，以及暗线的 1500 字内并成一处、超过 150 处均匀取、默认 5 处等数字和文字，改常量要一起改。
 - 方案文档 `doc/continuation/adapt_plan.md` 的「分步实施」里记着哪些做了、哪些没做，做了新的一步要改那里的状态。
 - `dialogs.js` 的 `showGuideDialog` 里「原作加料」那一条；`panel.js` 里 `spiceBook` 的 desc。
 - `prompt-extras.js` 里 `spice` / `spiceWhole` 两条附加要求的说明。注意 `prompt-dialog.js` 的 `defaultText` 目前没有这两条，附加要求页不显示它们的默认提示词。

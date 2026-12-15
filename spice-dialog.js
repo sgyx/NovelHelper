@@ -1,6 +1,7 @@
 // 原作加料弹窗：导入原作 → 找位置（自己在正文里点、按词扫描，或短篇整本）→ 逐处生成、勾选 → 导出加料版 txt。
 // 不碰对话和世界书：原文和进度只存在浏览器里（酒馆自带的 localforage），结果只导出成文件。
-// 纯逻辑在 spice.js（扫描、补丁、合成）和 spice-pick.js（看正文、搜索、作者点中位置后只写正文）。
+// 纯逻辑在 spice.js（扫描、补丁、合成）、spice-pick.js（看正文、搜索、作者点中位置后只写正文）、
+// spice-batch.js（成批）和 spice-group.js（暗线：一组按顺序推进的改动）。
 import { decode, hashText, isBlockedError, isGenericError } from './chunking.js';
 import { keepAliveState, startKeepAlive, stopKeepAlive } from './keepalive.js';
 import { captureToasts } from './autopilot.js';
@@ -21,6 +22,10 @@ import {
     MARK_OPEN, QUOTA_STRIKES, STOP_AFTER, TRIAGE_FORMAT, TRIAGE_INSTRUCTIONS, TRIAGE_LEAD, TRIAGE_REMINDER, betterResult, countsAsFailure, failureKind,
     mapPercent, markEdits, parseTriage, resultTrouble, retryNudge, scanSpot, triageBatches, triageRequest,
 } from './spice-batch.js';
+import {
+    DEFAULT_STEPS, PLAN_FORMAT, PLAN_INSTRUCTIONS, PLAN_LEAD, PLAN_MARKERS, PLAN_REMINDER, groupBlock, groupGate, groupMembers, groupSpot, groupStale,
+    meetings, parsePlan, planRequest, sampleMeetings,
+} from './spice-group.js';
 
 const JOB_VERSION = 1;
 // 回复被最大长度截断时最多接着要几次：逐处的一般一次写得完，改走向要重写后半本，多给几次
@@ -181,6 +186,31 @@ export async function showSpiceDialog({ getContext, notice }) {
                     <button data-add-chapter type="button" class="menu_button">加这一章</button></div>
                 <span data-chapter-status class="novel-workflow-hint"></span>
             </details>
+            <details data-group-box>
+                <summary>或者：加一条暗线（几场按顺序推进的戏）</summary>
+                <p class="novel-workflow-hint">原文基本不动，在几处空档里插入一串有先后进展的戏（例：两人私下早有情意，几次独处一步步走近）。插件在本地找这几个人同时出现的地方，模型从里面挑几处、排出每处推进到哪一步，你看过、改过再一处处写。</p>
+                <p class="novel-workflow-hint" data-tone="warn">先说清楚：原文其余部分一字不动，所以原文里的其他人到结尾都不会知道这件事，原文后面接不住的事也不能发生；插件不保证全书没有矛盾。要让这件事公开、要改后面的走向，用「续写已有小说」从那一章截断后往下写。</p>
+                <label>这条暗线是什么 <span class="novel-workflow-hint">从什么状态开始、最后走到哪</span>
+                    <textarea data-group-want class="text_pole" rows="3" placeholder="例：林风和苏晴早有情意，几次独处一步步走近，最后私下定了终身，但到结尾谁也没说破。"></textarea></label>
+                <div class="novel-workflow-find">
+                    <label class="novel-workflow-grow">人物 <span class="novel-workflow-hint">空格分开，找这几个人同一段里出现的地方</span><input data-group-names class="text_pole" placeholder="例：林风 苏晴"></label>
+                    <label>大约 <input data-group-steps class="text_pole novel-workflow-narrow" type="number" min="1" max="30" step="1"> 处</label>
+                </div>
+                <div class="novel-workflow-actions">
+                    <button data-group-find type="button" class="menu_button">找这几个人同时出现的地方</button>
+                    <button data-group-plan type="button" class="menu_button" title="把这条暗线和找到的地方（每处一句原文）发给模型：它整理一份设定，挑几处、写出每处推进到哪一步">让模型排阶段</button>
+                    <button data-group-stop type="button" class="menu_button" hidden>停</button>
+                </div>
+                <span data-group-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
+                <label data-group-setting-row hidden>设定 <span class="novel-workflow-hint">模型整理的，可以改；组里每一处写的时候都带上</span>
+                    <textarea data-group-setting class="text_pole" rows="3"></textarea></label>
+                <label data-group-only-row class="novel-workflow-change-head" hidden><input data-group-only type="checkbox" checked> <span>只看挑中的</span></label>
+                <div data-group-rows class="novel-workflow-lookup-list novel-workflow-cands"></div>
+                <div class="novel-workflow-actions">
+                    <button data-group-add type="button" class="menu_button" disabled>把这组加进队列</button>
+                </div>
+                <div data-groups></div>
+            </details>
         </div>
         <div class="novel-workflow-section" data-queue-box hidden>
             <h4>第四步：逐处生成</h4>
@@ -262,9 +292,17 @@ export async function showSpiceDialog({ getContext, notice }) {
     const pickTarget = $('[data-pick-target]');
     const pickReplace = $('[data-pick-replace]');
     const pickStatus = $('[data-pick-status]');
+    const groupWant = $('[data-group-want]');
+    const groupNames = $('[data-group-names]');
+    const groupSteps = $('[data-group-steps]');
+    const groupStatus = $('[data-group-status]');
+    const groupSetting = $('[data-group-setting]');
+    const groupOnly = $('[data-group-only]');
+    const groupRows = $('[data-group-rows]');
+    const groupsBox = $('[data-groups]');
     const buttons = Object.fromEntries(['scan', 'add-picked', 'add-chapter', 'run', 'pause', 'whole-run', 'whole-pause', 'export', 'export-changes', 'export-list',
         'find-run', 'jump', 'read-start', 'read-last', 'reader-close', 'reader-prev', 'reader-next', 'pick-run', 'pick-add', 'pick-more', 'pick-delete',
-        'run-try', 'pick-all', 'triage', 'triage-stop']
+        'run-try', 'pick-all', 'triage', 'triage-stop', 'group-find', 'group-plan', 'group-stop', 'group-add']
         .map(name => [name, $(`[data-${name}]`)]));
 
     let text = '';
@@ -288,6 +326,10 @@ export async function showSpiceDialog({ getContext, notice }) {
     let running = false;
     // 正在让模型筛候选（也算 running：不许关弹窗、不许同时生成）
     let triaging = false;
+    // 正在让模型排暗线的阶段（也算 running）
+    let planning = false;
+    // 正在给暗线草稿里第几处换位置：这时点正文里的一段，是把那一处挪过去，不是选中
+    let moving = -1;
     let stopRequested = false;
     let controller = null;
     let saveTimer = null;
@@ -350,9 +392,22 @@ export async function showSpiceDialog({ getContext, notice }) {
         job.mode = mode();
         job.whole.want = wholeWant.value;
         job.whole.reroute = rerouteBox.checked;
+        const draft = groupDraft();
+        draft.want = groupWant.value;
+        draft.names = groupNames.value;
+        draft.steps = Math.max(1, Math.round(Number(groupSteps.value) || DEFAULT_STEPS));
+        draft.setting = groupSetting.value;
         scheduleSave();
     }
-    for (const field of [titleInput, wantInput, namesInput, sceneInput, skipInput, strongInput, wholeWant]) field.addEventListener('input', syncForm);
+    for (const field of [titleInput, wantInput, namesInput, sceneInput, skipInput, strongInput, wholeWant, groupWant, groupNames, groupSteps, groupSetting]) {
+        field.addEventListener('input', syncForm);
+    }
+
+    /** 暗线的草稿：还没加进队列的那一组（找到的地方、模型排的阶段）。存在进度里：排阶段花了一次请求，关了弹窗不能丢 */
+    function groupDraft() {
+        job.groupDraft ??= { want: '', names: '', steps: DEFAULT_STEPS, setting: '', rows: [], planned: false };
+        return job.groupDraft;
+    }
     rerouteBox.addEventListener('change', syncForm);
     for (const radio of root.querySelectorAll('input[name="nws-mode"]')) {
         radio.addEventListener('change', () => {
@@ -398,7 +453,14 @@ export async function showSpiceDialog({ getContext, notice }) {
         buttons.run.textContent = pending ? `生成还没写的（${pending} 处）` : '都生成过了';
         // 处数多了才给「先试写」：三五处直接全跑就是了
         buttons['run-try'].hidden = running || pending <= TRY_COUNT + 1;
-        buttons.pause.hidden = !running || whole || triaging;
+        buttons.pause.hidden = !running || whole || triaging || planning;
+        const chosen = job?.groupDraft?.rows?.filter(row => row.on).length ?? 0;
+        buttons['group-find'].disabled = running;
+        buttons['group-plan'].disabled = running;
+        buttons['group-plan'].hidden = planning;
+        buttons['group-stop'].hidden = !planning;
+        buttons['group-add'].disabled = running || !chosen;
+        buttons['group-add'].textContent = chosen ? `把挑中的 ${chosen} 处加进队列` : '把这组加进队列';
         buttons['whole-run'].hidden = running;
         buttons['whole-run'].textContent = job?.whole.result ? '重新生成' : '生成';
         buttons['whole-pause'].hidden = !running || !whole;
@@ -453,6 +515,15 @@ export async function showSpiceDialog({ getContext, notice }) {
         findList.hidden = true;
         openSpots.clear();
         openFollow.clear();
+        const draft = saved.groupDraft ?? {};
+        groupWant.value = draft.want ?? '';
+        groupNames.value = draft.names ?? saved.names ?? '';
+        groupSteps.value = String(draft.steps ?? DEFAULT_STEPS);
+        groupSetting.value = draft.setting ?? '';
+        groupStatus.textContent = '';
+        groupStatus.dataset.tone = '';
+        moving = -1;
+        $('[data-group-box]').open = Boolean(saved.groups?.length || draft.rows?.length);
     }
 
     async function openBook(source, saved, charset) {
@@ -478,6 +549,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         $('[data-resume]').replaceChildren();
         showInfo();
         renderQueue();
+        renderGroupRows();
         renderWhole();
         refresh();
     }
@@ -556,6 +628,7 @@ export async function showSpiceDialog({ getContext, notice }) {
     spoilerBox.addEventListener('change', () => {
         syncForm();
         renderCandidates(0);
+        renderGroupRows();
         renderQueue();
     });
 
@@ -775,10 +848,282 @@ export async function showSpiceDialog({ getContext, notice }) {
         refresh();
     });
 
+    /* ---- 暗线：一组按顺序推进的改动 ---- */
+
+    const groupOf = spot => job?.groups?.find(group => group.id === spot.group) ?? null;
+    // 列表太长时只列前面这么多处：模型排的时候是在全书里均匀看的，这里只是给人挑
+    const GROUP_SHOW = 400;
+
+    /** 暗线草稿的表：找到的每一处一行（勾选 / 在哪、接在哪一段后面、这一处推进到哪一步 / 换位置） */
+    function renderGroupRows() {
+        groupRows.replaceChildren();
+        const draft = job?.groupDraft;
+        const rows = draft?.rows ?? [];
+        $('[data-group-setting-row]').hidden = !draft?.planned;
+        $('[data-group-only-row]').hidden = !draft?.planned;
+        if (!rows.length || !paraIndex) {
+            refresh();
+            return;
+        }
+        const hide = spoilerBox.checked;
+        const shown = draft.planned && groupOnly.checked ? rows.filter(row => row.on) : rows;
+        for (const row of shown.slice(0, GROUP_SHOW)) {
+            const at = rows.indexOf(row);
+            const line = el('div', 'novel-workflow-cand');
+            const box = el('input');
+            box.type = 'checkbox';
+            box.checked = Boolean(row.on);
+            box.addEventListener('change', () => {
+                row.on = box.checked;
+                scheduleSave();
+                refresh();
+            });
+            const body = el('div');
+            const head = el('div');
+            head.append(el('b', '', `${row.section} · ${percentAt(text.length, row.start)}%`),
+                el('span', 'novel-workflow-hint', ` 同时出现在 ${row.paras} 段里${row.moved ? ' · 位置改过' : ''}`));
+            body.append(head);
+            if (!hide) {
+                const after = paraText(text, paraIndex, row.last);
+                body.append(el('div', '', `→ 接在「${after.slice(0, 30)}${after.length > 30 ? '…' : ''}」后面`), el('div', 'novel-workflow-hint', row.snippet));
+            }
+            // 一句「从什么状态到什么状态」常常一行放不下，手机上更窄
+            const step = el('textarea', 'text_pole');
+            step.rows = 2;
+            step.placeholder = '这一处推进到哪一步（勾上的要写）';
+            step.value = row.step ?? '';
+            step.addEventListener('input', () => {
+                row.step = step.value;
+                // 写了推进到哪一步，就是要这一处
+                if (step.value.trim() && !row.on) {
+                    row.on = box.checked = true;
+                    refresh();
+                }
+                scheduleSave();
+            });
+            body.append(step);
+            const move = el('button', 'menu_button', moving === at ? '取消换位置' : '换位置');
+            move.type = 'button';
+            move.title = '翻到正文里这个地方，点一段：这一处改成接在那一段后面写';
+            move.addEventListener('click', event => {
+                event.preventDefault();
+                if (moving === at) {
+                    moving = -1;
+                    findStatus.textContent = '';
+                    renderGroupRows();
+                    return;
+                }
+                moving = at;
+                openReader(paraIndex.starts[row.last]);
+                pickBox.hidden = true;
+                findStatus.textContent = `暗线：点正文里的一段，「${row.section}」这一处就改成接在那一段后面写。`;
+                renderGroupRows();
+                readerBox.scrollIntoView({ block: 'start' });
+            });
+            line.append(box, body, move);
+            groupRows.append(line);
+        }
+        if (shown.length > GROUP_SHOW) groupRows.append(el('div', 'novel-workflow-hint', `只列出了前 ${GROUP_SHOW} 处（一共 ${shown.length} 处）。多写一个人名能少很多。`));
+        refresh();
+    }
+    groupOnly.addEventListener('change', renderGroupRows);
+
+    /** 暗线草稿里第 moving 处改成接在第 para 段后面 */
+    function moveRow(para) {
+        const row = job.groupDraft?.rows?.[moving];
+        moving = -1;
+        if (!row) return;
+        row.last = para;
+        row.end = paraIndex.ends[para];
+        if (para < row.first) {
+            row.first = para;
+            row.start = paraIndex.starts[para];
+        }
+        row.section = sectionAt(sections, row.start)?.title ?? '';
+        row.moved = true;
+        findStatus.textContent = `暗线这一处改成接在「${paraText(text, paraIndex, para).slice(0, 20)}…」后面了。`;
+        scheduleSave();
+        renderGroupRows();
+    }
+
+    function findMeetings() {
+        syncForm();
+        const draft = groupDraft();
+        const names = splitWords(draft.names);
+        groupStatus.dataset.tone = '';
+        if (!names.length) {
+            groupStatus.textContent = '先写人物（两个字以上的名字，空格分开）。';
+            return false;
+        }
+        const scenes = meetings(text, paraIndex, sections, names);
+        draft.rows = scenes.map(scene => ({ ...scene, step: '', on: false }));
+        draft.planned = false;
+        draft.setting = groupSetting.value = '';
+        moving = -1;
+        groupStatus.textContent = scenes.length
+            ? `${names.length > 1 ? `${names.join('、')}同一段里出现` : `「${names[0]}」出现`}的地方，隔得近的并成一处，一共 ${scenes.length} 处。${names.length === 1 ? '只写了一个人，地方会很多；暗线是两个人之间的，把另一个也写上。' : ''}下一步点「让模型排阶段」；也可以自己勾几处、写上每处推进到哪一步。`
+            : `没找到${names.length > 1 ? '这几个人同一段里出现' : '这个名字'}的地方：换个称呼（原文里常用的叫法）再试。`;
+        scheduleSave();
+        renderGroupRows();
+        return scenes.length > 0;
+    }
+    buttons['group-find'].addEventListener('click', () => findMeetings());
+
+    buttons['group-plan'].addEventListener('click', async () => {
+        if (running) return;
+        syncForm();
+        const draft = groupDraft();
+        if (!draft.want.trim()) {
+            groupStatus.textContent = '先写这条暗线是什么。';
+            groupStatus.dataset.tone = 'warn';
+            return;
+        }
+        if (!draft.rows.length && !findMeetings()) return;
+        const picked = sampleMeetings(draft.rows.length);
+        running = true;
+        planning = true;
+        stopRequested = false;
+        groupStatus.dataset.tone = '';
+        groupStatus.textContent = `正在让模型排阶段（发出 ${picked.length} 处的摘句）…`;
+        refresh();
+        controller = new AbortController();
+        const releaseToasts = captureToasts();
+        try {
+            const raw = await runTask(getContext(), 'spice', {
+                // 附加要求按单独的名字取：写正文的那条（文风、尺度）不该带进排阶段的请求
+                promptId: 'spiceGroup', system: PLAN_INSTRUCTIONS,
+                user: planRequest({ title: job.title, text, want: draft.want, names: splitWords(draft.names), scenes: draft.rows, picked, steps: draft.steps }),
+                format: PLAN_FORMAT, lead: PLAN_LEAD, reminder: PLAN_REMINDER, markers: PLAN_MARKERS, signal: controller.signal,
+            });
+            const plan = parsePlan(raw, picked.length);
+            if (plan.missing) {
+                groupStatus.textContent = `模型没按格式排（回复开头：${raw.replace(/\s+/g, ' ').slice(0, 60)}）。再点一次，或者换个模型；也可以自己勾几处、写上每处推进到哪一步。`;
+                groupStatus.dataset.tone = 'warn';
+            } else {
+                for (const row of draft.rows) {
+                    row.on = false;
+                    row.step = '';
+                }
+                for (const { n, step } of plan.steps) Object.assign(draft.rows[picked[n - 1]], { on: true, step });
+                draft.setting = groupSetting.value = plan.setting || draft.want;
+                draft.planned = true;
+                groupOnly.checked = true;
+                groupStatus.textContent = `排好了：挑了 ${plan.steps.length} 处${plan.complete ? '' : '（回复没写完，后面可能还有几处没排上）'}。看一遍：不合适的取消勾选，改每一处推进到哪一步，位置不对点「换位置」；想加别的地方，去掉「只看挑中的」再勾。设定也可以改。然后点「把这组加进队列」。`;
+            }
+        } catch (error) {
+            const toasts = releaseToasts();
+            groupStatus.textContent = error?.name === ABORT_NAME ? '已停下。' : `${failureKind(error?.message, toasts).note}。`;
+            groupStatus.dataset.tone = error?.name === ABORT_NAME ? '' : 'warn';
+        } finally {
+            releaseToasts();
+            controller = null;
+            running = false;
+            planning = false;
+            await saveJob();
+            renderGroupRows();
+        }
+    });
+    buttons['group-stop'].addEventListener('click', () => {
+        stopRequested = true;
+        controller?.abort();
+    });
+
+    buttons['group-add'].addEventListener('click', async () => {
+        syncForm();
+        const draft = groupDraft();
+        const chosen = draft.rows.filter(row => row.on);
+        if (!chosen.length) return;
+        const blank = chosen.findIndex(row => !String(row.step ?? '').trim());
+        if (blank >= 0) {
+            groupStatus.textContent = `挑中的第 ${blank + 1} 处（${chosen[blank].section}）还没写推进到哪一步。`;
+            groupStatus.dataset.tone = 'warn';
+            return;
+        }
+        const id = `g${Date.now().toString(36)}`;
+        job.groups ??= [];
+        // 一口气写完默认关着：后一处接着前一处写，前一处写歪了后面全歪，所以每写完一处停下来让作者看
+        job.groups.push({ id, want: draft.want.trim(), names: draft.names, setting: draft.setting.trim() || draft.want.trim(), stepwise: true });
+        let added = 0;
+        for (const row of chosen) {
+            const spot = groupSpot({ text, index: paraIndex, sections, scene: row, step: row.step, group: id, target: job.target ?? DEFAULT_TARGET });
+            if (job.spots.some(other => other.id === spot.id)) continue;
+            job.spots.push(spot);
+            added++;
+        }
+        job.spots.sort((a, b) => a.pos - b.pos);
+        job.groupDraft = { want: '', names: draft.names, steps: draft.steps, setting: '', rows: [], planned: false };
+        groupWant.value = groupSetting.value = '';
+        groupStatus.textContent = `加进队列 ${added} 处（第四步里标着「暗线」，也列在下面）。默认每写完一处停一下：看过、勾上了，再点「写第 2 处」。`;
+        groupStatus.dataset.tone = '';
+        await saveJob();
+        renderGroupRows();
+        renderQueue();
+    });
+
+    /** 已经加进队列的暗线：每组一块，设定可以改、写下一处、要不要一口气写完 */
+    function renderGroups() {
+        groupsBox.replaceChildren();
+        if (!job?.groups?.length) return;
+        // 组里的各处都移出队列了，这一组也就没了
+        job.groups = job.groups.filter(group => groupMembers(job.spots, group.id).length);
+        for (const group of job.groups) {
+            const members = groupMembers(job.spots, group.id);
+            const ready = members.filter(spot => spot.result?.patches?.[0]?.edit && spot.result.patches[0].on).length;
+            const block = el('div', 'novel-workflow-group');
+            block.append(el('b', '', `暗线：${group.want.slice(0, 30)}${group.want.length > 30 ? '…' : ''}`),
+                el('span', 'novel-workflow-hint', ` · 共 ${members.length} 处，写好并勾上 ${ready} 处`));
+            const setting = el('textarea', 'text_pole');
+            setting.rows = 3;
+            setting.value = group.setting ?? '';
+            setting.addEventListener('input', () => {
+                group.setting = setting.value;
+                scheduleSave();
+            });
+            const settingLabel = el('label', '', '设定 ');
+            settingLabel.append(el('span', 'novel-workflow-hint', '组里每一处写的时候都带上；改了只影响之后写的'), setting);
+            block.append(settingLabel);
+            const row = el('div', 'novel-workflow-actions');
+            // 下一处：第一个还没写成（或没勾上）的。后面的都要接着它写
+            const ok = spot => Boolean(spot.result?.patches?.[0]?.edit && spot.result.patches[0].on);
+            const nextAt = members.findIndex(spot => !ok(spot));
+            const next = members[nextAt];
+            if (next) {
+                // 写好了没勾的那一处只重写它自己：后面已经写好的不跟着重写，要不要重写由作者看了提醒再定
+                const rest = next.result ? [next] : members.slice(nextAt).filter(spot => !ok(spot) && !spot.result);
+                const label = group.stepwise === false && rest.length > 1 ? `写剩下的 ${rest.length} 处`
+                    : next.result ? `重新写第 ${nextAt + 1} 处` : `写第 ${nextAt + 1} 处`;
+                const go = el('button', 'menu_button', label);
+                go.type = 'button';
+                go.dataset.spotAction = '1';
+                go.addEventListener('click', () => void runSpots(group.stepwise === false ? rest : [next]));
+                row.append(go);
+                row.append(el('span', 'novel-workflow-hint', next.result
+                    ? `第 ${nextAt + 1} 处写好了但没勾上：展开它看一看，要就勾上；不要就重新写`
+                    : `下一处：${next.sectionTitle} · 全书 ${percentAt(text.length, next.pos)}%`));
+            } else {
+                row.append(el('span', 'novel-workflow-hint', '这一组都写好了。'));
+            }
+            const all = el('label', 'novel-workflow-change-head');
+            const allBox = el('input');
+            allBox.type = 'checkbox';
+            allBox.checked = group.stepwise === false;
+            allBox.addEventListener('change', () => {
+                group.stepwise = !allBox.checked;
+                scheduleSave();
+                renderGroups();
+                refresh();
+            });
+            all.append(allBox, el('span', '', '一口气写完（不在每处后面停下来）'));
+            block.append(row, all);
+            groupsBox.append(block);
+        }
+    }
+
     /* ---- 自己找位置：看正文、搜索、点段落 ---- */
 
     function spotAt(start) {
-        return job?.spots.find(spot => spot.at?.start === start) ?? null;
+        // 暗线的一处和作者自己点的可以落在同一段上（id 不同），这里只找作者点的那种
+        return job?.spots.find(spot => spot.at?.start === start && !spot.group) ?? null;
     }
 
     /**
@@ -851,6 +1196,10 @@ export async function showSpiceDialog({ getContext, notice }) {
         extending = false;
         hit = { para: -1, words: [] };
         parasBox.replaceChildren();
+        if (moving >= 0) {
+            moving = -1;
+            renderGroupRows();
+        }
     }
 
     /** 打开正文并翻到 pos 所在的那一段。words：搜索命中的词，在那一段里标出来。 */
@@ -945,6 +1294,10 @@ export async function showSpiceDialog({ getContext, notice }) {
         const node = event.target.closest?.('p[data-para]');
         if (!node || running) return;
         const clicked = Number(node.dataset.para);
+        if (moving >= 0) {
+            moveRow(clicked);
+            return;
+        }
         if (extending && pickedPara >= 0) {
             // 往前往后都可以扩：点在选区前面就把开头挪过去
             pickedPara = Math.min(pickedPara, clicked);
@@ -1302,7 +1655,9 @@ export async function showSpiceDialog({ getContext, notice }) {
             }
             // 防剧透：不显示原文，只说在哪、怎么放
             const short = spot.snippet && !job.spoiler ? `「${spot.snippet.slice(0, 24)}…」` : '';
-            const how = spot.del ? `删掉${short}` : spot.fix ? `后文对上${short}` : spot.replace ? `${spot.elided ? '换掉' : '重写'}${short}` : short ? `${short}之后` : '接在后面写';
+            const members = spot.group ? groupMembers(job.spots, spot.group) : [];
+            const how = spot.group ? `暗线 ${members.indexOf(spot) + 1}/${members.length} · ${short ? `${short}之后` : '接在后面写'}`
+                : spot.del ? `删掉${short}` : spot.fix ? `后文对上${short}` : spot.replace ? `${spot.elided ? '换掉' : '重写'}${short}` : short ? `${short}之后` : '接在后面写';
             const where = spot.at
                 ? `${spot.sectionTitle} · ${percentAt(text.length, spot.pos)}% · ${how}`
                 : `${spot.sectionTitle}${short || '（整章）'}`;
@@ -1313,13 +1668,37 @@ export async function showSpiceDialog({ getContext, notice }) {
                 item.append(warn);
             }
             if (spot.fix) item.append(el('div', 'novel-workflow-hint', `要对上的改动：${spot.fix}`));
+            if (spot.group) {
+                const group = groupOf(spot);
+                item.append(el('div', 'novel-workflow-hint', `暗线「${(group?.want ?? '').slice(0, 30)}」第 ${members.indexOf(spot) + 1} / ${members.length} 处`));
+                const gate = groupGate(job.spots, spot);
+                const stale = groupStale(job.spots, spot);
+                const notice = gate ? (draftOf(spot) ? `前面第 ${gate.order} 处现在没写成（或者没勾上），这一处是接着它写的：勾上它，或者重写它之后再重写这一处。`
+                    : `前面第 ${gate.order} 处还没写成（或者没勾上），这一处要等它。`)
+                    : stale.length ? `前面第 ${stale.join('、')} 处在这一处写好之后又重写过，这一处是按旧的写的：要对得上就重新生成这一处。` : '';
+                if (notice) {
+                    const warn = el('div', 'novel-workflow-hint', notice);
+                    warn.dataset.tone = 'warn';
+                    item.append(warn);
+                }
+                const step = el('textarea', 'text_pole');
+                step.rows = 2;
+                step.value = spot.step ?? '';
+                step.addEventListener('input', () => {
+                    spot.step = step.value;
+                    scheduleSave();
+                });
+                const stepLabel = el('label', '', '这一处推进到哪一步 ');
+                stepLabel.append(el('span', 'novel-workflow-hint', '组里各处写的时候都看得到这张阶段表'), step);
+                item.append(stepLabel);
+            }
             if (spot.scan) {
                 item.append(el('div', 'novel-workflow-hint', `按词扫描找到的${job.spoiler ? '' : `：${scanNote(spot.scan)}${spot.names?.length ? ` · 人物：${spot.names.join('、')}` : ''}`}`));
             }
             if (!spot.del) {
                 const want = el('textarea', 'text_pole');
                 want.rows = 2;
-                want.placeholder = spot.fix ? '这一段的补充要求（可不填）' : spot.snippet ? '这一处的补充要求（可不填）' : '整章加料：写清楚加在哪、加什么';
+                want.placeholder = spot.fix || spot.group ? '这一处的补充要求（可不填）' : spot.snippet ? '这一处的补充要求（可不填）' : '整章加料：写清楚加在哪、加什么';
                 want.value = spot.want ?? '';
                 want.addEventListener('input', () => {
                     spot.want = want.value;
@@ -1354,10 +1733,10 @@ export async function showSpiceDialog({ getContext, notice }) {
                 return node;
             };
             if (!spot.del) actions.append(button(spot.result ? '重新生成这一处' : '只生成这一处', () => void runSpots([spot])));
-            if (spot.scan) {
+            if (spot.scan || spot.group) {
                 // 扫描出来的位置是一句话，不是整段：只翻过去看，不替作者选中那一段（选中了再点「写这一处」会在同一个地方多出一处）
                 actions.append(button('在正文里看', () => {
-                    openReader(spot.pos, [...(spot.scan.words ?? []), ...(spot.scan.skip ?? [])]);
+                    openReader(spot.pos, spot.scan ? [...(spot.scan.words ?? []), ...(spot.scan.skip ?? [])] : splitWords(groupOf(spot)?.names));
                     readerBox.scrollIntoView({ block: 'start' });
                 }));
             } else if (spot.at) {
@@ -1420,8 +1799,12 @@ export async function showSpiceDialog({ getContext, notice }) {
             for (const patch of patches) {
                 item.append(patchView(patch, () => {
                     scheduleSave();
-                    updateMapped();
-                    refresh();
+                    // 暗线里一处勾不勾，决定后面几处能不能写（groupGate）和组里「写下一处」指向哪：整个重画
+                    if (spot.group) renderQueue();
+                    else {
+                        updateMapped();
+                        refresh();
+                    }
                 }));
             }
             if (spot.at && !spot.del && draftOf(spot)) {
@@ -1447,6 +1830,7 @@ export async function showSpiceDialog({ getContext, notice }) {
             queueBox.append(item);
         }
         if (paraIndex && !readerBox.hidden) markQueued();
+        renderGroups();
         updatePlan();
         updateMapped();
         refresh();
@@ -1560,10 +1944,14 @@ export async function showSpiceDialog({ getContext, notice }) {
         const draft = draftOf(spot);
         const extending = extend && Boolean(draft) && !spot.fix;
         // 筛的时候认出的这一处的人物排前面：一本书里各场戏的人不一样，全书通用的那几个名字不一定对得上
-        const own = [...new Set([...(spot.names ?? []), ...names])];
+        const group = spot.group ? groupOf(spot) : null;
+        const own = [...new Set([...(spot.names ?? []), ...splitWords(group?.names), ...names])];
+        // 暗线的一处：设定、阶段表和前面几处的记录单独成块（groupBlock），同组的就不再进【已加料记录】，免得一件事说两遍
+        const groupText = spot.group ? groupBlock({ group, spots: job.spots, spot, percentOf: pos => percentAt(text.length, pos) }) : '';
+        const others = spot.group ? job.spots.filter(other => other.group !== spot.group || other === spot) : job.spots;
         const once = async nudge => {
             const material = atRequest({
-                title: job.title, text, sections, spot, globalWant: job.want, names: own, log: logFor(job.spots, spot),
+                title: job.title, text, sections, spot, globalWant: job.want, names: own, log: logFor(others, spot), group: groupText,
                 redo: feedback !== null && draft ? { draft, feedback } : null,
                 extend: extending ? { draft } : null,
                 nudge,
@@ -1626,11 +2014,28 @@ export async function showSpiceDialog({ getContext, notice }) {
         let failed = 0;
         let troubleInRow = 0;
         let stopNote = '';
+        // 暗线里先挂着的：前一处没写成，或者这一组设成每写完一处停一下
+        let held = 0;
+        let heldWhy = '';
+        const wroteGroups = new Set();
         const batch = list.length > 1;
         if (batch) holdAwake();
         try {
             for (const [order, spot] of list.entries()) {
                 if (stopRequested) break;
+                if (spot.group) {
+                    // 后一处是接着前一处写的：前一处没写成（或没勾）就写后面的，等于接着一场不存在的戏写
+                    const gate = groupGate(job.spots, spot);
+                    const why = gate ? `前面第 ${gate.order} 处还没写成或者没勾上`
+                        : batch && groupOf(spot)?.stepwise !== false && wroteGroups.has(spot.group) ? '这一组设成每写完一处停一下' : '';
+                    if (why) {
+                        // 已经写好的那一处不记说明：说明会当成「重新生成出了问题」显示，等前一处好了也还挂着
+                        if (!spot.result) spot.note = gate ? `${why}，这一处先挂着` : `${why}：看过上一处、勾上了，再写这一处`;
+                        heldWhy ||= why;
+                        held++;
+                        continue;
+                    }
+                }
                 spot.status = 'running';
                 spot.note = '';
                 renderQueue();
@@ -1675,6 +2080,7 @@ export async function showSpiceDialog({ getContext, notice }) {
                         controller = null;
                     }
                 }
+                if (spot.group) wroteGroups.add(spot.group);
                 await saveJob();
                 renderQueue();
                 if (outcome === 'paused' || outcome === 'stop') break;
@@ -1687,14 +2093,15 @@ export async function showSpiceDialog({ getContext, notice }) {
                     break;
                 }
             }
-            const tally = `写成 ${written} 处${missed ? `，${missed} 处没写成（回复里拆不出正文，或者读着像拒绝）` : ''}${failed ? `，${failed} 处请求失败（展开看原因，可以单独重试）` : ''}`;
+            const tally = `写成 ${written} 处${held ? `，暗线里 ${held} 处先挂着（${heldWhy}）` : ''}${missed ? `，${missed} 处没写成（回复里拆不出正文，或者读着像拒绝）` : ''}${failed ? `，${failed} 处请求失败（展开看原因，可以单独重试）` : ''}`;
             if (stopNote) runStatus.textContent = batch ? `${stopNote}这一轮${tally}。` : stopNote;
             else runStatus.textContent = `${stopRequested ? '已暂停' : '这一轮写完了'}：${tally}。展开各处核对改动，勾选要的，再导出。`;
             runStatus.dataset.tone = stopNote ? 'warn' : '';
         } finally {
             releaseAwake();
             running = false;
-            refresh();
+            // 暗线里挂着的几处没走到写的那一步，各自的说明要重画出来；组里「写下一处」的按钮也跟着变
+            renderQueue();
         }
     }
 

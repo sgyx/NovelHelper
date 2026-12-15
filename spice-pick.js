@@ -432,8 +432,9 @@ export function scanNote(scan) {
  * redo：{ draft, feedback }，按意见重写时带上上一稿和作者的意见。
  * extend：{ draft }，接着往下写：带上已经写好的，只要新接上的部分（调用方把两段拼起来）。
  * spot.fix：查后文的条目，值是「前面改动了什么」，请求只带这一段和前后一小截。
+ * group：一组按顺序推进的改动（暗线）里的一处，spice-group.js 的 groupBlock 拼好的设定、阶段表和前面几处的记录。
  */
-export function atRequest({ title, text, sections, spot, globalWant, names, log, redo = null, extend = null, nudge = '' }) {
+export function atRequest({ title, text, sections, spot, globalWant, names, log, redo = null, extend = null, nudge = '', group = '' }) {
     const section = sectionAt(sections, spot.at.start);
     const own = String(spot.want ?? '').trim();
     const redoBlocks = redo?.draft ? [
@@ -455,7 +456,8 @@ export function atRequest({ title, text, sections, spot, globalWant, names, log,
     const context = atContext(text, sections, spot.at, spot.replace);
     const excerpts = nameExcerpts(text, sections, names, context.before[0]);
     const want = [String(globalWant ?? '').trim(), own ? `这一处：${own}` : ''].filter(Boolean).join('\n')
-        || '（作者没写具体要求：按前后文，把这里该有、而原文略过的场面写出来。）';
+        // 暗线的一处要写什么在阶段表里，不能退回「把略过的场面写出来」：那会让模型去补原文这里本来的那场戏
+        || (group ? '（按下面这条暗线的设定和阶段表写这一处。）' : '（作者没写具体要求：按前后文，把这里该有、而原文略过的场面写出来。）');
     const target = Number(spot.target) > 0 ? Math.round(Number(spot.target)) : 0;
     const blocks = [
         `《${title}》`,
@@ -463,6 +465,7 @@ export function atRequest({ title, text, sections, spot, globalWant, names, log,
         // 接着写的时候字数说的是新接上的那一段，写在下面【接着写】里，这里不重复
         target && !extend?.draft ? `【篇幅】新写的正文 ${target} 字左右。` : '',
         // 扫描出来的：告诉模型这里是按什么词找到的，它才知道要补的是哪一场
+        group,
         spot.scan ? `【这一处是怎么找到的】按词在本地找到的：${scanNote(spot.scan)}。位置已经定好，把略过去的那场戏写出来。` : '',
         names?.length ? `【涉及的人物】${names.join('、')}` : '',
         excerpts.length ? `【相关人物在前文的原文摘录】（按时间顺序，只是摘录）\n${excerpts.map(item => `＝${item.section}＝\n${item.text}`).join('\n\n')}` : '',

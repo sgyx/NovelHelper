@@ -492,6 +492,16 @@
     }
 }
 
+/* 已经加进队列的一组暗线：设定、写下一处、要不要一口气写完 */
+.novel-workflow-archive .novel-workflow-group {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+    padding: 0.5rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+}
+
 /* 模型筛过判了「否」的调淡，但还能自己勾 */
 .novel-workflow-cand[data-off] {
     opacity: 0.55;
