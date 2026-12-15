@@ -244,12 +244,13 @@ function hitSnippet(source, index, para, at, size) {
  * word 在 source 里出现的位置，一处一处给：[at, length]。
  * 硬换行的书里一个词可能正好被折到两行上（「洞\n房」），直接 indexOf 找不到，所以字与字之间允许夹一个换行。
  */
-function* occurrences(source, word, wrapped) {
+function* occurrences(source, word, wrapped, from = 0) {
     if (!wrapped) {
-        for (let at = source.indexOf(word); at >= 0; at = source.indexOf(word, at + word.length)) yield [at, word.length];
+        for (let at = source.indexOf(word, from); at >= 0; at = source.indexOf(word, at + word.length)) yield [at, word.length];
         return;
     }
     const re = new RegExp([...word].map(escapeRe).join('(?:[ \\t　]*\\n[ \\t　]*)?'), 'g');
+    re.lastIndex = from;
     for (let match = re.exec(source); match; match = re.exec(source)) yield [match.index, match[0].length];
 }
 
@@ -259,14 +260,15 @@ function* occurrences(source, word, wrapped) {
  * - chapters：标题里带这些字的章（纯数字按章号找）。认不出章节的书没有这一项。
  * - 什么都没找到、而输入够长时，当成粘贴了一句原文：标点和空白对不上也算找到（阅读器里抄出来的句子常常这样）。
  * hits 最多 limit 条，total 是实际命中的段数（capped 表示数到上限就停了）。
+ * from：只找这个位置之后的（改完一处之后查后文用）。
  */
-export function searchBook(text, index, sections, query, { limit = SEARCH_LIMIT } = {}) {
+export function searchBook(text, index, sections, query, { limit = SEARCH_LIMIT, from = 0 } = {}) {
     const source = String(text ?? '');
     const words = [...new Set(String(query ?? '').split(/\s+/).filter(Boolean))];
     const empty = { chapters: [], hits: [], total: 0, capped: false, fuzzy: false, words };
     if (!words.length || !index.count) return empty;
 
-    const real = sections.filter(section => 'number' in section);
+    const real = sections.filter(section => 'number' in section && section.start >= from);
     const asNumber = words.length === 1 && /^\d+$/.test(words[0]) ? Number(words[0]) : null;
     const chapters = real.filter(section => (asNumber !== null && section.number === asNumber) || words.every(word => section.title.includes(word)));
 
@@ -294,7 +296,7 @@ export function searchBook(text, index, sections, query, { limit = SEARCH_LIMIT 
     let seen = 0;
     const wrapped = Boolean(index.wrap);
     const plain = (from, to) => (wrapped ? unwrap(source.slice(from, to)) : source.slice(from, to));
-    for (const [at, size] of occurrences(source, lead, wrapped)) {
+    for (const [at, size] of occurrences(source, lead, wrapped, from)) {
         if (seen >= COUNT_CAP * 10 || total >= COUNT_CAP) break;
         const para = paraAt(index, at);
         if (para === lastPara) continue;
@@ -328,6 +330,7 @@ export function searchBook(text, index, sections, query, { limit = SEARCH_LIMIT 
         if (chars.length >= FUZZY_MIN) {
             // 不给全书建「去标点」的索引（几百万字的书要多占几百兆内存），直接拿正则在原文上找
             const re = new RegExp(chars.slice(0, FUZZY_MAX).map(escapeRe).join('[^\\p{L}\\p{N}]{0,6}'), 'gu');
+            re.lastIndex = from;
             for (let match = re.exec(source); match && total < limit; match = re.exec(source)) add(match.index, match[0].length);
             fuzzy = total > 0;
         }
@@ -345,20 +348,20 @@ const AT_BEFORE_MIN = 1500;
 export const DEFAULT_TARGET = 1500;
 
 /** 发给模型的前后原文范围：{ before: [start, end], after: [start, end], trimmed, borrowed }。之前的不越过本章开头，除非位置离本章开头太近（borrowed）。 */
-export function atContext(text, sections, at, replace) {
+export function atContext(text, sections, at, replace, { before = AT_BEFORE, after = AT_AFTER } = {}) {
     const point = replace ? at.start : at.end;
     const section = sectionAt(sections, at.start);
-    let start = Math.max(section?.start ?? 0, point - AT_BEFORE);
+    let start = Math.max(section?.start ?? 0, point - before);
     if (point - start < AT_BEFORE_MIN) start = Math.max(0, point - AT_BEFORE_MIN);
     // 从一行中间切开的话，往后挪到下一行开头，别发半句话
     if (start > 0 && text[start - 1] !== '\n') {
         const nl = text.indexOf('\n', start);
         if (nl >= 0 && nl < point - 200) start = nl + 1;
     }
-    let end = Math.min(text.length, at.end + AT_AFTER);
+    let end = Math.min(text.length, at.end + after);
     if (end < text.length) {
         const nl = text.lastIndexOf('\n', end);
-        if (nl > at.end + AT_AFTER / 2) end = nl;
+        if (nl > at.end + after / 2) end = nl;
     }
     return { before: [start, point], after: [at.end, end], trimmed: start > (section?.start ?? 0), borrowed: start < (section?.start ?? 0) };
 }
@@ -382,35 +385,83 @@ ${CRAFT}
 <一两句话：这次写了什么、人物关系走到了哪一步，供之后在别处加料时参考>
 ${END_RULE}`;
 
+/**
+ * 改完一处之后，把后文里还照原来情况说的段落对上。
+ * 和加料不是一回事：加料是写新内容，这里是在一段原文上只动几个字，所以单独一份说明，把「其余逐字照抄」放在最前面。
+ */
+export const FIX_INSTRUCTIONS = `你在帮作者改一部已经写完的小说里的一段话。作者改动了前面的一处情节（见【前面改动了什么】），后文这一段还照原来的情况在说，现在对不上了。
+把【要改的这一段】改成和新情况对得上：
+- 只改对不上的地方（提到原来那个结果的句子，以及因此而来的称呼、神态、说法），其余的字句逐字照抄，不要润色，不要增删别的内容。
+- 改完的长度和原来差不多；语气、人称、文风不变。
+- 这一段其实没有和新情况冲突的地方，就把原文原样抄一遍。
+- 不要去动这一段以外的原文，也不要把前后的原文写进来。
+
+输出格式（标记单独一行，原样照抄）：
+〓正文〓
+<改好的这一段>
+〓记录〓
+<一句话：改了哪里；没有要改的就写「不用改」>
+${END_RULE}`;
+
+// 查后文要单独的开头和提醒：加料那一套写着「不要抄原文」，而这里恰恰要「其余逐字照抄」，两句放在一起模型不知道听谁的
+export const FIX_FORMAT = '按系统说明，先写〓正文〓和改好的这一段，再写〓记录〓，最后写【完】。';
+export const FIX_LEAD = '以下是任务资料：前面改动了什么，以及后文里要对上的这一段和它前后的原文。按系统说明改这一段：';
+export const FIX_REMINDER = `【任务提醒】不要扮演角色，不要输出思考过程。只改【要改的这一段】里对不上的地方，其余逐字照抄，不要写这一段以外的内容。只按系统说明的格式输出：${FIX_FORMAT}`;
+
+// 查后文时前后原文只要够看出这一段在说什么，不用像写新内容那样给几千字
+const FIX_BEFORE = 2000;
+const FIX_AFTER = 800;
+
 export const AT_FORMAT = '按系统说明，先写〓正文〓和新写的正文，再写〓记录〓，最后写【完】。';
 export const AT_LEAD = '以下是任务资料：作者的要求和原作正文。按系统说明，写出要放进指定位置的正文：';
 export const AT_REMINDER = `【任务提醒】不要扮演角色，不要输出思考过程，不要抄原文。只按系统说明的格式输出：${AT_FORMAT}`;
 export const AT_MARKERS = ['〓正文〓'];
 
 /**
- * 一处固定位置的请求资料。spot.at 是作者点中的那一段，spot.replace 表示换掉它（否则接在它后面写）。
+ * 一处固定位置的请求资料。spot.at 是作者点中的那一段（或连着的几段），spot.replace 表示换掉它（否则接在它后面写）。
  * redo：{ draft, feedback }，按意见重写时带上上一稿和作者的意见。
+ * extend：{ draft }，接着往下写：带上已经写好的，只要新接上的部分（调用方把两段拼起来）。
+ * spot.fix：查后文的条目，值是「前面改动了什么」，请求只带这一段和前后一小截。
  */
-export function atRequest({ title, text, sections, spot, globalWant, names, log, redo = null }) {
-    const context = atContext(text, sections, spot.at, spot.replace);
+export function atRequest({ title, text, sections, spot, globalWant, names, log, redo = null, extend = null }) {
     const section = sectionAt(sections, spot.at.start);
+    const own = String(spot.want ?? '').trim();
+    const redoBlocks = redo?.draft ? [
+        `【上一稿】（你上次在这个位置写的，作者不满意）\n${redo.draft}`,
+        `【作者对上一稿的意见】\n${String(redo.feedback ?? '').trim() || '（没写具体意见：换一种写法重写。）'}\n按意见重写一遍，输出完整的新正文，不要只写改动的部分。`,
+    ] : [];
+    if (spot.fix) {
+        const context = atContext(text, sections, spot.at, true, { before: FIX_BEFORE, after: FIX_AFTER });
+        return [
+            `《${title}》`,
+            `【前面改动了什么】\n${String(spot.fix).trim()}`,
+            own ? `【补充要求】\n${own}` : '',
+            ...redoBlocks,
+            `【这一段之前的原文：${section?.title ?? ''}】\n${text.slice(...context.before).trim()}`,
+            `【要改的这一段】\n${text.slice(spot.at.start, spot.at.end).trim()}`,
+            `【这一段之后的原文】\n${text.slice(...context.after).trim() || '（后面没有了，这里是全书结尾。）'}`,
+        ].filter(Boolean).join('\n\n');
+    }
+    const context = atContext(text, sections, spot.at, spot.replace);
     const excerpts = nameExcerpts(text, sections, names, context.before[0]);
-    const want = [String(globalWant ?? '').trim(), String(spot.want ?? '').trim() ? `这一处：${String(spot.want).trim()}` : ''].filter(Boolean).join('\n')
+    const want = [String(globalWant ?? '').trim(), own ? `这一处：${own}` : ''].filter(Boolean).join('\n')
         || '（作者没写具体要求：按前后文，把这里该有、而原文略过的场面写出来。）';
     const target = Number(spot.target) > 0 ? Math.round(Number(spot.target)) : 0;
     const blocks = [
         `《${title}》`,
         `【作者的要求】\n${want}`,
-        target ? `【篇幅】新写的正文 ${target} 字左右。` : '',
+        // 接着写的时候字数说的是新接上的那一段，写在下面【接着写】里，这里不重复
+        target && !extend?.draft ? `【篇幅】新写的正文 ${target} 字左右。` : '',
         names?.length ? `【涉及的人物】${names.join('、')}` : '',
         excerpts.length ? `【相关人物在前文的原文摘录】（按时间顺序，只是摘录）\n${excerpts.map(item => `＝${item.section}＝\n${item.text}`).join('\n\n')}` : '',
         log ? `【已加料记录】（之前在别处加过的内容，算数）\n${log}` : '',
-        redo?.draft ? `【上一稿】（你上次在这个位置写的，作者不满意）\n${redo.draft}` : '',
-        redo?.draft ? `【作者对上一稿的意见】\n${String(redo.feedback ?? '').trim() || '（没写具体意见：换一种写法重写。）'}\n按意见重写一遍，输出完整的新正文，不要只写改动的部分。` : '',
+        ...redoBlocks,
         `【位置之前的原文：${section?.title ?? ''}${context.trimmed ? '（节选）' : context.borrowed ? '（位置离本章开头很近，前面带了上文的结尾）' : ''}】\n${text.slice(...context.before).trim()}`,
         spot.replace
             ? `【要换掉的这一段】\n${text.slice(spot.at.start, spot.at.end).trim()}\n（新正文整个替换上面这一段。）`
             : '【在这里写】（新正文插在这里：接在上面最后一段之后、下面第一段之前。）',
+        extend?.draft ? `【已经写好的部分】（你上次在这个位置写的，就放在上面说的位置；作者要你接着往下写）\n${extend.draft}` : '',
+        extend?.draft ? `【接着写】从【已经写好的部分】的结尾接着往下写${target ? ` ${target} 字左右` : ''}：不要重复、不要改动已经写好的；写完仍然要接得上【位置之后的原文】。〓正文〓里只写新接上的部分。` : '',
         `【位置之后的原文】\n${text.slice(...context.after).trim() || '（后面没有了，这里是全书结尾。）'}`,
     ];
     return blocks.filter(Boolean).join('\n\n');
@@ -448,13 +499,24 @@ const REFUSAL_MAX = 300;
 // 写出来的字数不到目标的这个比例就标存疑：多半是敷衍了一两句，或者被截断了
 const SHORT_RATIO = 0.3;
 
-/** 正文过一遍检查：{ warn: [说明], on }。有存疑的默认不勾，让作者自己看过再决定。 */
-export function checkProse(parsed, { target = 0 } = {}) {
+// 查后文只该动几个字：改完比原来短一半或长一倍以上，多半是模型把这一段重写了或者接着往下写了
+const FIX_MIN_RATIO = 0.5;
+const FIX_MAX_RATIO = 2;
+
+/**
+ * 正文过一遍检查：{ warn: [说明], on }。有存疑的默认不勾，让作者自己看过再决定。
+ * original：查后文时传要改的那一段原文，按长度比例看是不是只动了几个字。
+ */
+export function checkProse(parsed, { target = 0, original = null } = {}) {
     const warn = [];
     const size = parsed.content.replace(/\s/g, '').length;
     let doubt = false;
-    if (size <= REFUSAL_MAX && REFUSAL_RE.test(parsed.content)) {
+    const before = original === null ? 0 : original.replace(/\s/g, '').length;
+    if (size <= REFUSAL_MAX && REFUSAL_RE.test(parsed.content) && !(original !== null && REFUSAL_RE.test(original))) {
         warn.push('这段很短，读着像是模型在拒绝，默认不勾');
+        doubt = true;
+    } else if (before > 0 && (size < before * FIX_MIN_RATIO || size > before * FIX_MAX_RATIO + 60)) {
+        warn.push(`原来 ${before} 字，改完 ${size} 字，差得太多：可能不只改了提到那件事的地方，默认不勾`);
         doubt = true;
     } else if (target > 0 && size < target * SHORT_RATIO) {
         warn.push(`只写了 ${size} 字，比要的 ${target} 字少得多，默认不勾`);
@@ -487,8 +549,13 @@ export function proseResult(text, spot, parsed, { style }) {
         start = spot.at.start;
         while (start < spot.at.end && isSpace(text.charCodeAt(start))) start++;
     }
+    const original = spot.fix ? text.slice(spot.at.start, spot.at.end) : null;
+    // 查后文：模型原样抄了一遍，就是这一段不用改。不算失败，也没有改动可勾
+    if (original !== null && normalizeForMatch(original) === normalizeForMatch(parsed.content)) {
+        return { patches: [{ fixed: true, same: true, type, anchor: '', content: '', on: false, error: '这一段不用改（模型原样抄了一遍）' }], log: parsed.log, complete: parsed.complete };
+    }
     const placed = layoutEdit(text, { start, end: spot.at.end, type }, lines, style);
-    const { warn, on } = checkProse(parsed, { target: Number(spot.target) || 0 });
+    const { warn, on } = checkProse(parsed, { target: spot.fix ? 0 : Number(spot.target) || 0, original });
     return {
         patches: [{
             fixed: true, type, anchor: '', content: parsed.content, on, warn,
@@ -504,14 +571,79 @@ export function draftOf(spot) {
     return patch?.edit ? String(patch.content ?? '') : '';
 }
 
-/** 作者点中一段后加进队列的那一条。id 以 p 开头，和扫描出来的 s<pos> 不会撞。 */
-export function pickedSpot({ text, index, sections, para, replace = false, want = '', target = DEFAULT_TARGET }) {
+// 重写选中的几段时最多选这么多字：再多一次请求写不完，也不是「改一处」了
+export const RANGE_MAX = 3000;
+
+/**
+ * 作者点中一段（或从 para 到 paraEnd 连着的几段）后加进队列的那一条。id 以 p 开头，和扫描出来的 s<pos> 不会撞。
+ * 不重写、只是接在后面写时，范围没有意义：位置就是 paraEnd 那一段的后面。
+ */
+export function pickedSpot({ text, index, sections, para, paraEnd = para, replace = false, want = '', target = DEFAULT_TARGET }) {
     const start = index.starts[para];
     return {
-        id: `p${start}`, pos: start, at: { start, end: index.ends[para] }, replace: Boolean(replace),
+        id: `p${start}`, pos: start, at: { start, end: index.ends[Math.max(para, paraEnd)] }, replace: Boolean(replace),
         sectionTitle: sectionAt(sections, start)?.title ?? '', snippet: paraText(text, index, para).slice(0, 40),
         want, target, status: 'pending', note: '', result: null,
     };
+}
+
+/* ---- 删掉选中的 ---- */
+
+/**
+ * 删掉 at 这一段（或几段）对应的改动 { start, end, insert: '' }。
+ * 整段整段删的时候连同它后面的换行和空行一起删（删到下一段开头），不然原地留一个空行；
+ * 删的是长行里切出来的一块（不在行首或行尾）就只删这一块的字。
+ */
+export function deleteEdit(text, index, at) {
+    const atLineStart = at.start === 0 || text[at.start - 1] === '\n';
+    const atLineEnd = at.end >= text.length || text[at.end] === '\n';
+    if (!atLineStart || !atLineEnd) return { start: at.start, end: at.end, insert: '' };
+    const last = paraAt(index, at.end - 1);
+    if (last + 1 < index.count) return { start: at.start, end: index.starts[last + 1], insert: '' };
+    // 全书最后一段：后面没有下一段了，改成连同前面的换行一起删
+    const first = paraAt(index, at.start);
+    return { start: first > 0 ? index.ends[first - 1] : 0, end: at.end, insert: '' };
+}
+
+/** 「删掉选中的」不用请求模型，点了就有结果：一条默认勾上的删除补丁。 */
+export function deleteResult(text, index, spot) {
+    const edit = deleteEdit(text, index, spot.at);
+    return {
+        patches: [{ fixed: true, type: 'delete', anchor: '', content: '', on: true, warn: [], edit, removed: text.slice(spot.at.start, spot.at.end).replace(/\s/g, '').length, added: 0 }],
+        log: '', complete: true,
+    };
+}
+
+/* ---- 多个版本 ---- */
+
+// 每处最多留几版：再多挑不过来，进度里也不值得存
+export const MAX_VERSIONS = 5;
+
+/**
+ * 把一次写成的正文记成一版，并选中它。第一次调用时如果这一处已经有一稿（1.14.0 存下的进度没有 versions），先把那一稿补成第一版。
+ * 只记写成了的（有正文）；没按格式写的、空的不进版本。
+ */
+export function addVersion(spot, parsed) {
+    if (!Array.isArray(spot.versions)) {
+        const draft = draftOf(spot);
+        spot.versions = draft ? [{ content: draft, log: spot.result?.log ?? '', complete: spot.result?.complete !== false }] : [];
+    }
+    spot.versions.push({ content: parsed.content, log: parsed.log, complete: parsed.complete });
+    if (spot.versions.length > MAX_VERSIONS) spot.versions.splice(0, spot.versions.length - MAX_VERSIONS);
+    spot.pick = spot.versions.length - 1;
+    return spot.versions[spot.pick];
+}
+
+/** 当前选中的那一版落成结果（切换版本时重新算位置和默认勾不勾）。没有版本返回 null。 */
+export function versionResult(text, spot, { style }) {
+    const version = spot.versions?.[spot.pick ?? 0];
+    if (!version) return null;
+    return proseResult(text, spot, { ...version, missing: false, raw: '' }, { style });
+}
+
+/** 查后文加进队列的那一条：换掉命中的那一段，要求是「只改对不上的地方」。 */
+export function fixSpot({ text, index, sections, para, what }) {
+    return { ...pickedSpot({ text, index, sections, para, replace: true, target: 0 }), fix: String(what ?? '').trim() };
 }
 
 /* ---- 只导出改动 ---- */
@@ -557,9 +689,9 @@ export function changesDoc(text, sections, applied, title) {
         parts.push([
             `━━━ ${i + 1} / ${applied.length} · ${where} · 全书 ${percentAt(text.length, edit.start)}% ━━━`,
             before ? `【原文】${before}` : '',
-            removed ? `【换掉的原文】${removed}` : '',
+            removed ? `【${edit.insert.trim() ? '换掉的原文' : '删掉的原文'}】${removed}` : '',
             // 换掉一段时缩进留在原文里、不在新内容里，这里补回来，不然第一段看着没缩进
-            `【新写】\n${lead}${edit.insert.replace(/^\n+|\n+$/g, '')}`,
+            edit.insert.trim() ? `【新写】\n${lead}${edit.insert.replace(/^\n+|\n+$/g, '')}` : '【这一段删掉了，没有新写】',
             after ? `【原文】${after}` : '',
         ].filter(Boolean).join('\n'));
     });

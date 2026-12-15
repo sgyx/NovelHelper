@@ -1178,3 +1178,22 @@
     max-height: min(60vh, 36rem);
     line-height: 1.7;
 }
+
+/* 要删掉的段：划线，导出时不在了 */
+.novel-workflow-archive .novel-workflow-reader p[data-queued="del"] {
+    border-inline-start: 3px solid #e06c75;
+    text-decoration: line-through;
+    opacity: 0.6;
+}
+
+/* 「后文有没有提到这件事」折叠块 */
+.novel-workflow-follow {
+    display: grid;
+    gap: 0.35rem;
+    padding-top: 0.4rem;
+    border-top: 1px dashed var(--SmartThemeBorderColor);
+}
+
+.novel-workflow-follow summary {
+    cursor: pointer;
+}

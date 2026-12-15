@@ -1,9 +1,10 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEdits, bookSections, jobEdits } from '../spice.js';
+import { applyEdits, bookSections, changeList, jobEdits } from '../spice.js';
 import {
-    LONG_PARA, atContext, atRequest, buildParagraphs, changesDoc, checkProse, draftOf, growWindow, paraAt, paraText, parseProse,
-    detectWrap, percentAt, pickStyle, pickedSpot, posAtPercent, proseResult, searchBook, windowAround,
+    LONG_PARA, MAX_VERSIONS, addVersion, atContext, atRequest, buildParagraphs, changesDoc, checkProse, deleteEdit, deleteResult, draftOf, fixSpot,
+    growWindow, paraAt, paraText, parseProse, detectWrap, percentAt, pickStyle, pickedSpot, posAtPercent, proseResult, searchBook, versionResult,
+    windowAround,
 } from '../spice-pick.js';
 
 /** 造一本书：每章 6 段，第 5 章里有一段一笔带过的洞房。 */
@@ -439,5 +440,178 @@ describe('只导出改动', () => {
         assert.match(doc, /【新写】\n　　新写的第1处。/);
         assert.match(doc, /【原文】当夜两人拜堂成亲[^\n]*\n【新写】\n　　新写的第0处。\n【原文】翌日清晨/);
         assert.match(doc, /全书 \d+(\.\d)?% ━━━/);
+    });
+});
+
+describe('选一个范围、删掉', () => {
+    const text = makeBook();
+    const index = buildParagraphs(text);
+    const sections = bookSections(text);
+    const style = pickStyle(text, index);
+    const first = paraAt(index, text.indexOf('第3章第1段'));
+
+    test('重写连着的几段：范围从第一段开头到最后一段结尾，请求里整块列出', () => {
+        const spot = pickedSpot({ text, index, sections, para: first, paraEnd: first + 2, replace: true, target: 0 });
+        assert.equal(spot.at.start, index.starts[first]);
+        assert.equal(spot.at.end, index.ends[first + 2]);
+        const material = atRequest({ title: '测试', text, sections, spot, globalWant: '', names: [], log: '' });
+        const block = material.slice(material.indexOf('【要换掉的这一段】'), material.indexOf('【位置之后的原文】'));
+        assert.match(block, /第3章第1段[\s\S]*第3章第2段[\s\S]*第3章第3段/);
+        assert.doesNotMatch(block, /第3章第4段/);
+        spot.result = proseResult(text, spot, parseProse('〓正文〓\n三段并成了一段。\n〓记录〓\n无\n【完】'), { style });
+        const out = applyEdits(text, jobEdits({ mode: 'spots', spots: [spot] })).text;
+        assert.ok(out.includes('第3章第0段的山道上，说了几句话。\n　　三段并成了一段。\n　　林风和苏晴走在第3章第4段'));
+    });
+
+    test('删掉整段：连后面的换行一起删，不留空行', () => {
+        const spot = { ...pickedSpot({ text, index, sections, para: first, paraEnd: first + 1 }), del: true };
+        spot.result = deleteResult(text, index, spot);
+        const patch = spot.result.patches[0];
+        assert.equal(patch.on, true);
+        assert.equal(patch.type, 'delete');
+        assert.equal(draftOf(spot), '');
+        const { text: out, applied } = applyEdits(text, jobEdits({ mode: 'spots', spots: [spot] }));
+        assert.ok(out.includes('第3章第0段的山道上，说了几句话。\n　　林风和苏晴走在第3章第3段'));
+        assert.equal(text.length - out.length, index.starts[first + 2] - index.starts[first]);
+        assert.match(changeList(sections, applied)[0], /第3章 风起：删掉原文 \d+ 字/);
+        assert.match(changesDoc(text, sections, applied, '测试'), /【删掉的原文】[\s\S]*【这一段删掉了，没有新写】/);
+    });
+
+    test('段间空行的书：删掉后前后两段之间还是只空一行', () => {
+        const book = Array.from({ length: 12 }, (_, i) => `　　这是第${i}段，说了几句话。`).join('\n\n');
+        const bookIndex = buildParagraphs(book);
+        const edit = deleteEdit(book, bookIndex, { start: bookIndex.starts[4], end: bookIndex.ends[4] });
+        const out = applyEdits(book, [edit]).text;
+        assert.ok(out.includes('这是第3段，说了几句话。\n\n　　这是第5段'));
+    });
+
+    test('删掉全书最后一段：连前面的换行一起删', () => {
+        const book = '　　甲段。\n　　乙段。\n　　丙段。';
+        const bookIndex = buildParagraphs(book);
+        const out = applyEdits(book, [deleteEdit(book, bookIndex, { start: bookIndex.starts[2], end: bookIndex.ends[2] })]).text;
+        assert.equal(out, '　　甲段。\n　　乙段。');
+    });
+
+    test('删掉长行里切出来的一块：只删这一块的字', () => {
+        const long = `　　${'他走了很远的路，终于看见了那座城。'.repeat(100)}\n　　后面一段。\n`;
+        const longIndex = buildParagraphs(long);
+        const edit = deleteEdit(long, longIndex, { start: longIndex.starts[1], end: longIndex.ends[1] });
+        assert.deepEqual(edit, { start: longIndex.starts[1], end: longIndex.ends[1], insert: '' });
+    });
+});
+
+describe('多个版本与接着写', () => {
+    const text = makeBook();
+    const index = buildParagraphs(text);
+    const sections = bookSections(text);
+    const style = pickStyle(text, index);
+    const para = paraAt(index, text.indexOf('当夜两人'));
+    const reply = n => parseProse(`〓正文〓\n第${n}版的正文。\n〓记录〓\n第${n}版的记录。\n【完】`);
+
+    test('每次写成记一版，选中最新的；切换后结果跟着换', () => {
+        const spot = pickedSpot({ text, index, sections, para, target: 0 });
+        addVersion(spot, reply(1));
+        addVersion(spot, reply(2));
+        assert.equal(spot.versions.length, 2);
+        assert.equal(spot.pick, 1);
+        spot.result = versionResult(text, spot, { style });
+        assert.equal(draftOf(spot), '第2版的正文。');
+        assert.equal(spot.result.log, '第2版的记录。');
+        spot.pick = 0;
+        spot.result = versionResult(text, spot, { style });
+        assert.equal(draftOf(spot), '第1版的正文。');
+        assert.ok(spot.result.patches[0].edit.insert.includes('第1版的正文。'));
+    });
+
+    test('旧进度（只有一稿、没有 versions）第一次重写时，把那一稿补成第一版', () => {
+        const spot = pickedSpot({ text, index, sections, para, target: 0 });
+        spot.result = proseResult(text, spot, reply(1), { style });
+        addVersion(spot, reply(2));
+        assert.deepEqual(spot.versions.map(v => v.content), ['第1版的正文。', '第2版的正文。']);
+        assert.equal(spot.versions[0].log, '第1版的记录。');
+    });
+
+    test('最多留几版，旧的先丢', () => {
+        const spot = pickedSpot({ text, index, sections, para, target: 0 });
+        for (let n = 1; n <= MAX_VERSIONS + 2; n++) addVersion(spot, reply(n));
+        assert.equal(spot.versions.length, MAX_VERSIONS);
+        assert.equal(spot.versions[0].content, '第3版的正文。');
+        assert.equal(spot.pick, MAX_VERSIONS - 1);
+        assert.equal(versionResult(text, { ...spot, versions: [] }, { style }), null);
+    });
+
+    test('接着写：带上已经写好的，字数说的是新接上的那一段', () => {
+        const spot = pickedSpot({ text, index, sections, para, target: 800 });
+        const material = atRequest({ title: '测试', text, sections, spot, globalWant: '', names: [], log: '', extend: { draft: '已经写好的一段。' } });
+        assert.match(material, /【已经写好的部分】[^\n]*\n已经写好的一段。/);
+        assert.match(material, /【接着写】[^\n]*800 字左右[^\n]*只写新接上的部分/);
+        assert.doesNotMatch(material, /【篇幅】/);
+        // 顺序：位置 → 已经写好的 → 接着写 → 位置之后的原文
+        assert.ok(material.indexOf('【在这里写】') < material.indexOf('【已经写好的部分】'));
+        assert.ok(material.indexOf('【接着写】') < material.indexOf('【位置之后的原文】'));
+    });
+});
+
+describe('查后文', () => {
+    const text = makeBook(30).replace('第20章第2段的山道上，说了几句话。', '第20章第2段的山道上，说起那场比试林风输了的事。');
+    const index = buildParagraphs(text);
+    const sections = bookSections(text);
+    const style = pickStyle(text, index);
+
+    test('只找这个位置之后的', () => {
+        const from = text.indexOf('第10章');
+        const all = searchBook(text, index, sections, '第2段');
+        const later = searchBook(text, index, sections, '第2段', { from });
+        assert.equal(all.total, 30);
+        assert.equal(later.total, 21);
+        assert.ok(later.hits.every(hit => hit.pos >= from));
+        assert.equal(searchBook(text, index, sections, '风起', { from }).chapters.length, 21);
+    });
+
+    const para = paraAt(index, text.indexOf('林风输了'));
+
+    test('请求只带这一段和前后一小截，说清前面改了什么', () => {
+        const spot = fixSpot({ text, index, sections, para, what: '那场比试改成林风赢了' });
+        assert.equal(spot.replace, true);
+        assert.equal(spot.fix, '那场比试改成林风赢了');
+        const material = atRequest({ title: '测试', text, sections, spot, globalWant: '全书通用的要求', names: ['林风'], log: '- 别处的记录' });
+        assert.match(material, /【前面改动了什么】\n那场比试改成林风赢了/);
+        assert.match(material, /【要改的这一段】\n林风和苏晴走在第20章第2段的山道上，说起那场比试林风输了的事。\n\n【这一段之后的原文】/);
+        // 不带写新内容才用得上的那些块
+        assert.doesNotMatch(material, /【作者的要求】|【相关人物在前文的原文摘录】|【已加料记录】|【在这里写】|【篇幅】/);
+        const before = material.slice(material.indexOf('【这一段之前的原文'), material.indexOf('【要改的这一段】'));
+        assert.ok(before.length < 2300);
+    });
+
+    test('只动了几个字的：正常勾上，换掉的就是这一段', () => {
+        const spot = fixSpot({ text, index, sections, para, what: '那场比试改成林风赢了' });
+        spot.result = proseResult(text, spot, parseProse('〓正文〓\n林风和苏晴走在第20章第2段的山道上，说起那场比试林风赢了的事。\n〓记录〓\n输改成赢。\n【完】'), { style });
+        const patch = spot.result.patches[0];
+        assert.equal(patch.on, true);
+        assert.deepEqual(patch.warn, []);
+        const out = applyEdits(text, jobEdits({ mode: 'spots', spots: [spot] })).text;
+        assert.equal(out, text.replace('林风输了的事', '林风赢了的事'));
+    });
+
+    test('原样抄了一遍的：不用改，没有改动可勾，也不算失败', () => {
+        const spot = fixSpot({ text, index, sections, para, what: '那场比试改成林风赢了' });
+        const result = proseResult(text, spot, parseProse('〓正文〓\n　　林风和苏晴走在第20章第2段的山道上,说起那场比试林风输了的事.\n〓记录〓\n不用改\n【完】'), { style });
+        assert.equal(result.patches[0].same, true);
+        assert.equal(result.patches[0].edit, undefined);
+        assert.equal(result.patches[0].on, false);
+    });
+
+    test('改完长短差太多的默认不勾', () => {
+        const spot = fixSpot({ text, index, sections, para, what: '那场比试改成林风赢了' });
+        const long = proseResult(text, spot, parseProse(`〓正文〓\n${'林风赢了之后，两人又说了很多话。'.repeat(10)}\n〓记录〓\n重写了\n【完】`), { style }).patches[0];
+        assert.equal(long.on, false);
+        assert.match(long.warn[0], /差得太多/);
+        const short = proseResult(text, spot, parseProse('〓正文〓\n林风赢了。\n〓记录〓\n删了\n【完】'), { style }).patches[0];
+        assert.equal(short.on, false);
+    });
+
+    test('原文这一段本身就像拒绝语的，不按拒绝语判', () => {
+        const check = checkProse(parseProse('〓正文〓\n「抱歉，我不能继续陪你练了。」林风说。\n〓记录〓\n无'), { original: '「抱歉，我不能继续陪你练剑了。」林风说。' });
+        assert.equal(check.on, true);
     });
 });

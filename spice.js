@@ -605,7 +605,7 @@ export function changeList(sections, applied) {
         const removed = edit.end - edit.start;
         // 字数不算换行和段首缩进：插一段和拆成三段插，读起来是一样多的字
         const added = edit.insert.replace(/\s/g, '').length;
-        const what = removed ? `换掉原文 ${removed} 字，写成 ${added} 字` : `插入 ${added} 字`;
+        const what = removed ? (added ? `换掉原文 ${removed} 字，写成 ${added} 字` : `删掉原文 ${removed} 字`) : `插入 ${added} 字`;
         return `${where}：${what}${edit.label ? `（${edit.label}）` : ''}`;
     });
 }

@@ -8,7 +8,9 @@
 两种方式：
 - **逐处加料**：一处一处生成，请求一两万字，和书多长无关。位置有两种来法：
   - **作者自己点**（1.14.0 起，主路径）：在弹窗里看正文、搜词、按百分比跳，点中一段。位置是原文偏移，
-    模型只写正文（〓正文〓 + 〓记录〓），本地把它放到点中的位置。纯逻辑在 `spice-pick.js`；
+    模型只写正文（〓正文〓 + 〓记录〓），本地把它放到点中的位置。纯逻辑在 `spice-pick.js`。
+    1.15.0 起点中之后还能：连着选几段一起重写、直接删掉、每处留多个版本来回切、接着往下写、
+    改完之后在后文里找还照原来说的段落逐段改（查后文）；扫描出来的候选也能翻到正文里自己点；
   - **按词扫描 / 整章**：本地扫出一笔带过的场面，或者指定一章。发整章（或节选），模型输出补丁
     （在哪句话之后插入、把哪句换掉），本地按原句定位。
 - **短篇整本**：整本连同要求发出去，输出补丁，可选允许「改写到结尾」。
@@ -23,8 +25,8 @@
 | 文件 | 职责 |
 |------|------|
 | `spice.js` | 纯逻辑：分节 `bookSections` / `sectionAt`、扫描 `scanCandidates`、就地资料 `regionFor` / `nameExcerpts` / `logFor` / `spotRequest`、提示词 `SPOT_INSTRUCTIONS` / `wholeInstructions`、解析 `parsePatches` / `cleanAnchor`、定位 `indexNormalized` / `locate` / `editFor` / `resolvePatches`、排段落 `layoutEdit` / `paragraphStyle` / `paragraphsOf`、合成 `applyEdits` / `changeList` / `spicedFileName`、整本上限 `wholeLimit` |
-| `spice-pick.js` | 纯逻辑（作者自己点位置那条路）：全书分段 `detectWrap` / `buildParagraphs` / `paraAt` / `paraText` / `pickStyle`、百分比 `percentAt` / `posAtPercent`、正文窗口 `windowAround` / `growWindow`、搜索 `searchBook`、请求 `atContext` / `atRequest` / `AT_INSTRUCTIONS`、解析与检查 `parseProse` / `checkProse`、落成改动 `proseResult` / `pickedSpot` / `draftOf`、只导出改动 `changesDoc` |
-| `spice-dialog.js` | `showSpiceDialog`：导入、找位置（`openReader` / `growReader` / `runFind` / `showPick` / `queuePicked`）、扫描、队列（`renderQueue`）、逐处生成（`runSpots`）、整本生成、预览勾选（`patchView`）、导出；进度存 IndexedDB |
+| `spice-pick.js` | 纯逻辑（作者自己点位置那条路）：全书分段 `detectWrap` / `buildParagraphs` / `paraAt` / `paraText` / `pickStyle`、百分比 `percentAt` / `posAtPercent`、正文窗口 `windowAround` / `growWindow`、搜索 `searchBook`、请求 `atContext` / `atRequest` / `AT_INSTRUCTIONS`、解析与检查 `parseProse` / `checkProse`、落成改动 `proseResult` / `pickedSpot` / `draftOf`、删掉 `deleteEdit` / `deleteResult`、多版本 `addVersion` / `versionResult`、查后文 `fixSpot` / `FIX_INSTRUCTIONS`、只导出改动 `changesDoc` |
+| `spice-dialog.js` | `showSpiceDialog`：导入、找位置（`openReader` / `growReader` / `runFind` / `showPick` / `queuePicked`）、扫描、队列（`renderQueue`，含版本切换和查后文的 `followBox`）、逐处生成（`runSpots`）、整本生成、预览勾选（`patchView`）、导出；进度存 IndexedDB |
 | `chunking.js` | 复用 `findChapters`、`decode`、`hashText`、`isBlockedError`、`isGenericError` |
 | `evidence.js` | `normalizeForMatch`：比对时去标点、NFKC |
 | `endmark.js` | `END_RULE` / `takeEnd`：【完】结束标记与截断判断 |
@@ -50,7 +52,17 @@
      parsed   = ask({ system: AT_INSTRUCTIONS, promptId 'spice', more: MORE_SPOT, prose: true })   // parseProse
      fresh    = proseResult(text, spot, parsed, { style })   // 一条带 edit 的补丁（fixed: true）
      没写成而上一稿可用 → 保留上一稿，只写 note；否则 spot.result = fresh，没有 edit 的记成 failed
+     写成了 → addVersion(spot, parsed)（每次写成留一版，最多 MAX_VERSIONS 版）
   按意见重写 → runSpots([spot], { feedback })：redo = { draft: draftOf(spot), feedback }
+  接着往下写 → runSpots([spot], { extend: true })：请求带【已经写好的部分】，回复只是新接的一段，
+     和上一稿拼成 draft + '\n' + 新内容 再 proseResult → 记成新的一版
+  上一版 / 下一版 → spot.pick ± 1 → spot.result = versionResult(text, spot, { style })（不请求模型）
+  连着选几段… → 再点一段定另一头（pickedPara..pickedEnd）→ pickedSpot({ para, paraEnd })；重写时超过 RANGE_MAX 拦下
+  删掉选中的 → pickedSpot(...) + del: true，result = deleteResult(text, paraIndex, spot)，status 直接是 done，不请求模型
+  后文有没有提到这件事（followBox）→ searchBook(..., { from: spot.at.end }) → 勾选 → 每段一条 fixSpot({ para, what })
+     生成时走 atRequest 的 spot.fix 分支：system = FIX_INSTRUCTIONS，ask({ prose: true, fix: true })
+     proseResult 用 checkProse(parsed, { original })；改完和原文一样 → same: true（不用改，不算失败）
+  扫描候选的「到正文里点」→ openReader(候选位置, 场面词 + 跳过词)，之后和自己找的一样点段落
   ── 逐处 · 扫描 / 整章 ──
   扫描全书 → scanCandidates(text, sections, { sceneWords, skipWords }) → 勾选 → addSpot
   也可「加这一章」：按章号（section.number）或标题里的字 → addSpot({ pos: section.start })（整章，没有 snippet）
@@ -70,7 +82,7 @@
 ```
 
 `ask` 内部：`runTask(ctx, 'spice', { system, user, format, lead, reminder, markers, signal, promptId })`，
-`prose` 为真时用 `AT_FORMAT` / `AT_LEAD` / `AT_REMINDER` / `AT_MARKERS` 和 `parseProse`，否则用 `SPICE_*` 和 `parsePatches`。
+`prose` 为真时用 `AT_FORMAT` / `AT_LEAD` / `AT_REMINDER` / `AT_MARKERS` 和 `parseProse`（再加 `fix` 为真时换成 `FIX_FORMAT` / `FIX_LEAD` / `FIX_REMINDER`），否则用 `SPICE_*` 和 `parsePatches`。
 解析结果 `complete` 为假时，用 `continueRequest(material, raw)` 再要一次，把回复**拼接**后重新解析，最多 `more` 次；
 `parseProse` 返回 `missing`（连〓正文〓都没有）时不接着要：那不是截断，是没按格式写。
 
@@ -127,6 +139,43 @@
 **落成改动（`proseResult`）**。结果是一条带 `edit` 的补丁（`fixed: true`，没有 `anchor`）：
 接在后面 = 在 `at.end` 插入；重写这一段 = 从缩进之后换到 `at.end`（缩进留在原文里）。
 段落怎么接用 `spice.js` 的 `layoutEdit`，它是从 `editFor` 里拆出来的，两条路共用，免得缩进和空行各算各的。
+
+**选一个范围（1.15.0）**。`pickedSpot` 的 `paraEnd`：`at` 从第一段开头到最后一段结尾，`id` 仍是 `p<第一段起点>`。
+接在后面 = 接在最后一段后面；重写 = 这几段一起换掉。重写的范围超过 `RANGE_MAX = 3000` 字在弹窗里拦下
+（`rangeProblem`）：要换掉的原文整块进请求，再长一次写不完，也说不清要保留什么。只在界面拦，`pickedSpot` 本身不限。
+已在队列里的位置再点一次是改它的要求；**放法或范围变了就清空 `result` 和 `versions`**（那是按另一种放法排的）。
+
+**删掉（1.15.0）**。不请求模型：`spot.del = true`，`deleteResult` 给一条 `type: 'delete'` 的补丁，`status` 直接是 `done`。
+`deleteEdit` 删到哪：整段的删到下一段开头（连换行和段间空行一起，不留空行）；全书最后一段后面没有下一段，
+改成连前面的换行删；长行里切出来的一块（不在行首或不在行尾）只删这一块的字，不动换行。
+和别的改动一样能取消勾选、移出队列。弹窗里已经写好内容的段不让直接删（删除点了就生效，误点会丢一稿）。
+
+**多个版本（1.15.0）**。重写出来的不一定比上一版好，所以每次写成都留一版：`spot.versions = [{ content, log, complete }]`，
+`spot.pick` 是现在用的那一版，最多 `MAX_VERSIONS = 5` 版，超了丢最早的。版本里只存正文，不存算好的 `edit`：
+切换时 `versionResult` 用 `proseResult` 重算（放法和位置在 `spot` 上，存两份会对不上）。
+`addVersion` 第一次调用时发现没有 `versions` 而 `draftOf(spot)` 有，会把那一稿补成第一版：1.14.0 的进度第一次重写后是「第 2 / 2 版」。
+没写成的、查后文「不用改」的不进版本。
+
+**接着往下写（1.15.0）**。`atRequest` 的 `extend: { draft }`：请求里多一块【已经写好的部分】，要模型只写接在后面的新内容，
+【篇幅】说的是新接的这一段。回来的正文在 `runSpots` 里拼成 `draft + '\n' + 新内容` 再落位置、记成新的一版，
+所以上一版原样留着。查后文的条目没有这个按钮。
+
+**查后文（1.15.0）**。改了一场戏的结果，后面常有几处还照原来的在说。不做自动判断（要读全书），做成作者自己搜：
+每处下面的 `followBox` 用 `searchBook` 的 `from` 只在这一处之后找（默认词是人物的第一个名字），作者勾上对不上的段落、
+写一句「改了什么」（存在 `spot.follow = { words, what }`），每段生成一条 `fixSpot`：就是一条 `replace: true`、`target: 0`、
+带 `fix: <改了什么>` 的普通条目，`id` 仍是 `p<start>`。
+- 请求走 `atRequest` 的 `spot.fix` 分支：【前面改动了什么】+【要改的这一段】+ 前后各一小截（前 2000 / 后 800 字，
+  用 `atContext` 的尺寸参数），不带人物摘录和加料记录：只是把一句话对上，带多了反而容易借题发挥。
+- 提示词是独立的一套（`FIX_INSTRUCTIONS` / `FIX_LEAD` / `FIX_REMINDER` / `FIX_FORMAT`）：只改对不上的地方，其余逐字照抄。
+  **不能复用 `AT_REMINDER`**，那里写着「不要抄原文」，和这里的要求正相反。
+- `checkProse` 的 `original`：改完长度不到原来的一半、或超过两倍加 60 字 → 存疑默认不勾（多半不只改了那一处）；
+  原文这一段本身就像拒绝语的（人物说「我不能…」）不按拒绝语判。
+- 改完和原文一样（去空白后比）→ 补丁 `same: true`、没有 `edit`：模型认为不用改，界面写「不用改」，`status` 记 `done`，不算失败。
+- 只能找到点了名的地方，原文里没点名的暗示搜不到，界面和手册里都写了。
+
+**扫描候选到正文里点（1.15.0）**。扫描候选每行多一个「到正文里点」：`openReader(候选位置, 场面词 + 跳过词)`，
+之后和自己找的一样点段落，走只写正文这条路。扫描原来的勾选入队（补丁路线）还在；方案里说的「扫描命中的也只写正文、
+省略句换或留」没有自动做，是让作者自己点。
 
 ### 换掉 lead / reminder
 
@@ -288,24 +337,32 @@ pos 前留 40%。起点往后挪到下一个换行（只在 `min(2000, max × 0.
             result: { patches: [resolved...], log, complete, at } | null },
           // 作者点的：id 是 'p<段落起点>'，多这几个字段
           { id: 'p<start>', pos: <start>, at: { start, end }, replace, target, feedback, sectionTitle, snippet, want, status, note,
-            result: { patches: [一条，fixed: true，无 anchor], log, complete, at } | null }],
+            result: { patches: [一条，fixed: true，无 anchor], log, complete, at } | null,
+            // 1.15.0 起可能有（都可缺）：
+            versions: [{ content, log, complete }], pick,   // 写成过的各版正文和现在用的那一版
+            del: true,                                       // 删掉这一段（几段），补丁 type 是 'delete'，不请求模型
+            fix: '<前面改了什么>',                            // 查后文的条目：replace 恒为 true、target 为 0
+            follow: { words, what } }],                      // 这一处的「后文有没有提到这件事」里填过的词和说明
   whole: { want, reroute, status, note, result: { patches, log, complete, at } | null },
   updatedAt }
 ```
 
-`JOB_VERSION` 没有因为 1.14.0 升：新字段都是可缺的，旧进度原样接回。**不要为加字段升版本**：
+`JOB_VERSION` 没有因为 1.14.0、1.15.0 升：新字段都是可缺的，旧进度原样接回。**不要为加字段升版本**：
 `openBook` 遇到版本不对的进度会用空进度盖掉它（见下面「不变量」）。旧版插件读到 `p` 开头的条目也认：
 它有 `pos` 和 `snippet`，重新生成时会按扫描那条路走，结果仍是带 `edit` 的补丁。
+补丁的 `type` 多了 `'delete'`（`insert` 为空串的 `edit`），`jobEdits` / `applyEdits` 不看 `type`，照常合成；
+`same: true` 的补丁没有 `edit`，`jobEdits` 自然跳过。
 
 表单字段边输边 800ms 防抖写回；关弹窗时再写一次。生成中不许关弹窗。
 
 ### 导出
 
 `spicedFileName(title, suffix = '加料版')` → `书名（加料版）.txt`，`\/:*?"<>|` 和控制字符换成 `_`，空书名用「小说」。
-UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 字，写成 n 字」，字数不算空白（插一段和拆成三段读起来一样多）。
+UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 字，写成 n 字 / 删掉原文 m 字」（`added === 0` 的算删掉），字数不算空白（插一段和拆成三段读起来一样多）。
 
 只导出改动（`changesDoc`）：`书名（加料改动）.txt`，每处一个标题「序号 / 总数 · 章名 · 全书 x%」，
 下面是前一段原文、换掉的原文（有的话）、新写的、后一段原文，按书里的先后。只列合进去的（`applied`），重叠被跳过的不列。
+删掉的地方列「【删掉的原文】…」和一句「【这一段删掉了，没有新写】」。
 
 ## 不变量与易错点
 
@@ -318,6 +375,16 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - **`proseResult` 的结果必须带 `edit` 才算写成**：没有 `edit` 的（没标记、空）`status` 记成 `failed`，
   「生成还没写的」才会再带上它；记成 `done` 的话它就永远停在「没写成」。
 - **重写没成不能盖掉上一稿**：`runSpots` 里先看 `fresh.patches[0].edit`，没有而 `draftOf(spot)` 有，就只写 `note`。
+  例外是查后文的 `same`（不用改）：它没有 `edit` 但不是失败，要照常写进 `result`，`status` 记 `done`。
+- **版本里只存正文，`result` 是从选中的那一版算出来的**：改 `spot.pick` 之后必须跟着 `spot.result = versionResult(...)`，
+  只改 `pick` 的话界面显示第 2 版、导出的还是第 3 版。放法或范围变了要连 `versions` 一起清。
+- **`del` / `fix` 的条目和普通的共用 `p<start>` 这个 id**：同一段上只能有一条。`queuePicked` 遇到同 id 的 `del` / `fix` 条目
+  会先把它摘掉当新的一处；查后文入队时同 id 已存在就跳过（不盖掉作者在那一段上写好的内容）。
+- **`runSpots` 要先滤掉 `del`**：删掉的条目没有要生成的东西，`pending` 计数、「生成还没写的」都不算它；
+  漏了这一步会拿一条删除去请求模型，回来的正文把删除变成重写。
+- **几处改动落在同一段原文上**（连选的范围盖住了另一处、查后文的段落又被删掉）：不在入队时拦，
+  `applyEdits` 只合先出现的那处，另一处进改动清单的「没合进去」。
+- **查后文和写新内容是两套提示词**：`FIX_*` 要「其余逐字照抄」，`AT_*` 要「不要抄原文」，`ask` 靠 `fix` 参数分开，混用两头都坏。
 - **`layoutEdit` 做替换时 `start` 要落在缩进之后**：从行首换的话缩进一起被换掉，新段落没有缩进。`proseResult` 里自己跳过了空白。
 - **正文框要 `position: relative`**（`.novel-workflow-reader`）：`openReader` / `growReader` / `firstVisiblePara` 都按段落的 `offsetTop` 算，
   去掉它，`offsetTop` 就变成相对弹窗，跳转落点和「现在看到百分之几」全错。
@@ -351,14 +418,23 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - 「解析与检查」：拆正文和记录、没标记不认、标记加粗和多写的章节标题、截断、重复标记、拒绝语与过短
 - 「落成改动」：插入与替换的段落和缩进、原文其余部分逐字不变、全书最后一段、长行中间一块、没写成的不能勾、存疑的有位置但不勾
 - 「只导出改动」：顺序、章名与百分比、前后原文、替换时补回缩进
+- 「选一个范围、删掉」：连着几段的范围与请求、删整段不留空行、段间空行的书删完仍只空一行、全书最后一段、长行里的一块
+- 「多个版本与接着写」：每次写成记一版并选中最新的、切换后结果跟着换、旧进度补第一版、超过上限丢最早的、接着写的请求带已写部分
+- 「查后文」：只找位置之后的、请求只带这一段和前后一小截、只动几个字的正常勾上、原样抄一遍算不用改、长短差太多默认不勾、原文本身像拒绝语的不误判
 
 弹窗层 `spice-dialog.js`（看正文与翻页、点段落、暂停、连续失败停、toast 收集、截断续写拼接、导出）没有单测，
 1.14.0 在本地酒馆用假接口手工走过：搜索四种输入、百分比跳转、往前往后翻、点段落生成、重写这一段、按意见重写、
-截断续要、没标记（有 / 没有上一稿）、拒绝语、硬换行的书、手机宽度、接回旧进度、三种导出。**没有用真模型跑过。**
+截断续要、没标记（有 / 没有上一稿）、拒绝语、硬换行的书、手机宽度、接回旧进度、三种导出。
+1.15.0 同样用假接口走过：旧进度第一次重写补成第一版、上一版 / 下一版切换（到头按钮禁用）、接着往下写、
+查后文（找、入队、生成后已勾；长度差太多默认不勾）、连着选 3 段重写、删掉两段（正文划线、不计入待生成）、
+已有内容的段拒绝直接删、扫描候选「到正文里点」、三种导出里删除和范围重写的结果、
+取消连选、重写范围超 3000 字被拦（去掉重写的勾后提醒消失）、手机宽度下队列和选中框的排版。
+没在酒馆里点过的：查后文「不用改」（只有单测）。
+**两版都没有用真模型跑过**，`checkProse` 的几个门槛是估的。
 
 ## 改动时要同步
 
-- 使用手册「原作加料」各小节（两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成等数字，改常量要一起改。
+- 使用手册「原作加料」各小节（两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成、重写一次最多 3000 字、最多 5 版、查后文「不到一半或超过两倍」等数字，改常量要一起改。
 - 方案文档 `doc/continuation/adapt_plan.md` 的「分步实施」里记着哪些做了、哪些没做，做了新的一步要改那里的状态。
 - `dialogs.js` 的 `showGuideDialog` 里「原作加料」那一条；`panel.js` 里 `spiceBook` 的 desc。
 - `prompt-extras.js` 里 `spice` / `spiceWhole` 两条附加要求的说明。注意 `prompt-dialog.js` 的 `defaultText` 目前没有这两条，附加要求页不显示它们的默认提示词。

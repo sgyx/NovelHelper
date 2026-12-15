@@ -12,9 +12,9 @@ import {
     scanCandidates, sectionAt, spicedFileName, splitWords, spotRequest, wholeInstructions, wholeLimit, wholeRequest,
 } from './spice.js';
 import {
-    AT_FORMAT, AT_INSTRUCTIONS, AT_LEAD, AT_MARKERS, AT_REMINDER, DEFAULT_TARGET,
-    atRequest, buildParagraphs, changesDoc, draftOf, growWindow, paraAt, paraText, parseProse, percentAt, pickStyle, pickedSpot,
-    posAtPercent, proseResult, searchBook, windowAround,
+    AT_FORMAT, AT_INSTRUCTIONS, AT_LEAD, AT_MARKERS, AT_REMINDER, DEFAULT_TARGET, FIX_FORMAT, FIX_INSTRUCTIONS, FIX_LEAD, FIX_REMINDER, RANGE_MAX,
+    addVersion, atRequest, buildParagraphs, changesDoc, deleteResult, draftOf, fixSpot, growWindow, paraAt, paraText, parseProse, percentAt,
+    pickStyle, pickedSpot, posAtPercent, proseResult, searchBook, versionResult, windowAround,
 } from './spice-pick.js';
 
 const JOB_VERSION = 1;
@@ -139,13 +139,15 @@ export async function showSpiceDialog({ getContext, notice }) {
                         <textarea data-pick-want class="text_pole" rows="2" placeholder="例：把两人这一晚完整写出来；或者：这里加一场和守卫的打斗，主角险胜。"></textarea></label>
                     <div class="novel-workflow-find">
                         <label>大约 <input data-pick-target class="text_pole novel-workflow-narrow" type="number" min="0" step="100"> 字</label>
-                        <label><input data-pick-replace type="checkbox"> 不接在后面，而是把这一段重写</label>
+                        <label><input data-pick-replace type="checkbox"> <span data-pick-replace-label>不接在后面，而是把这一段重写</span></label>
                     </div>
                     <div class="novel-workflow-actions">
                         <button data-pick-run type="button" class="menu_button">写这一处</button>
                         <button data-pick-add type="button" class="menu_button">先加进队列</button>
-                        <span data-pick-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
+                        <button data-pick-more type="button" class="menu_button" title="点了之后再点正文里的另一段，两段之间的都选上。用来重写或删掉连着的几段">连着选几段…</button>
+                        <button data-pick-delete type="button" class="menu_button" title="把选中的从原文里删掉，不用请求模型。和别的改动一样可以取消勾选、移出队列">删掉选中的</button>
                     </div>
+                    <span data-pick-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
                 </div>
             </div>
             <details data-scan-box>
@@ -233,7 +235,7 @@ export async function showSpiceDialog({ getContext, notice }) {
     const pickReplace = $('[data-pick-replace]');
     const pickStatus = $('[data-pick-status]');
     const buttons = Object.fromEntries(['scan', 'add-picked', 'add-chapter', 'run', 'pause', 'whole-run', 'whole-pause', 'export', 'export-changes', 'export-list',
-        'find-run', 'jump', 'read-start', 'read-last', 'reader-close', 'reader-prev', 'reader-next', 'pick-run', 'pick-add']
+        'find-run', 'jump', 'read-start', 'read-last', 'reader-close', 'reader-prev', 'reader-next', 'pick-run', 'pick-add', 'pick-more', 'pick-delete']
         .map(name => [name, $(`[data-${name}]`)]));
 
     let text = '';
@@ -244,10 +246,15 @@ export async function showSpiceDialog({ getContext, notice }) {
     let paraIndex = null;
     let style = null;
     let win = { first: 0, last: 0 };
+    // 选中的段：从 pickedPara 到 pickedEnd（含）。只点一段时两个相等
     let pickedPara = -1;
+    let pickedEnd = -1;
+    // 点了「连着选几段…」之后，下一次点正文是在定范围的另一头
+    let extending = false;
     let hit = { para: -1, words: [] };
     // 队列里展开着的几处：每次重画队列都会重建节点，不记下来的话刚展开的又合上了
     const openSpots = new Set();
+    const openFollow = new Set();
     const picked = new Set();
     let running = false;
     let stopRequested = false;
@@ -336,7 +343,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         buttons['add-picked'].disabled = running || !picked.size;
         buttons['add-picked'].textContent = picked.size ? `把勾选的 ${picked.size} 处加进队列` : '把勾选的加进队列';
         buttons['add-chapter'].disabled = running;
-        const pending = job?.spots.filter(spot => spot.status !== 'done').length ?? 0;
+        const pending = job?.spots.filter(spot => spot.status !== 'done' && !spot.del).length ?? 0;
         buttons.run.hidden = running;
         buttons.run.disabled = !pending;
         buttons.run.textContent = pending ? `生成还没写的（${pending} 处）` : '都生成过了';
@@ -345,7 +352,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         buttons['whole-run'].textContent = job?.whole.result ? '重新生成' : '生成';
         buttons['whole-pause'].hidden = !running || !whole;
         buttons.export.disabled = buttons['export-changes'].disabled = buttons['export-list'].disabled = running || !acceptedCount();
-        buttons['pick-run'].disabled = buttons['pick-add'].disabled = running || pickedPara < 0;
+        for (const name of ['pick-run', 'pick-add', 'pick-more', 'pick-delete']) buttons[name].disabled = running || pickedPara < 0;
         const last = job?.readPos > 0 ? job.readPos : 0;
         buttons['read-last'].hidden = !last;
         if (last) buttons['read-last'].textContent = `回到上次看到的地方（${percentAt(text.length, last)}%）`;
@@ -389,6 +396,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         findList.replaceChildren();
         findList.hidden = true;
         openSpots.clear();
+        openFollow.clear();
     }
 
     async function openBook(source, saved, charset) {
@@ -505,7 +513,16 @@ export async function showSpiceDialog({ getContext, notice }) {
                 refresh();
             });
             const tags = [item.words.join('、'), item.skip.length ? `后接「${item.skip.join('、')}」` : '', inQueue ? '已在队列' : ''].filter(Boolean).join(' · ');
-            row.append(box, el('span', '', item.section.title), el('span', 'novel-workflow-hint', tags), el('span', 'novel-workflow-hint', item.snippet));
+            // 不想让模型在这一章里自己挑位置的，可以翻到正文里自己点
+            const look = el('button', 'menu_button', '到正文里点');
+            look.type = 'button';
+            look.title = '翻到正文里这个地方，自己点中一段再写：位置由你定，不用模型在这一章里挑';
+            look.addEventListener('click', event => {
+                event.preventDefault();
+                openReader(item.pos, [...item.words, ...item.skip]);
+                readerBox.scrollIntoView({ block: 'start' });
+            });
+            row.append(box, el('span', '', item.section.title), el('span', 'novel-workflow-hint', tags), el('span', 'novel-workflow-hint', item.snippet), look);
             candidatesBox.append(row);
         }
         const hidden = candidates.length - shown.length;
@@ -565,6 +582,14 @@ export async function showSpiceDialog({ getContext, notice }) {
         return job?.spots.find(spot => spot.at?.start === start) ?? null;
     }
 
+    /** pos 落在哪一处选中的范围里（重写、删掉连着几段时，中间几段也要标出来） */
+    function spotCovering(pos) {
+        return job?.spots.find(spot => spot.at && spot.at.start <= pos && pos < spot.at.end) ?? null;
+    }
+
+    // 删掉的段划线显示；取消勾选（不删了）就按普通的已处理显示
+    const queuedMark = spot => (spot.del && spot.result?.patches?.[0]?.on ? 'del' : spot.status === 'done' ? 'done' : 'wait');
+
     function paraNode(i) {
         const node = el('p');
         node.dataset.para = String(i);
@@ -583,10 +608,10 @@ export async function showSpiceDialog({ getContext, notice }) {
             node.textContent = body;
         }
         if (i === hit.para) node.dataset.hit = '1';
-        if (i === pickedPara) node.dataset.picked = '1';
+        if (pickedPara >= 0 && i >= pickedPara && i <= pickedEnd) node.dataset.picked = '1';
         if (sectionAt(sections, paraIndex.starts[i])?.title === body) node.dataset.head = '1';
-        const spot = spotAt(paraIndex.starts[i]);
-        if (spot) node.dataset.queued = spot.status === 'done' ? 'done' : 'wait';
+        const spot = spotCovering(paraIndex.starts[i]);
+        if (spot) node.dataset.queued = queuedMark(spot);
         return node;
     }
 
@@ -618,7 +643,8 @@ export async function showSpiceDialog({ getContext, notice }) {
     function closeReader() {
         readerBox.hidden = true;
         pickBox.hidden = true;
-        pickedPara = -1;
+        pickedPara = pickedEnd = -1;
+        extending = false;
         hit = { para: -1, words: [] };
         parasBox.replaceChildren();
     }
@@ -676,49 +702,96 @@ export async function showSpiceDialog({ getContext, notice }) {
         refresh();
     });
 
+    const pickedChars = () => paraIndex.ends[pickedEnd] - paraIndex.starts[pickedPara];
+
+    function replaceLabel() {
+        const many = pickedEnd > pickedPara;
+        $('[data-pick-label]').textContent = pickReplace.checked ? (many ? '把这几段改成什么' : '把这一段改成什么') : (many ? '在这几段后面写什么' : '在这一段后面写什么');
+        $('[data-pick-replace-label]').textContent = many ? '不接在后面，而是把这几段重写' : '不接在后面，而是把这一段重写';
+    }
+
     function showPick() {
         for (const node of parasBox.querySelectorAll('[data-picked]')) delete node.dataset.picked;
-        const node = parasBox.querySelector(`[data-para="${pickedPara}"]`);
-        if (node) node.dataset.picked = '1';
+        for (const node of parasBox.children) {
+            const i = Number(node.dataset.para);
+            if (i >= pickedPara && i <= pickedEnd) node.dataset.picked = '1';
+        }
         const start = paraIndex.starts[pickedPara];
         const body = paraText(text, paraIndex, pickedPara);
         const existing = spotAt(start);
+        const many = pickedEnd > pickedPara;
         pickBox.hidden = false;
-        $('[data-pick-where]').textContent = `选中：${sectionAt(sections, start)?.title ?? ''} · 全书 ${percentAt(text.length, start)}% ·「${body.slice(0, 40)}${body.length > 40 ? '…' : ''}」`;
-        if (existing) {
+        $('[data-pick-where]').textContent = `选中：${sectionAt(sections, start)?.title ?? ''} · 全书 ${percentAt(text.length, start)}% ·「${body.slice(0, 40)}${body.length > 40 ? '…' : ''}」`
+            + `${many ? ` 起连着 ${pickedEnd - pickedPara + 1} 段，共 ${pickedChars()} 字` : ''}`;
+        if (existing && !existing.del && !existing.fix) {
             pickWant.value = existing.want ?? '';
             pickTarget.value = String(existing.target ?? DEFAULT_TARGET);
             pickReplace.checked = Boolean(existing.replace);
         }
-        $('[data-pick-label]').textContent = pickReplace.checked ? '把这一段改成什么' : '在这一段后面写什么';
-        buttons['pick-run'].textContent = existing?.result ? '重新写这一处' : '写这一处';
-        buttons['pick-add'].textContent = existing ? '更新这一处的要求' : '先加进队列';
-        pickStatus.textContent = existing ? '这一段已经在队列里了（见下面第四步）。' : '';
+        replaceLabel();
+        buttons['pick-run'].textContent = existing?.result && !existing.del ? '重新写这一处' : '写这一处';
+        buttons['pick-add'].textContent = existing && !existing.del ? '更新这一处的要求' : '先加进队列';
+        buttons['pick-more'].textContent = extending ? '取消连选' : '连着选几段…';
+        pickStatus.dataset.tone = '';
+        pickStatus.textContent = extending ? '再点正文里的另一段：两段之间的都会选上。' : existing ? '这一段已经在队列里了（见下面第四步）。' : '';
         refresh();
     }
 
     parasBox.addEventListener('click', event => {
         const node = event.target.closest?.('p[data-para]');
         if (!node || running) return;
-        pickedPara = Number(node.dataset.para);
+        const clicked = Number(node.dataset.para);
+        if (extending && pickedPara >= 0) {
+            // 往前往后都可以扩：点在选区前面就把开头挪过去
+            pickedPara = Math.min(pickedPara, clicked);
+            pickedEnd = Math.max(pickedEnd, clicked);
+        } else {
+            pickedPara = pickedEnd = clicked;
+        }
+        extending = false;
         showPick();
     });
     pickReplace.addEventListener('change', () => {
-        $('[data-pick-label]').textContent = pickReplace.checked ? '把这一段改成什么' : '在这一段后面写什么';
+        replaceLabel();
+        // 「选中的太长」只对重写成立：去掉勾之后这句提醒不能还留着
+        if (pickStatus.dataset.tone === 'warn') {
+            pickStatus.textContent = '';
+            pickStatus.dataset.tone = '';
+        }
+    });
+    buttons['pick-more'].addEventListener('click', () => {
+        extending = !extending;
+        showPick();
     });
 
-    /** 把点中的这一段加进队列（已经在队列里就更新它的要求）。返回那一处。 */
+    /** 重写时选中的太长，一次请求写不完。返回要显示的提醒，没问题返回空字符串。 */
+    function rangeProblem() {
+        if (pickReplace.checked && pickedChars() > RANGE_MAX) {
+            return `选中的有 ${pickedChars()} 字，重写一次最多 ${RANGE_MAX} 字左右：少选几段，分几次改。`;
+        }
+        return '';
+    }
+
+    /** 把选中的加进队列（已经在队列里就更新它的要求）。返回那一处。 */
     function queuePicked() {
         const target = Math.max(0, Math.round(Number(pickTarget.value) || 0));
-        const fresh = pickedSpot({ text, index: paraIndex, sections, para: pickedPara, replace: pickReplace.checked, want: pickWant.value.trim(), target });
+        const fresh = pickedSpot({
+            text, index: paraIndex, sections, para: pickedPara, paraEnd: pickedEnd, replace: pickReplace.checked, want: pickWant.value.trim(), target,
+        });
         let spot = job.spots.find(other => other.id === fresh.id);
+        // 原来是「删掉」或查后文的条目，现在要在这里写：当成新的一处
+        if (spot && (spot.del || spot.fix)) {
+            job.spots = job.spots.filter(other => other !== spot);
+            spot = null;
+        }
         if (spot) {
-            // 接在后面 ↔ 重写这一段 换了的话，上一次的结果是按另一种放法排的，不能留着
-            if (Boolean(spot.replace) !== fresh.replace) {
+            // 放法变了（接在后面 ↔ 重写，或者选的范围变了），以前写的是按另一种放法排的，不能留着
+            if (Boolean(spot.replace) !== fresh.replace || spot.at.end !== fresh.at.end) {
                 spot.result = null;
+                spot.versions = [];
                 spot.status = 'pending';
             }
-            Object.assign(spot, { want: fresh.want, target: fresh.target, replace: fresh.replace });
+            Object.assign(spot, { want: fresh.want, target: fresh.target, replace: fresh.replace, at: fresh.at });
         } else {
             spot = fresh;
             job.spots.push(spot);
@@ -732,8 +805,8 @@ export async function showSpiceDialog({ getContext, notice }) {
 
     function markQueued() {
         for (const node of parasBox.children) {
-            const spot = spotAt(paraIndex.starts[Number(node.dataset.para)]);
-            if (spot) node.dataset.queued = spot.status === 'done' ? 'done' : 'wait';
+            const spot = spotCovering(paraIndex.starts[Number(node.dataset.para)]);
+            if (spot) node.dataset.queued = queuedMark(spot);
             else delete node.dataset.queued;
         }
     }
@@ -744,8 +817,37 @@ export async function showSpiceDialog({ getContext, notice }) {
         queueBox.querySelector(`[data-spot="${spot.id}"]`)?.scrollIntoView({ block: 'nearest' });
     }
 
+    function blockedByRange() {
+        const problem = rangeProblem();
+        if (!problem) return false;
+        pickStatus.textContent = problem;
+        pickStatus.dataset.tone = 'warn';
+        return true;
+    }
+
+    buttons['pick-delete'].addEventListener('click', async () => {
+        if (pickedPara < 0 || running) return;
+        const existing = spotAt(paraIndex.starts[pickedPara]);
+        // 这里已经有写好的内容就不直接盖掉：删除是点了就生效的，误点会把一稿正文弄丢
+        if (existing?.result && !existing.del) {
+            pickStatus.textContent = '这一段已经有写好的内容了：先在下面第四步把那一处移出队列，再删。';
+            pickStatus.dataset.tone = 'warn';
+            return;
+        }
+        if (existing) job.spots = job.spots.filter(other => other !== existing);
+        const spot = { ...pickedSpot({ text, index: paraIndex, sections, para: pickedPara, paraEnd: pickedEnd, target: 0 }), del: true, status: 'done' };
+        spot.result = { ...deleteResult(text, paraIndex, spot), at: Date.now() };
+        job.spots.push(spot);
+        job.spots.sort((a, b) => a.pos - b.pos);
+        openSpots.add(spot.id);
+        await saveJob();
+        renderQueue();
+        showPick();
+        pickStatus.textContent = `记下了：导出时这${pickedEnd > pickedPara ? '几段' : '一段'}（${spot.result.patches[0].removed} 字）会删掉。不想删了，在下面第四步里取消勾选或移出队列。`;
+    });
+
     buttons['pick-add'].addEventListener('click', async () => {
-        if (pickedPara < 0) return;
+        if (pickedPara < 0 || blockedByRange()) return;
         const spot = queuePicked();
         await saveJob();
         renderQueue();
@@ -753,13 +855,13 @@ export async function showSpiceDialog({ getContext, notice }) {
         pickStatus.textContent = `已加进队列：${spot.sectionTitle}。可以接着翻、接着点别处，都点完了到下面第四步一起生成。`;
     });
     buttons['pick-run'].addEventListener('click', async () => {
-        if (pickedPara < 0 || running) return;
+        if (pickedPara < 0 || running || blockedByRange()) return;
         const spot = queuePicked();
         await saveJob();
         pickStatus.textContent = '正在写，写完在下面第四步里看。';
         await runSpots([spot]);
-        pickStatus.textContent = spot.result?.patches?.[0]?.edit ? '写好了，在下面第四步里看。' : '这次没写成，原因在下面第四步里。';
         showSpot(spot);
+        pickStatus.textContent = spot.result?.patches?.[0]?.edit ? '写好了，在下面第四步里看。' : '这次没写成，原因在下面第四步里。';
     });
 
     function runFind() {
@@ -824,13 +926,15 @@ export async function showSpiceDialog({ getContext, notice }) {
             patch.on = check.checked;
             onToggle();
         });
-        const kind = { insert: '插入', replace: '替换', reroute: '改写到结尾' }[patch.type] ?? patch.type;
-        const size = patch.edit ? (patch.removed ? `换掉原文 ${patch.removed} 字，写成 ${patch.added} 字` : `插入 ${patch.added} 字`) : '';
+        const kind = { insert: '插入', replace: '替换', reroute: '改写到结尾', delete: '删掉' }[patch.type] ?? patch.type;
+        const size = !patch.edit ? '' : patch.type === 'delete' ? `删掉原文 ${patch.removed} 字`
+            : patch.removed ? `换掉原文 ${patch.removed} 字，写成 ${patch.added} 字` : `插入 ${patch.added} 字`;
         head.append(check, el('span', '', `${kind}${size ? ` · ${size}` : ''}`));
         box.append(head);
         if (patch.error) {
-            const line = el('div', 'novel-workflow-hint', patch.fixed ? `用不了：${patch.error}` : `用不了：${patch.error}。原句：「${patch.anchor || '（空）'}」`);
-            line.dataset.tone = 'warn';
+            // same：查后文时模型认为这一段不用改，不是出错，不用标黄
+            const line = el('div', 'novel-workflow-hint', patch.same ? patch.error : patch.fixed ? `用不了：${patch.error}` : `用不了：${patch.error}。原句：「${patch.anchor || '（空）'}」`);
+            if (!patch.same) line.dataset.tone = 'warn';
             box.append(line);
         }
         for (const warn of patch.warn ?? []) {
@@ -838,6 +942,7 @@ export async function showSpiceDialog({ getContext, notice }) {
             line.dataset.tone = 'warn';
             box.append(line);
         }
+        if (patch.same) return box;
         const pre = el('pre', 'novel-workflow-diff');
         // 作者点中位置写出来的是一整段正文，要在这里通读：框放高，前面的原文多带一点
         if (patch.fixed) pre.classList.add('novel-workflow-diff-tall');
@@ -858,6 +963,112 @@ export async function showSpiceDialog({ getContext, notice }) {
         return box;
     }
 
+    /**
+     * 「后文有没有提到这件事」：改了一场戏的结果之后，在这一处后面搜还照原来说的段落，逐段加进队列让模型只改对不上的地方。
+     * 搜的词和「改了什么」记在这一处上，重画队列、下次打开都还在。
+     */
+    function followBox(spot) {
+        const box = el('details', 'novel-workflow-follow');
+        box.open = openFollow.has(spot.id);
+        box.addEventListener('toggle', () => {
+            if (box.open) openFollow.add(spot.id);
+            else openFollow.delete(spot.id);
+        });
+        box.append(el('summary', '', '后文有没有提到这件事'));
+        box.append(el('p', 'novel-workflow-hint', '改了一场戏的结果（比如这场比试他赢了而不是输了），后面常有几处还照原来的在说。在这一处之后搜「人名 输」这样的词，勾上对不上的段落加进队列，模型逐段只改提到这件事的地方，其余照抄。原文里没点名、只是暗示的地方搜不到，也改不到。'));
+        spot.follow ??= { words: splitWords(namesInput.value).slice(0, 1).join(' '), what: spot.result?.log ?? '' };
+        const words = el('input', 'text_pole');
+        words.placeholder = '例：林风 输了';
+        words.value = spot.follow.words ?? '';
+        const what = el('textarea', 'text_pole');
+        what.rows = 2;
+        what.placeholder = '例：那场比试改成了林风赢、赵师兄输。';
+        what.value = spot.follow.what ?? '';
+        for (const field of [words, what]) {
+            field.addEventListener('input', () => {
+                spot.follow = { words: words.value, what: what.value };
+                scheduleSave();
+            });
+        }
+        const wordsLabel = el('label', '', '在这一处之后找 ');
+        wordsLabel.append(el('span', 'novel-workflow-hint', '两个词用空格分开，要同时出现'), words);
+        const whatLabel = el('label', '', '这里改了什么 ');
+        whatLabel.append(el('span', 'novel-workflow-hint', '发给模型，让它知道要对上什么'), what);
+        const list = el('div', 'novel-workflow-lookup-list novel-workflow-hits');
+        list.hidden = true;
+        const status = el('span', 'novel-workflow-hint');
+        const chosen = new Set();
+        const add = el('button', 'menu_button', '把勾选的加进队列');
+        add.type = 'button';
+        add.disabled = true;
+        const find = el('button', 'menu_button', '找');
+        find.type = 'button';
+        const runFollow = () => {
+            const result = searchBook(text, paraIndex, sections, words.value.trim(), { from: spot.at.end, limit: 50 });
+            list.replaceChildren();
+            chosen.clear();
+            for (const item of result.hits) {
+                const start = paraIndex.starts[item.para];
+                const queued = Boolean(spotAt(start));
+                const row = el('label');
+                const check = el('input');
+                check.type = 'checkbox';
+                check.disabled = queued;
+                check.addEventListener('change', () => {
+                    if (check.checked) chosen.add(item.para);
+                    else chosen.delete(item.para);
+                    add.disabled = !chosen.size;
+                    add.textContent = chosen.size ? `把勾选的 ${chosen.size} 段加进队列` : '把勾选的加进队列';
+                });
+                const look = el('button', 'menu_button', '看');
+                look.type = 'button';
+                look.addEventListener('click', event => {
+                    event.preventDefault();
+                    openReader(item.pos, result.words);
+                    readerBox.scrollIntoView({ block: 'start' });
+                });
+                row.append(check, el('span', '', `${item.title} · ${item.percent}%${queued ? ' · 已在队列' : ''}`), el('span', 'novel-workflow-hint', item.snippet), look);
+                list.append(row);
+            }
+            list.hidden = !result.hits.length;
+            add.disabled = true;
+            add.textContent = '把勾选的加进队列';
+            status.textContent = result.total
+                ? `这一处之后有 ${result.total}${result.capped ? ' 处以上' : ' 处'}${result.hits.length < result.total ? `（只列出前 ${result.hits.length} 处，再加一个词缩小范围）` : ''}。勾上还照原来说的，没勾的不动。`
+                : '这一处之后没找到。换个词试试；没点名的暗示搜不到。';
+        };
+        find.addEventListener('click', runFollow);
+        words.addEventListener('keydown', event => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            event.stopPropagation();
+            runFollow();
+        });
+        add.addEventListener('click', async () => {
+            if (!what.value.trim()) {
+                status.textContent = '先写一句「这里改了什么」，模型才知道要把后文对成什么样。';
+                status.dataset.tone = 'warn';
+                return;
+            }
+            status.dataset.tone = '';
+            let added = 0;
+            for (const para of chosen) {
+                const fresh = fixSpot({ text, index: paraIndex, sections, para, what: what.value });
+                if (job.spots.some(other => other.id === fresh.id)) continue;
+                job.spots.push(fresh);
+                added++;
+            }
+            job.spots.sort((a, b) => a.pos - b.pos);
+            await saveJob();
+            renderQueue();
+            runStatus.textContent = `加进队列 ${added} 段要对上的后文，点「生成还没写的」逐段改。只改提到这件事的地方；原文里没点名的暗示改不到。`;
+        });
+        const findRow = el('div', 'novel-workflow-actions');
+        findRow.append(find, add, status);
+        box.append(wordsLabel, whatLabel, findRow, list);
+        return box;
+    }
+
     function renderQueue() {
         queueBox.replaceChildren();
         if (!job) return;
@@ -865,7 +1076,9 @@ export async function showSpiceDialog({ getContext, notice }) {
             const item = el('details');
             item.dataset.spot = spot.id;
             item.open = openSpots.has(spot.id);
-            item.addEventListener('toggle', () => {
+            item.addEventListener('toggle', event => {
+                // 里面还套着「后文有没有提到」的折叠块，它的开合事件不算这一处的
+                if (event.target !== item) return;
                 if (item.open) openSpots.add(spot.id);
                 else openSpots.delete(spot.id);
             });
@@ -874,33 +1087,41 @@ export async function showSpiceDialog({ getContext, notice }) {
             const usable = patches.filter(patch => patch.edit).length;
             const on = patches.filter(patch => patch.on).length;
             let summaryText = spot.note || (spot.status === 'pending' ? '待生成' : '');
-            if (spot.status === 'done' && spot.at) {
-                summaryText = `${usable ? `写了 ${patches[0].added} 字${on ? '' : '，没勾'}` : '没写成'}${spot.note ? ' · ⚠ 见说明' : ''}`;
+            if (spot.del) {
+                summaryText = `${patches[0]?.removed ?? 0} 字${on ? '' : '，没勾（不删）'}`;
+            } else if (spot.status === 'done' && spot.at) {
+                const written = spot.fix ? (patches[0]?.same ? '不用改' : usable ? `改成 ${patches[0].added} 字${on ? '' : '，没勾'}` : '没改成')
+                    : usable ? `写了 ${patches[0].added} 字${on ? '' : '，没勾'}` : '没写成';
+                summaryText = `${written}${spot.note ? ' · ⚠ 见说明' : ''}`;
             } else if (spot.status === 'done') {
                 summaryText = `${usable} 处改动，勾了 ${on} 处${spot.result.complete ? '' : '（回复可能不完整）'}${spot.note ? ' · ⚠ 重新生成失败' : ''}`;
             }
             const short = spot.snippet ? `「${spot.snippet.slice(0, 24)}…」` : '';
+            const how = spot.del ? `删掉${short}` : spot.fix ? `后文对上${short}` : spot.replace ? `重写${short}` : `${short}之后`;
             const where = spot.at
-                ? `${spot.sectionTitle} · ${percentAt(text.length, spot.pos)}% · ${spot.replace ? `重写${short}` : `${short}之后`}`
+                ? `${spot.sectionTitle} · ${percentAt(text.length, spot.pos)}% · ${how}`
                 : `${spot.sectionTitle}${short || '（整章）'}`;
             item.append(el('summary', '', `${mark} ${where} · ${summaryText}`));
-            const want = el('textarea', 'text_pole');
-            want.rows = 2;
-            want.placeholder = spot.snippet ? '这一处的补充要求（可不填）' : '整章加料：写清楚加在哪、加什么';
-            want.value = spot.want ?? '';
-            want.addEventListener('input', () => {
-                spot.want = want.value;
-                scheduleSave();
-            });
             if (spot.note && spot.status === 'done') {
                 const warn = el('div', 'novel-workflow-hint', spot.note);
                 warn.dataset.tone = 'warn';
                 item.append(warn);
             }
-            const wantLabel = el('label', '', '这一处的要求');
-            wantLabel.append(want);
-            item.append(wantLabel);
-            if (spot.at) {
+            if (spot.fix) item.append(el('div', 'novel-workflow-hint', `要对上的改动：${spot.fix}`));
+            if (!spot.del) {
+                const want = el('textarea', 'text_pole');
+                want.rows = 2;
+                want.placeholder = spot.fix ? '这一段的补充要求（可不填）' : spot.snippet ? '这一处的补充要求（可不填）' : '整章加料：写清楚加在哪、加什么';
+                want.value = spot.want ?? '';
+                want.addEventListener('input', () => {
+                    spot.want = want.value;
+                    scheduleSave();
+                });
+                const wantLabel = el('label', '', '这一处的要求');
+                wantLabel.append(want);
+                item.append(wantLabel);
+            }
+            if (spot.at && !spot.del && !spot.fix) {
                 const row = el('div', 'novel-workflow-find');
                 const label = el('label', '', '大约 ');
                 const target = el('input', 'text_pole novel-workflow-narrow');
@@ -917,43 +1138,61 @@ export async function showSpiceDialog({ getContext, notice }) {
                 item.append(row);
             }
             const actions = el('div', 'novel-workflow-actions');
-            const regen = el('button', 'menu_button', spot.result ? '重新生成这一处' : '只生成这一处');
-            regen.type = 'button';
-            regen.dataset.spotAction = '1';
-            regen.addEventListener('click', () => void runSpots([spot]));
-            actions.append(regen);
+            const button = (label, onClick) => {
+                const node = el('button', 'menu_button', label);
+                node.type = 'button';
+                node.dataset.spotAction = '1';
+                node.addEventListener('click', onClick);
+                return node;
+            };
+            if (!spot.del) actions.append(button(spot.result ? '重新生成这一处' : '只生成这一处', () => void runSpots([spot])));
             if (spot.at) {
-                const look = el('button', 'menu_button', '在正文里看');
-                look.type = 'button';
-                look.dataset.spotAction = '1';
-                look.addEventListener('click', () => {
+                actions.append(button('在正文里看', () => {
                     openReader(spot.pos);
-                    pickedPara = paraAt(paraIndex, spot.pos);
+                    pickedPara = paraAt(paraIndex, spot.at.start);
+                    pickedEnd = spot.replace || spot.del ? paraAt(paraIndex, spot.at.end - 1) : pickedPara;
+                    extending = false;
                     showPick();
-                });
-                actions.append(look);
+                    readerBox.scrollIntoView({ block: 'start' });
+                }));
             }
-            const remove = el('button', 'menu_button', '移出队列');
-            remove.type = 'button';
-            remove.dataset.spotAction = '1';
-            remove.addEventListener('click', async () => {
+            actions.append(button('移出队列', async () => {
                 job.spots = job.spots.filter(other => other !== spot);
                 openSpots.delete(spot.id);
+                openFollow.delete(spot.id);
                 await saveJob();
                 renderQueue();
                 if (candidates.length) renderCandidates(0);
                 refresh();
-            });
-            actions.append(remove);
+            }));
             item.append(actions);
+            const versions = spot.versions?.length ?? 0;
+            if (versions > 1) {
+                // 每次写成都留一版：重写出来的不一定比上一版好，要能翻回去
+                const row = el('div', 'novel-workflow-actions');
+                const current = spot.pick ?? versions - 1;
+                const go = step => button(step < 0 ? '← 上一版' : '下一版 →', async () => {
+                    spot.pick = current + step;
+                    spot.result = { ...versionResult(text, spot, { style }), at: Date.now() };
+                    await saveJob();
+                    renderQueue();
+                });
+                const prev = go(-1);
+                const next = go(1);
+                // 到头的按钮要一直灰着：refresh 解禁按钮时只跳过带 locked 标记的
+                if (current <= 0) prev.dataset.locked = '1';
+                if (current >= versions - 1) next.dataset.locked = '1';
+                row.append(el('span', '', `第 ${current + 1} / ${versions} 版`), prev, next, el('span', 'novel-workflow-hint', '导出用的是现在看到的这一版'));
+                item.append(row);
+            }
             for (const patch of patches) {
                 item.append(patchView(patch, () => {
                     scheduleSave();
                     refresh();
                 }));
             }
-            if (spot.at && draftOf(spot)) {
-                // 不满意时不用从头再抽一次：说哪里不对，带着上一稿让模型改
+            if (spot.at && !spot.del && draftOf(spot)) {
+                // 不满意时不用从头再抽一次：说哪里不对，带着这一稿让模型改
                 const feedback = el('textarea', 'text_pole');
                 feedback.rows = 2;
                 feedback.placeholder = '例：对白太少；她不会这么主动；结尾收得太急，多写一段。';
@@ -964,15 +1203,14 @@ export async function showSpiceDialog({ getContext, notice }) {
                 });
                 const feedbackLabel = el('label', '', '对这一稿的意见');
                 feedbackLabel.append(feedback);
-                const redo = el('button', 'menu_button', '按意见重写');
-                redo.type = 'button';
-                redo.dataset.spotAction = '1';
-                redo.addEventListener('click', () => void runSpots([spot], { feedback: feedback.value }));
                 const redoRow = el('div', 'novel-workflow-actions');
-                redoRow.append(redo, el('span', 'novel-workflow-hint', '带着这一稿和意见重写；「重新生成这一处」是不看这一稿、从头另写'));
+                redoRow.append(button('按意见重写', () => void runSpots([spot], { feedback: feedback.value })));
+                if (!spot.fix) redoRow.append(button('接着往下写', () => void runSpots([spot], { extend: true })));
+                redoRow.append(el('span', 'novel-workflow-hint', spot.fix ? '带着这一稿和意见重改' : '按意见重写：带着这一稿和意见重写。接着往下写：这一稿不动，在它后面再写一段（字数按上面的「大约」）'));
                 item.append(feedbackLabel, redoRow);
             }
             if (spot.result?.log) item.append(el('div', 'novel-workflow-hint', `记录：${spot.result.log}`));
+            if (spot.at && !spot.del && !spot.fix && draftOf(spot)) item.append(followBox(spot));
             queueBox.append(item);
         }
         if (paraIndex && !readerBox.hidden) markQueued();
@@ -998,12 +1236,14 @@ export async function showSpiceDialog({ getContext, notice }) {
     /**
      * 发一次请求，回复被截断（没写【完】）就带着已写的末尾接着要，最多 more 次，拼起来再拆。
      */
-    async function ask({ system, material, promptId, more, signal, onMore, prose = false }) {
-        // prose：作者点中位置的那条路，回复是〓正文〓 + 〓记录〓；否则是补丁
+    async function ask({ system, material, promptId, more, signal, onMore, prose = false, fix = false }) {
+        // prose：作者点中位置的那条路，回复是〓正文〓 + 〓记录〓；否则是补丁。fix：查后文，输出格式同 prose，开头和提醒另一套
         const parse = prose ? parseProse : parsePatches;
+        const wording = fix ? { format: FIX_FORMAT, lead: FIX_LEAD, reminder: FIX_REMINDER }
+            : prose ? { format: AT_FORMAT, lead: AT_LEAD, reminder: AT_REMINDER }
+                : { format: SPICE_FORMAT, lead: SPICE_LEAD, reminder: SPICE_REMINDER };
         const send = user => runTask(getContext(), 'spice', {
-            promptId, system, user, signal,
-            format: prose ? AT_FORMAT : SPICE_FORMAT, lead: prose ? AT_LEAD : SPICE_LEAD, reminder: prose ? AT_REMINDER : SPICE_REMINDER,
+            promptId, system, user, signal, ...wording,
             markers: prose ? AT_MARKERS : ['〓插入〓', '〓替换〓', '〓改写到结尾〓', '〓记录〓'],
         });
         let raw = await send(material);
@@ -1029,9 +1269,14 @@ export async function showSpiceDialog({ getContext, notice }) {
         return { blocked: false, note: message };
     }
 
-    /** feedback：按意见重写（只对作者点中位置的那种、而且已经有一稿的才起作用）。 */
-    async function runSpots(list, { feedback = null } = {}) {
+    /**
+     * feedback：按意见重写；extend：接着往下写。都只对作者点中位置的那种、而且已经有一稿的才起作用。
+     * 「删掉」的条目不用请求模型，传进来也跳过。
+     */
+    async function runSpots(list, { feedback = null, extend = false } = {}) {
         if (running) return;
+        list = list.filter(spot => !spot.del);
+        if (!list.length) return;
         syncForm();
         running = true;
         stopRequested = false;
@@ -1057,19 +1302,29 @@ export async function showSpiceDialog({ getContext, notice }) {
                     const onMore = () => { runStatus.textContent = `${spot.sectionTitle} 的回复被截断了，接着要后半段…`; };
                     if (spot.at) {
                         const draft = draftOf(spot);
+                        const extending = extend && Boolean(draft) && !spot.fix;
                         const material = atRequest({
                             title: job.title, text, sections, spot, globalWant: job.want, names, log: logFor(job.spots, spot),
                             redo: feedback !== null && draft ? { draft, feedback } : null,
+                            extend: extending ? { draft } : null,
                         });
-                        const parsed = await ask({ system: AT_INSTRUCTIONS, material, promptId: 'spice', more: MORE_SPOT, signal: controller.signal, onMore, prose: true });
+                        const parsed = await ask({
+                            system: spot.fix ? FIX_INSTRUCTIONS : AT_INSTRUCTIONS, material, promptId: 'spice', more: MORE_SPOT, signal: controller.signal, onMore,
+                            prose: true, fix: Boolean(spot.fix),
+                        });
+                        // 接着写：模型只回新接上的那一段，和已经写好的拼成完整的一稿再落位置
+                        if (extending && !parsed.missing && parsed.content) parsed.content = `${draft}\n${parsed.content}`;
                         const fresh = { ...proseResult(text, spot, parsed, { style }), at: Date.now() };
+                        const first = fresh.patches[0];
                         // 这次没写成、而上一稿是好的：留着上一稿，别拿一份用不了的盖掉它
-                        if (!fresh.patches[0].edit && draft) spot.note = `这次没写成，保留上一稿：${fresh.patches[0].error}`;
+                        if (!first.edit && !first.same && draft) spot.note = `这次没写成，保留上一稿：${first.error}`;
                         else {
+                            // 写成了的记一版（重写出来的不一定比上一版好，要能翻回去）；「不用改」和没写成的不进版本
+                            if (first.edit) addVersion(spot, parsed);
                             spot.result = fresh;
-                            if (!fresh.patches[0].edit) spot.note = `没写成：${fresh.patches[0].error}。可以重新生成，或者换个模型、预设`;
+                            if (!first.edit && !first.same) spot.note = `没写成：${first.error}。可以重新生成，或者换个模型、预设`;
                         }
-                        if (!spot.result.patches[0].edit) missed++;
+                        if (!spot.result.patches[0].edit && !spot.result.patches[0].same) missed++;
                     } else {
                         const section = sectionAt(sections, spot.pos);
                         const region = regionFor(text, section, spot.pos);
@@ -1082,7 +1337,7 @@ export async function showSpiceDialog({ getContext, notice }) {
                         if (!resolved.length) spot.note = '模型没有按格式给出改动';
                     }
                     // 没写成的记成失败，不记成已生成：「生成还没写的」要能再带上它
-                    spot.status = spot.at && !spot.result.patches[0].edit ? 'failed' : 'done';
+                    spot.status = spot.at && !spot.result.patches[0].edit && !spot.result.patches[0].same ? 'failed' : 'done';
                     finished++;
                     failedInRow = 0;
                 } catch (error) {
