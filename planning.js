@@ -4,7 +4,7 @@
 // 世界书照原样用：它记的是写到最后一章时的事实，正是规划新卷要的起点。规划只动三样东西：
 // 总纲（追加新卷）、新人物的静态设定（新建条目）、要回归的退役条目（恢复）。
 // 暗线和未揭示的真相只进总纲、不进条目：条目在写正文时会被调出，写进去模型就会提前泄底。
-import { OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
+import { OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE, isForkRefEntry } from './constants.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE } from './history.js';
 import { isRulesTitle } from './book-rules.js';
 import { formatThreads, isThreadsTitle, readThreads } from './threads.js';
@@ -20,7 +20,7 @@ export function isRetired(entry) {
     if (!entry || entry.constant) return false;
     const title = titleOf(entry);
     // 本书设置、故事线是停用条目，但它们是插件自己的数据，不是退役的人物，不能出现在「恢复退役条目」里
-    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE].includes(title) || isRulesTitle(title) || isThreadsTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
+    if (!title || [STATE_TITLE, OUTLINE_TITLE, RECAP_TITLE, SNAPSHOT_INFO_TITLE].includes(title) || isRulesTitle(title) || isThreadsTitle(title) || isForkRefEntry(entry) || REVIEW_TITLE_RE.test(title)) return false;
     return Boolean(entry.disable || entry[FULL_CONTENT_FIELD]);
 }
 

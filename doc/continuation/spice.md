@@ -1,6 +1,6 @@
-# 原作加料：找位置、就地资料、补丁与正文两种输出、成批、暗线、合成
+# 原作加料（改编原作）：第一屏分流、找位置、就地资料、补丁与正文两种输出、成批、暗线、合成
 
-> 类别：continuation · 更新：2026-12-15 · 状态：已实现
+> 类别：continuation · 更新：2026-12-15 · 状态：已实现（第一屏「想怎么改」1.20.0）
 
 在一本已经写完的书上加内容（把一笔带过的场面写出来、加情节、从某处起改走向），
 **原文其余部分一字不动**，结果导出成一份新的「加料版」txt。不碰对话、不碰世界书，在哪个对话里打开都行。
@@ -20,6 +20,9 @@
     （在哪句话之后插入、把哪句换掉），本地按原句定位。
 - **短篇整本**：整本连同要求发出去，输出补丁，可选允许「改写到结尾」。
 
+1.20.0 起面板按钮和弹窗叫「改编原作」，导入后最上面是「想怎么改」（方案的 A5）：作者说一句想改什么，插件提词、本地搜、按命中分布建议用哪种做法，
+要改后面走向的转到续写弹窗的「从中间改走向」。纯逻辑在 `spice-route.js`，见下面「第一屏：想怎么改」。
+
 两种来法出来的结果是**同一种结构**（带 `edit` 的补丁），预览、勾选、合成、导出共用一套。
 
 为什么长篇不先整本补档（`spice.js` 文件头）：几百万字的连载逐段补档要几十上百次大请求，
@@ -33,19 +36,28 @@
 | `spice-pick.js` | 纯逻辑（作者自己点位置那条路）：全书分段 `detectWrap` / `buildParagraphs` / `paraAt` / `paraText` / `pickStyle`、百分比 `percentAt` / `posAtPercent`、正文窗口 `windowAround` / `growWindow`、搜索 `searchBook`、请求 `atContext` / `atRequest` / `AT_INSTRUCTIONS`、解析与检查 `parseProse` / `checkProse`、落成改动 `proseResult` / `pickedSpot` / `draftOf`、删掉 `deleteEdit` / `deleteResult`、多版本 `addVersion` / `versionResult`、查后文 `fixSpot` / `FIX_INSTRUCTIONS`、只导出改动 `changesDoc` |
 | `spice-batch.js` | 纯逻辑（成批）：一句话的范围 `sentenceAt`、扫描命中落在哪 `scanSpot`、筛选 `triageRange` / `triageBatches` / `triageRequest` / `parseTriage` / `TRIAGE_INSTRUCTIONS`、跑的规则 `failureKind` / `resultTrouble` / `retryNudge` / `countsAsFailure` / `betterResult` / `STOP_AFTER` / `QUOTA_STRIKES`、导出 `markEdits` / `mapPercent` |
 | `spice-group.js` | 纯逻辑（暗线）：几个人同时出现的地方 `meetings` / `sampleMeetings`、排阶段 `planRequest` / `parsePlan` / `PLAN_INSTRUCTIONS`、组里的一处 `groupSpot` / `groupMembers`、按顺序 `groupGate` / `groupStale`、写一处时多带的资料 `groupBlock` |
-| `spice-dialog.js` | `showSpiceDialog`：导入、找位置（`openReader` / `growReader` / `runFind` / `showPick` / `queuePicked`）、扫描、队列（`renderQueue`，含版本切换和查后文的 `followBox`）、暗线（`renderGroupRows` / `moveRow` / `renderGroups`）、逐处生成（`runSpots`）、整本生成、预览勾选（`patchView`）、导出；进度存 IndexedDB |
+| `spice-route.js` | 纯逻辑（第一屏）：`ROUTE_WORDS_INSTRUCTIONS` / `parseRouteWords`（提词）、`wordCounts`、`clusterHits` / `routeAdvice` / `wantsReroute`（给建议）、`PROBE_INSTRUCTIONS` / `PROBE_LEAD` / `PROBE_REMINDER` / `probeRequest`（试写两百字） |
+| `spice-dialog.js` | `showSpiceDialog({ onFork })`：第一屏（`runRoute` / `hereAt` / `goScan` / `goGroup` / `goFork`、试写）、导入、找位置（`openReader` / `growReader` / `runFind` / `showPick` / `queuePicked`）、扫描、队列（`renderQueue`，含版本切换和查后文的 `followBox`）、暗线（`renderGroupRows` / `moveRow` / `renderGroups`）、逐处生成（`runSpots`）、整本生成、预览勾选（`patchView`）、导出；进度存 IndexedDB |
 | `chunking.js` | 复用 `findChapters`、`decode`、`hashText`、`isBlockedError`、`isGenericError` |
 | `evidence.js` | `normalizeForMatch`：比对时去标点、NFKC |
 | `endmark.js` | `END_RULE` / `takeEnd`：【完】结束标记与截断判断 |
 | `autopilot.js` | `captureToasts`：请求期间收集酒馆弹出的报错提示 |
 | `autopilot-logic.js` | `classifyError` / `quotaDelay`：报错分类和限流等多久，`failureKind` 复用 |
 | `keepalive.js` | 成批跑和筛选期间的后台保活（和自动写本卷共用开关） |
-| `tests/spice.test.js`、`tests/spice-pick.test.js`、`tests/spice-batch.test.js`、`tests/spice-group.test.js` | 见文末 |
+| `tests/spice.test.js`、`tests/spice-pick.test.js`、`tests/spice-batch.test.js`、`tests/spice-group.test.js`、`tests/spice-route.test.js` | 见文末 |
 
 ## 流程 / 调用链
 
 ```
-面板「原作加料」→ index.js → showSpiceDialog
+面板「改编原作」→ index.js openSpice → showSpiceDialog({ onFork: forkFromSpice })
+  ── 第一屏：想怎么改（导入后显示）──
+  「让模型挑要搜的词」→ runTask('spice', promptId 'spiceRoute', ROUTE_WORDS_INSTRUCTIONS) → parseRouteWords → 填进词框 → runRoute
+  「在书里找」runRoute：wordCounts（每个词几处）→ 去掉 0 次的词 → searchBook(几个词) → 凑不到一起时退回最少见的那个词
+       → routeAdvice({ sentence, hits, total, textLength })
+          reroute：提示 +「去改走向」goFork；here：每处「就在这里改」hereAt（openReader + 选中那一段 + 要求填那句话）；
+          spread：「每一处的同一类场面都补上」goScan /「在这些地方推进一条暗线」goGroup（填好人物和那句话）+ 只改其中一处的列表；none：提示换叫法
+  goFork：saveJob → popup.complete → onFork({ title, text, charset })（index.js：当前对话属于作品或聊过 → doNewChat → openContinuation({ preset })）
+  「试写两百字」→ runTask('spice', PROBE_INSTRUCTIONS, lead PROBE_LEAD, reminder PROBE_REMINDER)：原文取选中那一段（没选取全书中间）往前 1500 字
   打开时 savedJobs() 扫 sj:* → 「保存的加料进度」（接回 / 丢弃）
   选 txt → decode → \r\n 统一成 \n → openBook(text)
      sections = bookSections(text)；paraIndex = buildParagraphs(text)；style = pickStyle(text, paraIndex)
@@ -206,6 +218,24 @@
 **扫描候选到正文里点（1.15.0）**。扫描候选每行多一个「到正文里点」：`openReader(候选位置, 场面词 + 跳过词)`，
 之后和自己找的一样点段落，走只写正文这条路。扫描原来的勾选入队（补丁路线）还在；方案里说的「扫描命中的也只写正文、
 省略句换或留」没有自动做，是让作者自己点。
+
+### 第一屏：想怎么改（`spice-route.js`，1.20.0）
+
+新人打开弹窗不知道该用哪种做法，但知道自己想改什么：先说一句，插件帮着找地方、给建议，而不是先让人在几种模式里选（用户否掉过「先选模式的卡片式入口当主路」）。
+下面那排按钮是给已经知道怎么做的人的捷径，不是主路。
+
+- **提词交给模型或作者，本地只数和搜**：不靠出现次数自动判断专有词（实测一句不含专有词的话，也有中位 4 个片段在书里出现 5 次以上）。
+  提词是一次很短的请求（`spice` 路由、promptId `spiceRoute`），`parseRouteWords` 去编号引号、去重、丢掉超过 12 个字的（多半是把整句抄回来了），最多 5 个。
+- **0 次的词不参与「同时出现」**：一个错词会让整个搜索落空；几个词凑不到同一段（或相邻几段）时退回最少见的那个词自己找，状态行写明。
+- **分布判断**：`clusterHits` 把同一章里、或前后不到全书 1% 的命中并成一处；不超过 `HERE_MAX = 2` 处、而且 `searchBook` 没截断（`total` 不比列出来的多）才算「一两处」。
+- **像改走向的话单独提示**：`wantsReroute` 按「结局 / 没死 / 赢 / 在一起……」这类词认。这种改动原文其余部分不可能一字不动，所以不管命中怎么分布都把「去改走向」放在最前面；
+  只想改那一场戏的，「就在这里改」照样列着。正则认错的代价只是多一行提示。
+- **「就在这里改」直接替作者选中**：翻到那一段、`pickedPara` 设好、要求框填那句话（框里已有内容就不覆盖），作者只要改两句、点「写这一处」。
+- **转改走向要先关弹窗**：两个弹窗都是模态的，叠着开续写弹窗会压在下面。`goFork` 先存进度、`popup.complete`，再调 `onFork`；
+  `index.js` 的 `forkFromSpice` 在当前对话已经属于作品或者聊过天时先新开对话（改走向会在当前对话里建书和讨论），再 `openContinuation({ preset })`。
+- **试写两百字（方案里的「尺度体检」）**：用 `spice` 路由和同样的附加要求（`promptId` 沿用 `spice`），换掉 runTask 默认的「不要续写」引导语和提醒，
+  不然测出来的不是正式写时的情况。原文取选中的那一段（没选就是全书中间）往前 1500 字。结果只显示开头 600 字，不进队列、不存。
+- 那句话和搜的词存在 `job.route = { want, query }`，接回进度时填回；建议和试写结果不存（重新点一次不花钱 / 只花一次很短的请求）。
 
 ### 换掉 lead / reminder
 
@@ -570,6 +600,8 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 
 ## 相关单测
 
+`tests/spice-route.test.js`（1.20.0）：提词去编号引号标点、整句不要、代码块；数命中与上限；像改走向的话；并成几处（同章、离得近）；一两处 / 散在全书 / 没搜到、截断了就不算一两处、改走向的话带 reroute；试写请求。
+
 `tests/spice.test.js`：
 - 「章节与扫描」：分节首尾相接覆盖全文、无标题按字数分段、开篇够长单独一节、跳过词加分与片段、跳过词不跨章
 - 「就地资料」：短章整章 / 长章节选且 pos 在范围内、人物摘录只取加料点之前且不超预算、已加料记录只带勾过的、请求包含各块、接着写的请求带末尾
@@ -630,8 +662,9 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 
 ## 改动时要同步
 
-- 使用手册「原作加料」各小节（两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成、重写一次最多 3000 字、最多 5 版、查后文「不到一半或超过两倍」，以及成批的 `*` 最多 10 个字、600 字内、章尾 300 字、筛选约一千字 / 一批 10 处约一万字、先试写 3 处（超过 4 处才出现）、限流等一分钟最多两分钟 / 连着 3 次、连着 3 处没写成、标记「〔加料〕」「〔加料完〕」，以及暗线的 1500 字内并成一处、超过 150 处均匀取、默认 5 处等数字和文字，改常量要一起改。
+- 使用手册「改编原作（原作加料）」各小节（想怎么改、两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成、重写一次最多 3000 字、最多 5 版、查后文「不到一半或超过两倍」，以及成批的 `*` 最多 10 个字、600 字内、章尾 300 字、筛选约一千字 / 一批 10 处约一万字、先试写 3 处（超过 4 处才出现）、限流等一分钟最多两分钟 / 连着 3 次、连着 3 处没写成、标记「〔加料〕」「〔加料完〕」，以及暗线的 1500 字内并成一处、超过 150 处均匀取、默认 5 处等数字和文字，改常量要一起改。
 - 方案文档 `doc/continuation/adapt_plan.md` 的「分步实施」里记着哪些做了、哪些没做，做了新的一步要改那里的状态。
-- `dialogs.js` 的 `showGuideDialog` 里「原作加料」那一条；`panel.js` 里 `spiceBook` 的 desc。
-- `prompt-extras.js` 里 `spice` / `spiceWhole` 两条附加要求的说明。注意 `prompt-dialog.js` 的 `defaultText` 目前没有这两条，附加要求页不显示它们的默认提示词。
+- `dialogs.js` 的 `showGuideDialog` 里「改编原作」那一条；`panel.js` 里 `spiceBook` 的 label 和 desc。
+- 第一屏转改走向的交接（`onFork` → `forkFromSpice` → `showContinuationDialog({ preset })`）跨三个文件，改任何一边都要在酒馆里点一次「去改走向」。
+- `prompt-extras.js` 里 `spice` / `spiceRoute` / `spiceWhole` 三条附加要求的说明（`spiceRoute` 的默认提示词在 `prompt-dialog.js` 的 `defaultText` 里）。注意 `prompt-dialog.js` 的 `defaultText` 目前没有这两条，附加要求页不显示它们的默认提示词。
 - `settings.js` 里 `spice` 路由的 hint 和 `maxTokens = 12288`。

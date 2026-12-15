@@ -1,6 +1,6 @@
 # 模型选择与后台请求
 
-> 类别：architecture · 更新：2026-12-13 · 状态：已实现
+> 类别：architecture · 更新：2026-12-15 · 状态：已实现
 
 插件的模型请求分两类：**正文**（开卷排纲、写本章、按审稿意见修改、压缩扩写）在聊天里生成，走酒馆自己的
 生成流程，插件只负责把指令插进输入框、必要时先切连接；**后台任务**（整理定案、生成条目、定稿、审稿、收卷……）
@@ -74,7 +74,7 @@
 | `archive` | side | 8192 | 定稿：剧情状态与本章摘要 |
 | `lore` | side | 8192 | 定稿：人物与设定条目 |
 | `continueChunk` | side | 16384 | 续写补档逐段整理 |
-| `spice` | side | 12288 | 原作加料 |
+| `spice` | side | 12288 | 原作加料；改编原作第一屏的「让模型挑要搜的词」（promptId `spiceRoute`）和「试写两百字」（promptId 沿用 `spice`，带同样的附加要求才像正式写） |
 | `review` | side | 8192 | 独立审稿 |
 | `lookup` | side | 4096 | 查原文 |
 | `closeVolume` | side | 12288 | 收卷：卷回顾、前情提要、总纲修订 |
@@ -124,7 +124,7 @@
 
 - 后台任务：`withSystemExtra` 接在系统说明末尾，前缀「【作者的附加要求】……和上面冲突时以这里为准；但输出格式仍严格按上面的要求……」。
 - 聊天指令：`withChatExtra` 插在第一个 `\n\n【` 之前（作者要填的栏目前面），找不到就接在最后。
-- `promptId` 默认等于路由 id；同一路由下有几种请求时各传各的（`buildBook` 路由下有 `digest`、`buildBook`、`continueBuild`、`borrowBuild`、`forkAfter`……），要求才不会串。
+- `promptId` 默认等于路由 id；同一路由下有几种请求时各传各的（`buildBook` 路由下有 `digest`、`buildBook`、`continueBuild`、`borrowBuild`、`forkAfter`……；`spice` 路由下有 `spice`、`spiceRoute`），要求才不会串。`forkAfter` 管两种请求：方式 A 压缩各段大纲、方式 B 从贴的全书大纲里摘分岔点之后的部分。
 - 存在 `promptExtras[id]`，空串即删除。可加要求的 id 全列在 `PROMPT_GROUPS`（写作 3 条：`writeChapter`、`revise`、`outline`；开书 2 条；每章与每卷 7 条；规划续写改写 9 条）。
 
 ### 清理管线（`textfilter.js` + `clean.js`）

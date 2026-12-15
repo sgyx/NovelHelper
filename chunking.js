@@ -230,7 +230,8 @@ export function bookInfo(fullText, { endingChars = 1200, sampleChars = 1500, end
     // end：改走向的分岔点。章节在整本上认、再只留分岔点之前的：分岔点很靠前时，前面那一截不到 5 个标题，
     // 单独拿那一截去认会整本认不出章节，续写的章号、最后一章、结尾全空
     const text = end === null ? fullText : cutAt(fullText, end);
-    const chapters = end === null ? findChapters(text) : findChapters(fullText).filter(c => c.pos < text.length);
+    const all = findChapters(fullText);
+    const chapters = end === null ? all : all.filter(c => c.pos < text.length);
     const real = chapters.filter(c => c.volume === null);
     // 最后一章取故事正文的最后一章：txt 末尾常跟着后记、完本感言、番外，拿它们当「原作结尾」，续写就从作者的话或番外接着写了
     const story = real.filter(c => !NON_STORY_RE.test(c.title));
@@ -249,6 +250,9 @@ export function bookInfo(fullText, { endingChars = 1200, sampleChars = 1500, end
         lastChapterTitle: last?.title ?? '',
         lastChapterNumber: numbered.at(-1)?.number ?? (real.length || null),
         lastVolume: volumes.at(-1)?.volume ?? real.findLast(c => c.inVolume !== null)?.inVolume ?? null,
+        // 每卷章号重编：续写卷从第 1 章编起（见 continuation.js 创建并绑定时的 lastChapter）
+        // 按整本认：分岔在第一卷里时，分岔点之前还没出现过重编，但新写的一卷照原作的编法也该从 1 起
+        renumbered: renumbersByVolume(all),
         ending: tailOf(lastText, endingChars),
         styleSample: [...sampleSource.trim()].slice(0, sampleChars).join(''),
     };
@@ -411,9 +415,15 @@ export function composeChunkBody(title, chunk, total, chunkText, archive) {
         + `【正文：第 ${chunk.idx}/${total} 部分（${chunk.range}）】\n\n${chunkText}`;
 }
 
-/** 方式 B 的起始档案：用户贴的全书大纲。说清楚它不是档案格式，免得模型照抄。 */
-export function seedArchive(outline) {
-    return outline ? `（以下是这本书的全书大纲，作为档案的起点。请在此基础上，结合正文建立完整的五栏档案。）\n\n${outline}` : '';
+/**
+ * 方式 B 的起始档案：用户贴的全书大纲。说清楚它不是档案格式，免得模型照抄。
+ * until：截过的书（只用到某处、改走向的分岔点）截到的那一章。贴的大纲一般是全书的，不说的话截掉的剧情会进档案，
+ * 再进世界书的人物和剧情状态，续写时模型就知道了「后来」的事
+ */
+export function seedArchive(outline, until = '') {
+    if (!outline) return '';
+    const cut = until ? `这次只用到「${until}」为止：大纲里在那之后的内容不算，不要写进档案。` : '';
+    return `（以下是这本书的全书大纲，作为档案的起点。${cut}请在此基础上，结合正文建立完整的五栏档案。）\n\n${outline}`;
 }
 
 /**
@@ -470,7 +480,7 @@ export function doubtsOf(split, previousLength) {
 /* ---- 补档完成后：转成世界书 ---- */
 
 /** 生成世界书时给模型的资料：最终档案 + 最近几段的详细大纲（剧情状态要靠它们写准）+ 方式 B 的全书大纲。 */
-export function composeMaterial({ title, archive, parts, outline, lastChapterTitle, fork = false }) {
+export function composeMaterial({ title, archive, parts, outline, lastChapterTitle, fork = false, until = '' }) {
     const recent = parts.slice(-3).map(p => `＝ 第 ${p.idx} 部分（${p.range}）＝\n${p.outline}`).join('\n\n');
     // 改走向：资料只到分岔点。说明「原作后面还有、但不算」，模型才不会把档案外它自己知道的原作剧情写进人物和状态
     const head = fork
@@ -478,7 +488,7 @@ export function composeMaterial({ title, archive, parts, outline, lastChapterTit
         : `《${title}》已有的整理资料，截至原作最后一章${lastChapterTitle ? `（${lastChapterTitle}）` : ''}。下面不是小说原文。`;
     return [
         head,
-        outline ? `━━━━ 全书大纲 ━━━━\n${outline}` : '',
+        outline ? `━━━━ 全书大纲${until ? `（作者贴的整本大纲，只用到「${until}」为止，之后的内容不算）` : ''} ━━━━\n${outline}` : '',
         `━━━━ 全书档案 ━━━━\n${archive}`,
         recent ? `━━━━ 最近几部分的详细大纲 ━━━━\n${recent}` : '',
     ].filter(Boolean).join('\n\n');
@@ -679,6 +689,61 @@ export function forkMessage(title, forkTitle, after) {
 /** 改走向的讨论整理成总纲时，加在 PLAN_INSTRUCTIONS 后面的说明。 */
 export const FORK_PLAN_NOTE = `这是从原作中间改走向的讨论：世界书里的人物、前情、剧情状态截至分岔点，总纲只写分岔点之后的新计划。
 讨论最前面那条「${FORK_HEAD}…】」是原作后面的写法，只是参考：讨论里确认保留或改造过的才写进总纲；保留的也要把事件写出来，不许写「同原作」；讨论里没提到的原作情节不写。`;
+
+/**
+ * 建书时存进世界书的「原作后文参考」条目正文。条目只在排纲 / 重排时调出（见 constants.js 的 FORK_REF_KEY），
+ * 所以正文开头把用法说全：它不是计划，总纲才是。
+ */
+export function forkRefContent(title, forkTitle, after) {
+    const text = String(after ?? '').trim();
+    if (!text) return '';
+    return `《${title}》原作在${forkTitle ? `「${forkTitle}」` : '分岔点'}之后是这样写的。这本书从那里起改写，这里只是参考，不是计划：以全书总纲为准。\n\n${text}`;
+}
+
+/**
+ * 排纲 / 重排指令里加的那一行：行首就是条目的关键词，世界书靠它调出原作后文参考。
+ * 插在第一个「空行 + 【」之前（作者要填的栏目前面），和本书设置、故事线同一个位置。
+ */
+export function withPlanForkRef(text, has) {
+    if (!has) return text;
+    const block = `${FORK_REF_LINE}这本书是从原作中间改走向写的，世界书里附上了原作在分岔点之后的写法（「原作后文参考」）。`
+        + '它只是参考：全书总纲里本卷保留或改造的原作情节，可以照它补细节（过程、人物的反应、结果），文字要重新写；'
+        + '总纲没收的原作情节不要排进来；前面各卷已经写过的部分不要重排；和全书总纲或【本卷主线或调整】冲突时，以它们为准。';
+    const at = text.indexOf('\n\n【');
+    return at >= 0 ? `${text.slice(0, at)}\n\n${block}${text.slice(at)}` : `${text}\n\n${block}`;
+}
+// 和 constants.js 的 FORK_REF_KEY 是同一个字符串：这一行在指令里，世界书按它触发。chunking.js 不引 constants.js，单测里对一遍
+export const FORK_REF_LINE = '【原作后文参考】';
+
+/**
+ * 方式 B 的改走向：没有各段大纲，原作此后的走向只能从作者贴的全书大纲里摘。
+ * 全书大纲的写法千差万别，本地分不出哪里是分岔点，交给模型摘：一次请求，顺带压到字数以内。
+ */
+export function forkOutlineInstructions(forkTitle, limit = FORK_AFTER_TARGET) {
+    return `下面是一部小说的全书大纲。作者要从${forkTitle ? `「${forkTitle}」` : '分岔点'}起改写后面的剧情，需要一份参考：原作在那之后是怎么写的。
+只摘出${forkTitle ? `「${forkTitle}」` : '分岔点'}之后的部分（那一章本身和之前的都不要），整理到 ${limit} 字以内：按时间顺序分成若干阶段，每个阶段一个小标题，下面写发生的主要事件和结果；涉及的人物，以及他们的处境、立场、关系、生死怎么变了；回收了哪些伏笔、揭开了哪些设定。
+大纲里找不到这一章、分不清前后时，第一行写「（没找到分岔点，下面是全书大纲的整理）」，再整理全书。保留人名、地名、具体的结果，不要评价，不要替作者改写，不要推测大纲里没有的内容。只输出整理结果。`;
+}
+
+/**
+ * 分卷后章号重编的书（每卷都从第 1 章编起）：新写的一卷也该从第 1 章编，不接着上一章的章号。
+ * 认法：卷标题之后出现的章号比卷标题之前最后一章的章号小。只看分岔点（或全书结尾）之前的章节。
+ */
+export function renumbersByVolume(chapters) {
+    let last = null;
+    let sawVolume = false;
+    for (const chapter of chapters ?? []) {
+        if (chapter.volume !== null) {
+            sawVolume = true;
+            continue;
+        }
+        if (chapter.number === null) continue;
+        if (last !== null && (sawVolume || chapter.inVolume !== null) && chapter.number < last) return true;
+        last = chapter.number;
+        sawVolume = false;
+    }
+    return false;
+}
 
 /**
  * 在各段大纲里找想改的事：几个词用空格隔开，一段里出现的词越多越靠前，同样多按书里的先后。

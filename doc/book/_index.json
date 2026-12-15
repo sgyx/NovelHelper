@@ -4,7 +4,7 @@
   "documents": [
     {
       "file": "worldbook_entries.md",
-      "summary": "作品世界书的全部条目：条目名常量、常驻 / 关键词 / 停用三种发送方式、各自的内容格式与读写方，总纲的 scanDepth 与前缀、核心设定的【写作中确立的设定】段、原书条目的【近况】。全知识库地基。",
+      "summary": "作品世界书的全部条目：条目名常量、常驻 / 关键词 / 停用三种发送方式、各自的内容格式与读写方，总纲与原作后文参考的 scanDepth、总纲前缀、核心设定的【写作中确立的设定】段、原书条目的【近况】。全知识库地基。",
       "keywords": [
         "constants.js",
         "OUTLINE_KEY",
@@ -14,6 +14,10 @@
         "RECAP_TITLE",
         "REVIEW_TITLE_RE",
         "STYLE_TITLE",
+        "FORK_REF_KEY",
+        "FORK_REF_TITLE",
+        "isForkRefEntry",
+        "原作后文参考",
         "BUDGET_EXEMPT_TITLES",
         "ignoreBudget",
         "scanDepth",

@@ -1,6 +1,6 @@
 # 作品世界书的条目组成
 
-> 类别：book · 更新：2026-12-13 · 状态：已实现
+> 类别：book · 更新：2026-12-15 · 状态：已实现
 
 插件把一本小说的全部「长期记忆」放在酒馆的一本世界书（作品世界书）里，靠条目名（`comment`）、
 关键词（`key`）、是否常驻（`constant`）、是否停用（`disable`）四个字段区分条目的用途。
@@ -38,6 +38,7 @@
 | 人物 / 地点 / 组织等 | 无（`isLoreEntry` 判定） | 关键词触发 | 全名 + 独特别名 | 建书、定稿、收卷退役 | 酒馆按关键词调出；定稿时只发本章提到的 |
 | `〔本书设置〕` | `BOOK_RULES_TITLE` | **停用** | 无 | 建书、本书设置弹窗、体检、轻量开书 / 升级 | 插件在排纲、写正文、审稿时取各栏 |
 | `〔故事线〕` | `THREADS_TITLE` | **停用** | 无 | 建书、故事线弹窗、收卷、整理进总纲 | 插件在排纲、写正文、规划时取 |
+| `原作后文参考` | `FORK_REF_TITLE` + key `FORK_REF_KEY` | 关键词触发，`scanDepth: 1`、不递归、`ignoreBudget` | `【原作后文参考】` | 改走向「创建并绑定」（1.20.0） | 只在排纲 / 重排指令里有那一行标记时被酒馆调出（`index.js` 的 `hasForkRef` + `withPlanForkRef`）；作者停用它就不加标记 |
 | `原作文风样本` | `STYLE_TITLE` | 常驻 | 无 | 借设定开书勾了「带上原作文风」、续写 | 每次请求都发 |
 | `人设` | `PERSONA_TITLE` | 常驻 | 无 | 轻量开书 | 每次请求都发 |
 | `〔看点〕` | `LOOKS_TITLE` | 停用 | 无 | 轻量开书 | 轻量模式排批次时插件取用 |
@@ -136,7 +137,7 @@
    直接抛错要求重新生成（不是只跳过这一条）。这里的前两个名字是字符串字面量，不是常量；`lore.js` 的 `parseLoreResponse` 里 `'全书总纲'` 也是字面量。
 6. **`ignoreBudget` 只在新建时设**：`updateState` 只对新建的剧情状态设，已有条目不动（酒馆模板默认 false，分不清是没设过还是作者关的）。
    `applyClose` 新建 `前情提要` / `核心设定` 时**没有**设 `ignoreBudget`；老书要靠「世界书体检」的 `protectKeyEntries` 补上。
-7. **`isLoreEntry` 的排除名单和「插件条目」名单不止一份**：`lore.js` 的 `isLoreEntry`、`planning.js`、`overview-data.js`、
+7. **`isLoreEntry` 的排除名单和「插件条目」名单不止一份**（原作后文参考统一用 `constants.js` 的 `isForkRefEntry` 认，按名字或关键词）：`lore.js` 的 `isLoreEntry`、`planning.js`、`overview-data.js`、
    `wb-check.js` 的 `PLUGIN_TITLES` 各有一份。新增一种插件条目时要逐处加，否则它会被当成人物条目送去定稿更新、退役或体检分类。
 8. **`assertNovelBook`**：书里有条目名为 `通用正文写作规范` 的，判定为跨书共用的写作规范书而不是作品书，`findState` 直接抛错。
 

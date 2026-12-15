@@ -4,6 +4,8 @@ import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
 } from './world-state.js';
 import { OUTLINE_KEY, assertWritingChat, bindBook, nameCurrentChat } from './book-workflow.js';
+import { isForkRefEntry } from './constants.js';
+import { withPlanForkRef } from './chunking.js';
 import { showUsageDialog, watchMainUsage } from './usage.js';
 import { CHIPS_ID, PANEL_ID, buildChipBar, buildPanel } from './panel.js';
 import { switchMainProfile } from './llm.js';
@@ -207,6 +209,11 @@ function assertWritable(context, volume = readVolume(context)) {
     if (reason) throw new Error(`${reason}。`);
 }
 
+/** 「开续写卷」说明里章号从哪编：原作每卷重编章号时新卷从第 1 章编（见 continuation.js 创建并绑定） */
+function chapterFrom(continuation) {
+    return continuation.renumbered ? '原作每卷重编章号，新的一卷从第 1 章编' : `章号从第 ${(continuation.lastChapter ?? 0) + 1} 章起`;
+}
+
 function describeVolume(context, book, volume) {
     const blocked = blockedReason(context, book, volume);
     if (blocked) return { volume: blocked, volumeTone: 'warn' };
@@ -318,13 +325,13 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
         if (!volume.continuation.planned) {
             return { label: '整理续写方向', desc: '先在这里和 AI 定怎么改（输入框上方「规划提示词」有改走向专用的几步），再点这里把定下的新走向写进全书总纲', icon: 'fa-compass', action: openPlan };
         }
-        return { label: '开续写卷', desc: `新开一个对话从分岔点接着写（章号从第 ${(volume.continuation.lastChapter ?? 0) + 1} 章起），带上分岔点处的原文`, icon: 'fa-book-open', action: openContinuationVolume };
+        return { label: '开续写卷', desc: `新开一个对话从分岔点接着写（${chapterFrom(volume.continuation)}），带上分岔点处的原文`, icon: 'fa-book-open', action: openContinuationVolume };
     }
     if (volume.role === 'discussion' && volume.continuation) {
         if (!volume.continuation.planned) {
             return { label: '整理续写方向', desc: '先在这里和 AI 讨论想怎么续写，再点这里把定下的方向写进全书总纲', icon: 'fa-compass', action: openPlan };
         }
-        return { label: '开续写卷', desc: `新开一个对话接着原作写（章号从第 ${(volume.continuation.lastChapter ?? 0) + 1} 章起），带上原作结尾`, icon: 'fa-book-open', action: openContinuationVolume };
+        return { label: '开续写卷', desc: `新开一个对话接着原作写（${chapterFrom(volume.continuation)}），带上原作结尾`, icon: 'fa-book-open', action: openContinuationVolume };
     }
     if (volume.role === 'discussion') {
         return { label: '开第一卷', desc: '这是开书讨论的对话；新开一个对话作为第一卷，自动绑定作品世界书', icon: 'fa-book-open', action: openFirstVolume };
@@ -979,12 +986,30 @@ async function openOutline() {
  * 否则模型会从第 1 章排起，和原作的章号对不上，「写本章」也就取不到卡。
  */
 async function outlineTemplate(volume) {
-    return withChatExtra(withPlanThreads(withPlanRules(outlineBase(volume), await planRules()), await planThreads(), volume.volume), getPromptExtra(getContext(), 'outline'));
+    const base = withPlanForkRef(outlineBase(volume), await hasForkRef());
+    return withChatExtra(withPlanThreads(withPlanRules(base, await planRules()), await planThreads(), volume.volume), getPromptExtra(getContext(), 'outline'));
 }
 
 /** 回退后重排的指令：和开卷排纲一样带上本书设置和故事线 */
 async function replanTemplate(volume, from) {
-    return withPlanThreads(withPlanRules(replanPrompt(volume, from), await planRules()), await planThreads(), volume.volume);
+    const base = withPlanForkRef(replanPrompt(volume, from), await hasForkRef());
+    return withPlanThreads(withPlanRules(base, await planRules()), await planThreads(), volume.volume);
+}
+
+/**
+ * 改走向的书有没有「原作后文参考」条目（启用、有内容）：有才在排纲指令里加那一行标记，世界书按标记调出它。
+ * 作者在世界书里把它停用了，就当不要参考了，不加标记。读失败只当没有，不挡排纲。
+ */
+async function hasForkRef() {
+    const context = getContext();
+    const name = context.chatMetadata?.[METADATA_KEY];
+    if (!name) return false;
+    try {
+        const book = await readBook(context, name);
+        return Object.values(book?.entries ?? {}).some(entry => isForkRefEntry(entry) && !entry.disable && String(entry.content ?? '').trim());
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -1130,12 +1155,13 @@ function outlineBase(volume) {
 
 let continuationOpen = false;
 
-async function openContinuation() {
+/** preset：从改编原作转过来时带的书和用途（{ purpose, title, text, charset }）；面板按钮点开时没有 */
+async function openContinuation({ preset = null } = {}) {
     if (continuationOpen) return;
     continuationOpen = true;
     try {
         activeChat(getContext());
-        await showContinuationDialog({ getContext, notice, onInsert: (text, options) => insertMain(text, options) });
+        await showContinuationDialog({ getContext, notice, preset, onInsert: (text, options) => insertMain(text, options) });
     } catch (error) {
         notice(error.message || '无法打开续写。', 'error');
     } finally {
@@ -1217,12 +1243,37 @@ async function openSpice() {
     if (spiceOpen) return;
     spiceOpen = true;
     try {
-        await showSpiceDialog({ getContext, notice });
+        await showSpiceDialog({ getContext, notice, onFork: preset => forkFromSpice(preset) });
     } catch (error) {
         notice(error.message || '无法打开原作加料。', 'error');
     } finally {
         spiceOpen = false;
     }
+}
+
+/**
+ * 改编原作里那句话是要改后面的走向：转到续写弹窗的「从中间改走向」，带上已经导入的这本书。
+ * 改走向会在当前对话里建书、讨论，所以当前对话已经属于某部作品或者聊过天时，先新开一个对话。
+ */
+async function forkFromSpice(preset) {
+    try {
+        const context = getContext();
+        activeChat(context);
+        let fresh = !context.chat?.some(message => message.is_user);
+        try {
+            assertFreshChat(context);
+        } catch {
+            fresh = false;
+        }
+        if (!fresh) {
+            await context.saveChat();
+            await doNewChat();
+        }
+    } catch (error) {
+        notice(`没能新开对话（${error.message || error}）。请自己新开一个对话，点面板上的「续写已有小说」，用途选「从中间改走向」。`, 'error');
+        return;
+    }
+    await openContinuation({ preset: { ...preset, purpose: 'fork' } });
 }
 
 let closingOpen = false;

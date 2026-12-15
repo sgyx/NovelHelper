@@ -23,6 +23,9 @@ import {
     mapPercent, markEdits, parseTriage, resultTrouble, retryNudge, scanSpot, triageBatches, triageRequest,
 } from './spice-batch.js';
 import {
+    PROBE_INSTRUCTIONS, PROBE_LEAD, PROBE_REMINDER, ROUTE_WORDS_INSTRUCTIONS, parseRouteWords, probeRequest, routeAdvice, wordCounts,
+} from './spice-route.js';
+import {
     DEFAULT_STEPS, PLAN_FORMAT, PLAN_INSTRUCTIONS, PLAN_LEAD, PLAN_MARKERS, PLAN_REMINDER, groupBlock, groupGate, groupMembers, groupSpot, groupStale,
     meetings, parsePlan, planRequest, sampleMeetings,
 } from './spice-group.js';
@@ -95,17 +98,43 @@ function emptyJob(hash, title, charset, chars) {
     };
 }
 
-export async function showSpiceDialog({ getContext, notice }) {
+/**
+ * onFork({ title, text, charset })：要改后面的走向时，关掉这里、打开续写弹窗的「从中间改走向」（已经选好用途、带上这本书）。
+ * 由 index.js 传进来：这边不直接引 continuation.js，两个弹窗都是模态的，要先关一个再开另一个。
+ */
+export async function showSpiceDialog({ getContext, notice, onFork = null }) {
     const root = el('section', 'novel-workflow-archive');
     root.innerHTML = `
-        <h3>原作加料</h3>
-        <p class="novel-workflow-hint">在写完的书上加内容，原文其余部分一字不动。长篇：在这里翻到要加的地方、点中一段，就在那一段后面写（也可以按词扫描出一笔带过的场面，比如一入洞房就跳到第二天）；每处只发前后几千字，外加涉及人物在前文里的原文摘录，几百万字的书也不用整本补档。短篇：整本发给模型加情节，也可以从某处起改走向。每处写完逐条看过、勾选后导出成「加料版」txt。原文和进度只存在这个浏览器里。</p>
+        <h3>改编原作</h3>
+        <p class="novel-workflow-hint">改写完的书。原文其余部分一字不动的（补一处、成批补一类略写的场面、加一条暗线）在这里做：每处只发前后几千字和涉及人物的原文摘录，几百万字的书也不用整本补档，写完逐条看过、勾选后导出成「加料版」txt。从某处起后面要重新写的（改结局、某件大事换个结果），转到「续写已有小说」的「从中间改走向」。导入后在「想怎么改」里说一句，插件帮你找地方、选做法。原文和进度只存在这个浏览器里。</p>
         <div data-resume></div>
         <div class="novel-workflow-section">
             <h4>第一步：导入原作</h4>
             <label>书名<input data-title class="text_pole"></label>
             <div class="novel-workflow-route-row">原作 txt<button data-pick-file type="button" class="menu_button">选择 txt 文件…</button><input data-file type="file" accept=".txt,text/plain" hidden></div>
             <span data-info class="novel-workflow-hint"></span>
+        </div>
+        <div class="novel-workflow-section" data-route-box hidden>
+            <h4>想怎么改</h4>
+            <p class="novel-workflow-hint">一句话说想改什么，插件帮你在书里找到地方，再告诉你用哪种做法。已经知道怎么做的，直接点最下面的按钮。</p>
+            <textarea data-route-want class="text_pole" rows="2" placeholder="例：林风和苏晴洞房那一晚写细一点 ／ 书里一笔带过的打斗都写出来 ／ 让赵虎最后没死"></textarea>
+            <div class="novel-workflow-find">
+                <button data-route-words type="button" class="menu_button" title="一次很短的请求（用第二步选的模型）：从这句话里挑出书里搜得到的人名、事件词">让模型挑要搜的词</button>
+                <input data-route-query class="text_pole novel-workflow-grow" placeholder="要搜的词：人名、地名、事件，空格分开（也可以自己填）">
+                <button data-route-find type="button" class="menu_button">在书里找</button>
+            </div>
+            <span data-route-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
+            <div data-route-advice></div>
+            <div class="novel-workflow-actions">
+                <span class="novel-workflow-hint">直接选做法：</span>
+                <button data-go-one type="button" class="menu_button" title="到第三步自己翻正文、搜词，点中一段写">补 / 改一处</button>
+                <button data-go-scan type="button" class="menu_button" title="按词扫描全书，把一笔带过的同一类场面成批补上">把一类略写的场面都补上</button>
+                <button data-go-group type="button" class="menu_button" title="在几处空档里插入一串按顺序推进的戏">加一条暗线</button>
+                <button data-go-fork type="button" class="menu_button" title="从某处起后面重新写：转到「续写已有小说」的「从中间改走向」">改走向、改结局</button>
+                <button data-probe type="button" class="menu_button" title="用第二步选的模型和预设，按上面那句话试写两百字：先看会不会被拦，不进队列、不存">试写两百字</button>
+            </div>
+            <span data-probe-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
+            <pre data-probe-out class="novel-workflow-diff" hidden></pre>
         </div>
         <div class="novel-workflow-section" data-need-book hidden>
             <h4>第二步：要求</h4>
@@ -189,7 +218,7 @@ export async function showSpiceDialog({ getContext, notice }) {
             <details data-group-box>
                 <summary>或者：加一条暗线（几场按顺序推进的戏）</summary>
                 <p class="novel-workflow-hint">原文基本不动，在几处空档里插入一串有先后进展的戏（例：两人私下早有情意，几次独处一步步走近）。插件在本地找这几个人同时出现的地方，模型从里面挑几处、排出每处推进到哪一步，你看过、改过再一处处写。</p>
-                <p class="novel-workflow-hint" data-tone="warn">先说清楚：原文其余部分一字不动，所以原文里的其他人到结尾都不会知道这件事，原文后面接不住的事也不能发生；插件不保证全书没有矛盾。要让这件事公开、要改后面的走向，用「续写已有小说」从那一章截断后往下写。</p>
+                <p class="novel-workflow-hint" data-tone="warn">先说清楚：原文其余部分一字不动，所以原文里的其他人到结尾都不会知道这件事，原文后面接不住的事也不能发生；插件不保证全书没有矛盾。要让这件事公开、要改后面的走向，点上面的「改走向、改结局」。</p>
                 <label>这条暗线是什么 <span class="novel-workflow-hint">从什么状态开始、最后走到哪</span>
                     <textarea data-group-want class="text_pole" rows="3" placeholder="例：林风和苏晴早有情意，几次独处一步步走近，最后私下定了终身，但到结尾谁也没说破。"></textarea></label>
                 <div class="novel-workflow-find">
@@ -302,7 +331,8 @@ export async function showSpiceDialog({ getContext, notice }) {
     const groupsBox = $('[data-groups]');
     const buttons = Object.fromEntries(['scan', 'add-picked', 'add-chapter', 'run', 'pause', 'whole-run', 'whole-pause', 'export', 'export-changes', 'export-list',
         'find-run', 'jump', 'read-start', 'read-last', 'reader-close', 'reader-prev', 'reader-next', 'pick-run', 'pick-add', 'pick-more', 'pick-delete',
-        'run-try', 'pick-all', 'triage', 'triage-stop', 'group-find', 'group-plan', 'group-stop', 'group-add']
+        'run-try', 'pick-all', 'triage', 'triage-stop', 'group-find', 'group-plan', 'group-stop', 'group-add',
+        'route-words', 'route-find', 'go-one', 'go-scan', 'go-group', 'go-fork', 'probe']
         .map(name => [name, $(`[data-${name}]`)]));
 
     let text = '';
@@ -333,11 +363,19 @@ export async function showSpiceDialog({ getContext, notice }) {
     let stopRequested = false;
     let controller = null;
     let saveTimer = null;
+    // 第一屏提词、试写的短请求正在跑：不算 running（不挡关弹窗，回来写到关掉的弹窗上也不碍事），只防重复点
+    let routing = false;
+    const routeWant = $('[data-route-want]');
+    const routeQuery = $('[data-route-query]');
+    const routeStatus = $('[data-route-status]');
+    const routeAdviceBox = $('[data-route-advice]');
+    const probeStatus = $('[data-probe-status]');
+    const probeOut = $('[data-probe-out]');
 
     const picker = buildRoutePicker(getContext, ['spice'], { busy: () => running, onChange: () => refresh() });
     $('[data-picker]').append(picker.root);
 
-    const { Popup, POPUP_TYPE } = getContext();
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = getContext();
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
         wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
         onClosing: () => {
@@ -392,6 +430,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         job.mode = mode();
         job.whole.want = wholeWant.value;
         job.whole.reroute = rerouteBox.checked;
+        job.route = { want: routeWant.value, query: routeQuery.value };
         const draft = groupDraft();
         draft.want = groupWant.value;
         draft.names = groupNames.value;
@@ -399,9 +438,10 @@ export async function showSpiceDialog({ getContext, notice }) {
         draft.setting = groupSetting.value;
         scheduleSave();
     }
-    for (const field of [titleInput, wantInput, namesInput, sceneInput, skipInput, strongInput, wholeWant, groupWant, groupNames, groupSteps, groupSetting]) {
+    for (const field of [titleInput, wantInput, namesInput, sceneInput, skipInput, strongInput, wholeWant, groupWant, groupNames, groupSteps, groupSetting, routeWant, routeQuery]) {
         field.addEventListener('input', syncForm);
     }
+    routeWant.addEventListener('input', () => refresh());
 
     /** 暗线的草稿：还没加进队列的那一组（找到的地方、模型排的阶段）。存在进度里：排阶段花了一次请求，关了弹窗不能丢 */
     function groupDraft() {
@@ -428,6 +468,11 @@ export async function showSpiceDialog({ getContext, notice }) {
         const hasBook = Boolean(job && text);
         const whole = mode() === 'whole';
         $('[data-need-book]').hidden = !hasBook;
+        $('[data-route-box]').hidden = !hasBook;
+        buttons['route-words'].disabled = running || routing || !routeWant.value.trim();
+        buttons['route-find'].disabled = running || routing;
+        buttons.probe.disabled = running || routing;
+        buttons['go-fork'].hidden = !onFork;
         $('[data-spots-box]').hidden = !hasBook || whole;
         $('[data-queue-box]').hidden = !hasBook || whole || !job.spots.length;
         $('[data-whole-box]').hidden = !hasBook || !whole;
@@ -438,7 +483,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         wholeRadio.disabled = running || !hasBook || !wholeAllowed();
         $('[data-whole-hint]').textContent = !hasBook ? '' : wholeAllowed()
             ? `这本 ${wan(text.length)} 字，可以整本发（整本上限按当前模型约 ${wan(limit)} 字）。长一点的书整本发容易漏看细节，只是加几处场面的话逐处更准。`
-            : `这本 ${wan(text.length)} 字，超过整本一次能发的约 ${wan(limit)} 字，只能逐处加料。想从某处起改走向，用「续写已有小说」里的「只用到 __ 为止」截断后续写。`;
+            : `这本 ${wan(text.length)} 字，超过整本一次能发的约 ${wan(limit)} 字，只能逐处加料。想从某处起改走向，点上面的「改走向、改结局」。`;
         for (const radio of root.querySelectorAll('input[name="nws-mode"]')) radio.disabled ||= running;
         buttons.scan.disabled = running;
         buttons['pick-all'].disabled = buttons.triage.disabled = running || !candidates.length;
@@ -499,6 +544,12 @@ export async function showSpiceDialog({ getContext, notice }) {
         triageStatus.textContent = '';
         wholeWant.value = saved.whole?.want ?? '';
         rerouteBox.checked = Boolean(saved.whole?.reroute);
+        routeWant.value = saved.route?.want ?? '';
+        routeQuery.value = saved.route?.query ?? '';
+        routeStatus.textContent = '';
+        routeAdviceBox.replaceChildren();
+        probeStatus.textContent = '';
+        probeOut.hidden = true;
         const radio = root.querySelector(`input[name="nws-mode"][value="${saved.mode === 'whole' ? 'whole' : 'spots'}"]`);
         radio.checked = true;
         candidates = [];
@@ -1450,6 +1501,195 @@ export async function showSpiceDialog({ getContext, notice }) {
             ? `${parts.join('；')}。点一条到正文里看。`
             : '没找到。换个词试试（两个词是要求同时出现在一段里或相邻几段），或者按百分比跳过去翻。';
     }
+    /* ---- 第一屏：想怎么改，一句话 ---- */
+
+    function useSpots() {
+        root.querySelector('input[name="nws-mode"][value="spots"]').checked = true;
+        syncForm();
+        refresh();
+    }
+
+    /** 「就在这里改」：翻到那一段、替作者选中，要求先填上那句话，作者改两句就能写 */
+    function hereAt(item, words) {
+        useSpots();
+        openReader(item.pos, words);
+        pickedPara = pickedEnd = paraAt(paraIndex, item.pos);
+        extending = false;
+        if (!pickWant.value.trim()) pickWant.value = routeWant.value.trim();
+        showPick();
+        pickBox.scrollIntoView({ block: 'nearest' });
+    }
+
+    function adviceButton(label, onClick, title = '') {
+        const node = el('button', 'menu_button', label);
+        node.type = 'button';
+        if (title) node.title = title;
+        node.addEventListener('click', onClick);
+        return node;
+    }
+
+    /** 一处命中：章名 · 百分比 + 前后的原文 + 「就在这里改」 */
+    function hitRow(item, words, extra = '') {
+        const row = el('div', 'novel-workflow-hit');
+        row.append(el('span', '', `${item.title ? `${item.title} · ` : ''}全书 ${item.percent}%${extra}`), el('span', 'novel-workflow-hint', item.snippet));
+        row.append(adviceButton('就在这里改', () => hereAt(item, words)));
+        return row;
+    }
+
+    /** 关掉这里再转过去：两个弹窗都是模态的，叠着开会把续写弹窗压在下面 */
+    async function goFork() {
+        if (!onFork || !text || running) return;
+        const preset = { title: titleInput.value.trim() || job?.title || '', text, charset: job?.charset ?? '' };
+        await saveJob();
+        await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        void onFork(preset);
+    }
+
+    function runRoute() {
+        routeAdviceBox.replaceChildren();
+        let words = [...new Set(routeQuery.value.split(/\s+/).filter(Boolean))];
+        if (!words.length || !paraIndex) {
+            routeStatus.textContent = '先填要搜的词（书里的人名、事件），或者点「让模型挑要搜的词」。';
+            return;
+        }
+        const counts = wordCounts(text, words);
+        routeStatus.textContent = counts.map(item => `「${item.word}」${item.count}${item.capped ? '+' : ''} 处`).join(' · ');
+        // 搜不到的词不拿去要求「同时出现」：不然一个错词就让整个搜索落空
+        const found = counts.filter(item => item.count).map(item => item.word);
+        if (found.length && found.length < words.length) words = found;
+        let result = searchBook(text, paraIndex, sections, words.join(' '));
+        // 几个词凑不到同一段（或相邻几段）时，退回最少见的那个词自己找
+        if (!result.total && words.length > 1) {
+            const rarest = counts.filter(item => item.count).sort((a, b) => a.count - b.count)[0]?.word;
+            if (rarest) {
+                result = searchBook(text, paraIndex, sections, rarest);
+                if (result.total) routeStatus.textContent += `。这几个词没有在同一处一起出现，下面按「${rarest}」找的`;
+                words = [rarest];
+            }
+        }
+        const advice = routeAdvice({ sentence: routeWant.value, hits: result.hits, total: result.total, textLength: text.length });
+        const box = routeAdviceBox;
+        if (advice.reroute) {
+            const tip = el('p', 'novel-workflow-hint');
+            tip.dataset.tone = 'warn';
+            tip.textContent = '这句话像是要改后面的走向（结局、谁死谁活、谁赢谁输）：这种改动原文其余部分不可能一字不动，'
+                + (onFork ? '用「从中间改走向」：定一个分岔点，之前的原作做成世界书，之后参考原作重新写。' : '用面板上「续写已有小说」里的「从中间改走向」。');
+            box.append(tip);
+            if (onFork) box.append(adviceButton('去改走向', () => void goFork(), '关掉这里，打开「续写已有小说」，已经选好「从中间改走向」、带上这本书'));
+        }
+        if (advice.kind === 'none') {
+            box.append(el('p', 'novel-workflow-hint', '书里没找到这几个词：换个叫法（别称、关键物件）再找，或者点「补 / 改一处」自己翻正文、按百分比跳。'));
+            refresh();
+            return;
+        }
+        if (advice.kind === 'here') {
+            box.append(el('p', 'novel-workflow-hint', advice.reroute
+                ? `想改的事在这${advice.clusters.length === 1 ? '里' : ' 2 处'}。只是改这一场戏、后面不动的话，点「就在这里改」：`
+                : `集中在 ${advice.clusters.length} 处。点「就在这里改」，会翻到那一段、替你选中，要求也填好了：`));
+            for (const cluster of advice.clusters) box.append(hitRow(cluster.first, result.words, cluster.hits.length > 1 ? `（这一带 ${cluster.hits.length} 处）` : ''));
+            refresh();
+            return;
+        }
+        const many = result.capped || result.total > result.hits.length ? `${result.total} 处以上` : `${result.total} 处`;
+        box.append(el('p', 'novel-workflow-hint', `散在全书 ${many}（至少 ${advice.clusters.length} 个地方），不是改一处的事。看你想怎么改：`));
+        const ways = el('div', 'novel-workflow-actions');
+        ways.append(adviceButton('每一处的同一类场面都补上', () => goScan(), '按词扫描全书，一笔带过的地方成批补'));
+        if (words.length >= 2) ways.append(adviceButton('在这些地方推进一条暗线', () => goGroup(words), '几个人好几处一起出现：在这些地方按顺序推进一条线'));
+        box.append(ways);
+        const list = el('details');
+        list.append(el('summary', '', `只改其中一处：列出前 ${Math.min(advice.clusters.length, 12)} 个地方`));
+        for (const cluster of advice.clusters.slice(0, 12)) list.append(hitRow(cluster.first, result.words));
+        box.append(list);
+        refresh();
+    }
+
+    function goScan() {
+        useSpots();
+        const scan = $('[data-scan-box]');
+        scan.open = true;
+        scan.scrollIntoView({ block: 'nearest' });
+    }
+
+    function goGroup(words = []) {
+        useSpots();
+        const group = $('[data-group-box]');
+        group.open = true;
+        if (words.length && !groupNames.value.trim()) groupNames.value = words.join(' ');
+        if (!groupWant.value.trim()) groupWant.value = routeWant.value.trim();
+        syncForm();
+        group.scrollIntoView({ block: 'nearest' });
+    }
+
+    buttons['route-find'].addEventListener('click', runRoute);
+    buttons['route-words'].addEventListener('click', async () => {
+        const sentence = routeWant.value.trim();
+        if (!sentence || routing) return;
+        routing = true;
+        refresh();
+        routeStatus.textContent = '正在从这句话里挑要搜的词…';
+        try {
+            const words = parseRouteWords(await runTask(getContext(), 'spice', { promptId: 'spiceRoute',
+                system: ROUTE_WORDS_INSTRUCTIONS, user: sentence, format: '只输出这些词，用空格隔开。' }));
+            if (!words.length) {
+                routeStatus.textContent = '模型没挑出词：自己在旁边填几个书里的人名、事件词再点「在书里找」。';
+                return;
+            }
+            routeQuery.value = words.join(' ');
+            syncForm();
+            runRoute();
+        } catch (error) {
+            routeStatus.textContent = `没挑成（${error.message || error}）：自己在旁边填几个书里的人名、事件词再点「在书里找」。`;
+        } finally {
+            routing = false;
+            refresh();
+        }
+    });
+    buttons['go-one'].addEventListener('click', () => {
+        useSpots();
+        findInput.focus();
+        if (!findInput.value.trim() && routeQuery.value.trim()) findInput.value = routeQuery.value.trim();
+        $('[data-spots-box]').scrollIntoView({ block: 'nearest' });
+    });
+    buttons['go-scan'].addEventListener('click', () => goScan());
+    buttons['go-group'].addEventListener('click', () => goGroup());
+    buttons['go-fork'].addEventListener('click', () => void goFork());
+    buttons.probe.addEventListener('click', async () => {
+        if (routing || !paraIndex?.count) return;
+        routing = true;
+        refresh();
+        probeOut.hidden = true;
+        probeStatus.dataset.tone = '';
+        probeStatus.textContent = '正在试写两百字…';
+        try {
+            // 原文取选中的那一段（没选就取全书中间）往前一千多字：和正式写时一样带着原文，被拦的情况才像
+            const para = pickedPara >= 0 ? pickedEnd : paraAt(paraIndex, Math.floor(text.length / 2));
+            const end = paraIndex.ends[para];
+            const excerpt = text.slice(Math.max(0, end - 1500), end);
+            const want = routeWant.value.trim() || wantInput.value.trim();
+            const reply = String(await runTask(getContext(), 'spice', { system: PROBE_INSTRUCTIONS, user: probeRequest({ title: titleInput.value.trim(), want, excerpt }), lead: PROBE_LEAD, reminder: PROBE_REMINDER })).trim();
+            probeOut.textContent = reply.slice(0, 600) + (reply.length > 600 ? '…' : '');
+            probeOut.hidden = !reply;
+            probeStatus.textContent = reply ? `没被拦，写了 ${reply.length} 字（下面是开头）。看看尺度和文风合不合适，再去正式写。` : '模型回了空：可能被悄悄拦了，换个模型或预设再试。';
+        } catch (error) {
+            const message = error.message || String(error);
+            probeStatus.dataset.tone = 'warn';
+            probeStatus.textContent = isBlockedError(message)
+                ? `被拦了（${message}）：在第二步换一个模型，或者在「预设条目与回复长度」里改预设，再试一次。正式写的时候也会一样被拦。`
+                : `试写失败：${message}`;
+        } finally {
+            routing = false;
+            refresh();
+        }
+    });
+    for (const input of [routeQuery]) {
+        input.addEventListener('keydown', event => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            event.stopPropagation();
+            runRoute();
+        });
+    }
+
     buttons['find-run'].addEventListener('click', runFind);
     buttons.jump.addEventListener('click', () => {
         if (percentInput.value.trim() === '') return;

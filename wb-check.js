@@ -11,7 +11,7 @@
 //
 // 纯逻辑，不碰酒馆接口，方便单独测试；弹窗在 wb-check-dialog.js。
 
-import { BUDGET_EXEMPT_TITLES, OUTLINE_KEY, STYLE_TITLE } from './constants.js';
+import { BUDGET_EXEMPT_TITLES, FORK_REF_KEY, OUTLINE_KEY, STYLE_TITLE } from './constants.js';
 import { BOOK_RULES_TITLE, isRulesTitle } from './book-rules.js';
 import { THREADS_TITLE } from './threads.js';
 import { LOOKS_TITLE } from './light.js';
@@ -342,7 +342,7 @@ export function readSource(content) {
 /** 插件自己管的条目（剧情状态、总纲、本书设置……），体检不碰 */
 export function isPluginEntry(entry) {
     const title = titleOf(entry);
-    return PLUGIN_TITLES.has(title) || /^第.+卷回顾$/.test(title) || (Array.isArray(entry?.key) && entry.key.includes('【全书总纲】'));
+    return PLUGIN_TITLES.has(title) || /^第.+卷回顾$/.test(title) || (Array.isArray(entry?.key) && (entry.key.includes('【全书总纲】') || entry.key.includes(FORK_REF_KEY)));
 }
 
 /**
@@ -381,7 +381,7 @@ export function protectKeyEntries(book) {
     let changed = 0;
     for (const entry of Object.values(book?.entries ?? {})) {
         const title = titleOf(entry);
-        const key = BUDGET_EXEMPT_TITLES.includes(title) || (Array.isArray(entry?.key) && entry.key.includes('【全书总纲】'));
+        const key = BUDGET_EXEMPT_TITLES.includes(title) || (Array.isArray(entry?.key) && (entry.key.includes('【全书总纲】') || entry.key.includes(FORK_REF_KEY)));
         if (key && !entry.disable && !entry.ignoreBudget) {
             entry.ignoreBudget = true;
             changed++;
