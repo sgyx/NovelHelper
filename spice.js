@@ -483,7 +483,7 @@ export function paragraphStyle(text) {
     return { indent, sep: breaks && blank / breaks > 0.5 ? '\n\n' : '\n' };
 }
 
-function paragraphsOf(content) {
+export function paragraphsOf(content) {
     return String(content ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => line.trim()).filter(Boolean);
 }
 
@@ -520,18 +520,29 @@ export function editFor(text, patch, { style = paragraphStyle(text), index } = {
         start = found.start;
         end = text.length;
     }
+    const placed = layoutEdit(text, { start, end, type: patch.type }, lines, style);
+    return { ...placed, removed: placed.end - placed.start, count: found.count, snapped };
+}
+
+/**
+ * 位置已经确定（start、end 相对 text）时，把新内容排成一处改动 { start, end, insert, added }。
+ * 从 editFor 里拆出来：作者自己点中位置的那条路（spice-pick.js）不经过「找原句」，但段落怎么接要和补丁完全一样，
+ * 两处各写一份的话，缩进和空行的处理迟早会对不上。
+ * 替换时 start 要落在段首缩进之后（缩进留在原文里），不然换完这一段就没缩进了。
+ */
+export function layoutEdit(text, { start, end, type }, lines, style) {
     const lineStart = text.lastIndexOf('\n', start - 1) + 1;
     const atParaStart = !text.slice(lineStart, start).trim();
     const lineEnd = text.indexOf('\n', end) < 0 ? text.length : text.indexOf('\n', end);
     const atParaEnd = !text.slice(end, lineEnd).trim();
     // 插在段末：越过段末的空白（原文常带行尾空格）再插，新段落前面就不会挂着几个空格
-    if (patch.type === 'insert' && atParaEnd) start = end = lineEnd;
+    if (type === 'insert' && atParaEnd) start = end = lineEnd;
     const joiner = style.sep + style.indent;
     const body = lines.join(joiner);
-    let insert = (atParaStart && patch.type !== 'insert' ? '' : joiner) + body;
-    if (patch.type === 'reroute') insert += '\n';
+    let insert = (atParaStart && type !== 'insert' ? '' : joiner) + body;
+    if (type === 'reroute') insert += '\n';
     else if (!atParaEnd) insert += joiner;
-    return { start, end, insert, removed: end - start, added: body.replace(/\s/g, '').length, count: found.count, snapped };
+    return { start, end, insert, added: body.replace(/\s/g, '').length };
 }
 
 // 替换掉的原文超过这么多字，默认不勾：提示词要求只换一笔带过的一两句，换掉大段多半是模型在重写原文

@@ -48,7 +48,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | 规划 | `outline-patch.js`、`planning.js`、`plan-dialog.js`、`plan-import.js`、`plan-prompts.js` | ✅ 纯逻辑部分 |
 | 每卷流程 | `volume.js`、`wordcount.js`、`length-calibration.js`、`archive-tail.js`、`discussion.js`、`review.js`、`evidence.js`、`finalize.js` | ✅ 纯逻辑部分 |
 | 收卷回退 | `closing.js`、`volume-close.js`、`autopilot.js` + `autopilot-logic.js`、`rollback.js`、`rewrite.js`、`history.js`、`snapshot.js` | ✅ `*-logic` / 纯函数 |
-| 续写加料 | `continuation.js`、`chunking.js`、`spice.js`、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
+| 续写加料 | `continuation.js`、`chunking.js`、`spice.js`、`spice-pick.js`、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
 | 轻量与体检 | `light.js`、`wb-check.js` 及各自的 `*-dialog.js` | ✅ 纯逻辑部分 |
 
 全部 74 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
@@ -89,6 +89,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `backup-data.js` 的 `relatedBookNames` | 前缀里的「·」不能省；新持久数据放到 `books` 以外或 IndexedDB，整本备份不带，换电脑静默丢失 |
 | `chunking.js` 的 `findChapters` / `makeChunks` | 章节识别五处共用；切段必须首尾相接不丢字 |
 | `spice.js` 的 `resolvePatches` | 逐处加料必须传 `offset: region.start`，漏了改动落到全书开头附近，不报错 |
+| `spice-pick.js` 的位置与 `spice-dialog.js` 的 `JOB_VERSION` | 作者点的位置存原文偏移（`spot.at`），不存段号：分段规则改了偏移照样对，段号就全错。加进度字段不要升 `JOB_VERSION`，`openBook` 遇到版本不对的进度会用空进度盖掉 |
 | `book-rules.js` 的 `parseRules`、`threads.js` 的 `statusOf` | 解析规则防误吞；状态判成「已了结」的线不再发给模型，否定词靠 `NOT_YET_RE` 先去掉 |
 | 字数校准（`length-calibration.js` + `volume.js` 的 `withLengthSamples`） | 可选功能，总开关 `lengthCalibrationOn` 默认关，用到折扣的地方都要过它（`activeFactor`）；只改告诉写作模型的字数；审稿、面板、定稿、改稿必须用真实目标。推进进度的每条路都要记样本，漏一处那条路上折扣不动；样本只认写本章指令写出来的版本（`draftChapterTexts`），认成审稿改稿或压缩稿会拉偏；超长看最近 3 章平均、一次最多动 10 个点（1.13.0 单章一步到位来回跳过）；写短重写只在自动调整开着、正打折扣时触发，自动写本卷每章只重写一次（`lengthRewrites`） |
 | `wb-check.js` 的 `PLUGIN_TITLES` / `IMPORTED_FIELD` | 漏登记的插件条目会被体检停用或删掉；原书条目必须靠条目上的标记识别 |

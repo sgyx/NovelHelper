@@ -1056,3 +1056,125 @@
     cursor: pointer;
     opacity: 0.8;
 }
+
+/* ---- 原作加料 · 自己找位置 ---- */
+
+/* 一行里放输入框和按钮。弹窗里的输入框默认占满整行（见上面 .novel-workflow-archive input 那条），
+   这里要并排，所以带上外层 class 把宽度压回去 */
+.novel-workflow-archive .novel-workflow-find {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.novel-workflow-archive .novel-workflow-find label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.novel-workflow-archive .novel-workflow-find input.novel-workflow-grow {
+    flex: 1 1 12rem;
+    width: auto;
+    margin-top: 0;
+}
+
+.novel-workflow-archive .novel-workflow-find input.novel-workflow-narrow {
+    width: 5.5rem;
+    margin-top: 0;
+}
+
+/* 搜索结果：每条一个按钮，章名和摘句分两行，手机上不会挤成一团 */
+.novel-workflow-hits {
+    max-height: 16rem;
+}
+
+.novel-workflow-hit {
+    display: grid;
+    gap: 0.1rem;
+    padding: 0.3rem 0.4rem;
+    border: 0;
+    border-bottom: 1px dashed var(--SmartThemeBorderColor);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.novel-workflow-hit:hover,
+.novel-workflow-hit:focus-visible {
+    background-color: var(--black30a);
+}
+
+.novel-workflow-reader-box {
+    display: grid;
+    gap: 0.4rem;
+}
+
+/* 正文只在这个框里滚动：高度留给一屏左右，下面的确认条不用滚出去就看得到。
+   position: relative 是给脚本用的：段落的 offsetTop 要相对这个框算 */
+.novel-workflow-reader {
+    position: relative;
+    display: grid;
+    gap: 0.3rem;
+    max-height: min(50vh, 28rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.4rem 0.3rem;
+    border-radius: 4px;
+    background-color: var(--black30a);
+    line-height: 1.75;
+}
+
+.novel-workflow-archive .novel-workflow-reader p {
+    margin: 0;
+    padding: 0.1rem 0.5rem;
+    border-inline-start: 3px solid transparent;
+    text-indent: 2em;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.novel-workflow-reader p:hover {
+    background-color: rgba(128, 128, 128, 0.14);
+}
+
+.novel-workflow-archive .novel-workflow-reader p[data-head] {
+    text-indent: 0;
+    font-weight: bold;
+    padding-top: 0.5rem;
+}
+
+.novel-workflow-reader p[data-hit] {
+    background-color: rgba(128, 128, 128, 0.12);
+}
+
+/* 队列里已经有的段：待写的虚线，写好的实线 */
+.novel-workflow-archive .novel-workflow-reader p[data-queued] {
+    border-inline-start: 3px dashed var(--SmartThemeEmColor);
+}
+
+.novel-workflow-archive .novel-workflow-reader p[data-queued="done"] {
+    border-inline-start-style: solid;
+}
+
+.novel-workflow-archive .novel-workflow-reader p[data-picked] {
+    border-inline-start: 3px solid var(--SmartThemeQuoteColor);
+    background-color: rgba(128, 128, 128, 0.22);
+}
+
+.novel-workflow-pick {
+    display: grid;
+    gap: 0.4rem;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--SmartThemeQuoteColor);
+    border-radius: 5px;
+}
+
+/* 点中位置写出来的是一整段正文，要在预览里通读，框比普通补丁的高 */
+.novel-workflow-archive pre.novel-workflow-diff-tall {
+    max-height: min(60vh, 36rem);
+    line-height: 1.7;
+}
