@@ -11,7 +11,7 @@ import { LORE_INSTRUCTIONS } from './lore.js';
 import { closeInstructions, RETIRE_INSTRUCTIONS } from './volume-close.js';
 import { LOOKUP_INSTRUCTIONS } from './recall.js';
 import { planExtendInstructions } from './planning.js';
-import { CHUNK_INSTRUCTIONS, PLAN_INSTRUCTIONS, borrowInstructions, continueBuildInstructions } from './chunking.js';
+import { CHUNK_INSTRUCTIONS, FORK_PLAN_NOTE, PLAN_INSTRUCTIONS, borrowInstructions, continueBuildInstructions, forkAfterInstructions } from './chunking.js';
 import { recapInstructions, rewindInstructions } from './rewind.js';
 import { CLOSE_THREADS_INSTRUCTIONS, EXTRACT_THREADS_INSTRUCTIONS } from './threads.js';
 
@@ -42,8 +42,9 @@ function defaultText(context, id) {
         plan: () => `（以已写完 2 卷为例）\n${planExtendInstructions(2, { earlier: true, patch: true })}`,
         continueChunk: () => CHUNK_INSTRUCTIONS,
         continueBuild: () => continueBuildInstructions(limit('recapLimit'), limit('stateLimit')),
-        continuePlan: () => PLAN_INSTRUCTIONS,
+        continuePlan: () => `${PLAN_INSTRUCTIONS}\n\n（改走向的讨论另外加上）\n${FORK_PLAN_NOTE}`,
         borrowBuild: () => borrowInstructions(),
+        forkAfter: () => forkAfterInstructions(),
         rewind: () => rewindInstructions(limit('stateLimit'), limit('recapLimit'), true),
         recap: () => recapInstructions(limit('recapLimit')),
     };

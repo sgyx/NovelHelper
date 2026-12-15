@@ -124,7 +124,7 @@
 
 - 后台任务：`withSystemExtra` 接在系统说明末尾，前缀「【作者的附加要求】……和上面冲突时以这里为准；但输出格式仍严格按上面的要求……」。
 - 聊天指令：`withChatExtra` 插在第一个 `\n\n【` 之前（作者要填的栏目前面），找不到就接在最后。
-- `promptId` 默认等于路由 id；同一路由下有几种请求时各传各的（`buildBook` 路由下有 `digest`、`buildBook`、`continueBuild`、`borrowBuild`……），要求才不会串。
+- `promptId` 默认等于路由 id；同一路由下有几种请求时各传各的（`buildBook` 路由下有 `digest`、`buildBook`、`continueBuild`、`borrowBuild`、`forkAfter`……），要求才不会串。
 - 存在 `promptExtras[id]`，空串即删除。可加要求的 id 全列在 `PROMPT_GROUPS`（写作 3 条：`writeChapter`、`revise`、`outline`；开书 2 条；每章与每卷 7 条；规划续写改写 9 条）。
 
 ### 清理管线（`textfilter.js` + `clean.js`）

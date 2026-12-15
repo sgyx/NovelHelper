@@ -214,6 +214,9 @@ function describeVolume(context, book, volume) {
         const reused = Number.isInteger(volume.continuation.planFrom);
         return { volume: `规划讨论对话（${reused ? '接着前面的讨论，' : ''}已写到第 ${volume.continuation.lastVolume} 卷，新卷在新对话里写）`, volumeTone: 'muted' };
     }
+    if (volume.role === 'discussion' && volume.continuation?.kind === 'fork') {
+        return { volume: `改走向讨论对话（原作用到${volume.continuation.lastChapterTitle ? `「${volume.continuation.lastChapterTitle}」` : '分岔点'}，之后重新写；各卷在新对话里写）`, volumeTone: 'muted' };
+    }
     if (volume.role === 'discussion' && volume.continuation) {
         return { volume: `续写讨论对话（原作写到${volume.continuation.lastChapterTitle || '结尾'}，续写各卷在新对话里写）`, volumeTone: 'muted' };
     }
@@ -309,6 +312,13 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
             return { label: '整理进总纲', desc: `先在这里和 AI 讨论第 ${next} 卷往后怎么写，再点这里写进全书总纲（也会补新人物条目、恢复回归的退役条目）；在别处写好了后续卷大纲的，点这里选「导入写好的后续卷大纲」，原文写进总纲`, icon: 'fa-compass', action: openPlanExtend };
         }
         return { label: `开第${next}卷`, desc: '新开一个对话写新卷，沿用同一本世界书，带上上一卷结尾原文', icon: 'fa-book-open', action: openContinuationVolume };
+    }
+    // 改走向和续写走同一条路（整理续写方向 → 开续写卷），只是说法不同：接的是分岔点，不是原作结尾
+    if (volume.role === 'discussion' && volume.continuation?.kind === 'fork') {
+        if (!volume.continuation.planned) {
+            return { label: '整理续写方向', desc: '先在这里和 AI 定怎么改（输入框上方「规划提示词」有改走向专用的几步），再点这里把定下的新走向写进全书总纲', icon: 'fa-compass', action: openPlan };
+        }
+        return { label: '开续写卷', desc: `新开一个对话从分岔点接着写（章号从第 ${(volume.continuation.lastChapter ?? 0) + 1} 章起），带上分岔点处的原文`, icon: 'fa-book-open', action: openContinuationVolume };
     }
     if (volume.role === 'discussion' && volume.continuation) {
         if (!volume.continuation.planned) {

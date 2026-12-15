@@ -1,6 +1,6 @@
-# 续写已有小说：导入 → 补档 → 生成条目 → 续写讨论 → 续写卷
+# 续写已有小说：导入 → 补档 → 生成条目 → 续写讨论 → 续写卷（含从中间改走向、只借设定）
 
-> 类别：continuation · 更新：2026-12-15 · 状态：已实现
+> 类别：continuation · 更新：2026-12-15 · 状态：已实现（改走向 1.19.0）
 
 作者手里有一本别人写完（或写到一半）的 txt，想接着写。写作循环（排纲、写本章、定稿、收卷）
 只认世界书里的「核心设定 / 人物条目 / 前情提要 / 当前剧情状态」和对话元数据里的卷号、章号，
@@ -8,18 +8,20 @@
 
 补档是把几十万到几百万字的原文喂给模型、滚动整理出一份档案，单次请求放不下整本，
 所以要分段（分段规则见 `doc/continuation/chunking.md`），要能暂停、接着跑、熬过刷新页面。
-同一套补档还服务「只借设定开新书」：补完不生成续写条目，而是提取纯设定素材。
+同一套补档还服务另外两种用途（第一步的单选 `nww-purpose`）：「从中间改走向」（`fork`，1.19.0）补完全书后选分岔点，
+世界书写到分岔点为止，之后的原作大纲当讨论素材；「只借设定开新书」（`borrow`）补完不生成续写条目，而是提取纯设定素材。
 
 ## 关键文件
 
 | 文件 | 职责 |
 |------|------|
-| `continuation.js` | `showContinuationDialog`（三步弹窗：导入、补档、生成条目 / 提取设定）、`showPlanDialog`（整理续写方向写进全书总纲）、`fillOutlineEntry`（总纲条目的固定设置，`plan-dialog.js`、`light-dialogs.js` 也用） |
-| `chunking.js` | 纯逻辑：`decode`、`hashText`、`findChapters`、`cutChoices` / `cutAt`（只用到哪里）、`cutAtChapter`（单测对照用）、`bookInfo`、`makeChunks`、`tailStart`、报错识别与 `learnCap`、`CHUNK_INSTRUCTIONS`、`splitReply`、`doubtsOf`、`archiveForChunk`、`continueBuildInstructions`、`parseContinuation`、`PLAN_INSTRUCTIONS`、借设定那一组 |
-| `index.js` | 面板按钮入口 `openContinuation` / `openPlan` / `openContinuationVolume`；`computeNext` 里按 `volume.continuation` 决定「下一步」显示「整理续写方向」还是「开续写卷」 |
+| `continuation.js` | `showContinuationDialog`（三步弹窗：导入、补档、生成条目 / 定分岔点再生成条目 / 提取设定）、`showPlanDialog`（整理续写方向写进全书总纲）、`fillOutlineEntry`（总纲条目的固定设置，`plan-dialog.js`、`light-dialogs.js` 也用） |
+| `chunking.js` | 纯逻辑：`decode`、`hashText`、`findChapters`、`cutChoices` / `cutAt`（只用到哪里）、`cutAtChapter`（单测对照用）、`bookInfo`、`makeChunks`、`tailStart`、报错识别与 `learnCap`、`CHUNK_INSTRUCTIONS`、`splitReply`、`doubtsOf`、`archiveForChunk`、`continueBuildInstructions`、`parseContinuation`、`PLAN_INSTRUCTIONS`、借设定那一组、改走向那一组（`cutChoiceAt`、`bookInfo` 的 `end`、`forkParts`、`forkAfterText`、`forkAfterInstructions`、`forkMessage`、`FORK_PLAN_NOTE`、`searchOutlines`） |
+| `index.js` | 面板按钮入口 `openContinuation` / `openPlan` / `openContinuationVolume`；`computeNext` 里按 `volume.continuation` 决定「下一步」显示「整理续写方向」还是「开续写卷」（`kind === 'fork'` 换一套说法）；`describeVolume` 同理 |
 | `book-workflow.js` | `createNovelBook`（建世界书）、`bindBook`、`nameCurrentChat`（对话改名「书名 续写讨论」） |
 | `volume.js` | `readVolume` / `writeVolume`：`continuation`、`borrowed` 两个字段存在对话元数据里 |
-| `plan-prompts.js` | `promptSetFor`：有 `continuation` 的对话「规划提示词」用 `extend`（规划后续卷）那一套 |
+| `plan-prompts.js` | `promptSetFor`：`continuation.kind === 'fork'` 的对话用 `fork`（改走向）那一套，其余有 `continuation` 的用 `extend`（规划后续卷） |
+| `chatname.js` | `chatTitle` 的 `kind: 'fork'` →「书名 改走向讨论」 |
 | `tests/chunking.test.js` | 纯逻辑单测（见文末） |
 
 ## 流程 / 调用链
@@ -45,11 +47,21 @@
   │     创建并绑定 → createNovelBook → bindBook
   │        writeVolume({ role: 'discussion', continuation: {...} })
   │        clearJob(hash)（补档进度和原文从浏览器里删掉）→ nameCurrentChat(kind 'continuation')
-  └ 第三步（借设定）：提取设定 → runTask('buildBook', promptId 'borrowBuild') → parseBorrow
-        填进输入框 → writeVolume({ borrowed }) → onInsert(borrowMessage)（不清进度）
+  ├ 第三步（借设定）：提取设定 → runTask('buildBook', promptId 'borrowBuild') → parseBorrow
+  │     填进输入框 → writeVolume({ borrowed }) → onInsert(borrowMessage)（不清进度）
+  └ 第三步（改走向，purpose = fork；第一步藏起「只用到哪里」、方式 B 禁用，补档读整本）
+        在各段大纲里搜 → readParts({ partial }) → searchOutlines → 「分岔在这一段之前」forkBefore → cutChoiceAt(text, 段首 - 1)
+        分岔点输入框 → useFork() → cutChoices(text, query)（+ forkHint 那一处）→ forkPick；showForkInfo
+        生成条目 → buildFork()
+          readParts() → forkParts(parts, forkPick.end) → { before, straddle, after }
+          有 straddle → readGap：runTask('continueChunk', CHUNK_INSTRUCTIONS) 补读 straddle.start ～ 分岔点（档案用 before 最后一段的）→ forkGap
+          bookInfo(text, { end }) → composeMaterial({ …, fork: true }) → runTask('buildBook', 'continueBuild') → 预览 rows
+          forkAfterText(split) 超过 FORK_AFTER_MAX → runTask('buildBook', promptId 'forkAfter', forkAfterInstructions()) → [data-fork-after]
+        创建并绑定 → writeVolume({ role: 'discussion', continuation: { kind: 'fork', forkPercent, …分岔点那一章 } })
+          不清进度 → nameCurrentChat(kind 'fork') → popup 关 → onInsert(forkMessage)（光标在【想怎么改】下）
 
 续写讨论对话 → 下一步「整理续写方向」→ showPlanDialog
-  discussionTranscript + 附件 → runTask('buildBook', promptId 'continuePlan', PLAN_INSTRUCTIONS)
+  discussionTranscript + 附件 → runTask('buildBook', promptId 'continuePlan', PLAN_INSTRUCTIONS（改走向再接 FORK_PLAN_NOTE）)
   写入全书总纲：OUTLINE_PREFIX + 正文，fillOutlineEntry → continuation.planned = true
 下一步「开续写卷」→ openContinuationVolume → openVolumeChat({ first: true, continuation: true })
   新对话：volume = lastVolume + 1，archivedThrough = startedThrough = lastChapter，
@@ -169,6 +181,36 @@
 已知：截下来的部分不到 5 个标题时 `findChapters` 认不出章节（门槛见分段那篇），`bookInfo` 的最后一章、卷号都是空的，
 续写的章号要在排纲时自己定。
 
+### 从中间改走向（第三种用途，1.19.0）
+
+方案见 `doc/continuation/adapt_plan.md` 第二块。和方案的出入：方案是「提取 → 填进输入框 → 讨论 → 建书」，实际做成和续写一样的
+「生成条目 → 建书 → 填进输入框 → 讨论 → 整理续写方向 → 开续写卷」。人物、前情、剧情状态只取决于分岔点，不取决于讨论，
+先建书就能原样复用整理续写方向、开续写卷、注入上一卷结尾这一整条路，不用再造一个「按讨论建书」。
+
+- **补档读整本，分岔点在补档之后定**：第一步藏起「只用到哪里」（`useText` 在 fork 时按空截法算），方式 B 禁用。
+  这样同一本书三种用途共用一份进度（指纹按整本算），换分岔点不用重补。方式 B 的进度（续写那边补的）在改走向下会提示「要用方式 A 从头重来」，
+  因为方式 B 的起始档案是贴的全书大纲、分岔点之前没有逐段档案（R0 核对结论 1）。
+- **分岔点只决定取到哪一段**：`forkParts` 按段的 `start` / `end` 分成 before / straddle / after。档案取 before 最后一段的；
+  分岔点落在某段中间（straddle）时补读那一段开头到分岔点（`readGap`，提示词和模型都和逐段整理一样），结果存进 `results.fork.gap`，分岔点不变不重读。
+  「分岔在这一段之前」用 `cutChoiceAt(text, 段首 - 1)`：段多半从章节标题起，截到的正好是段的边界，不用补读。
+- **章节信息在整本上认**：`bookInfo(text, { end })` 先在整本上 `findChapters`，再只留分岔点之前的。单独拿截下来的那一截去认，
+  分岔点很靠前（前面不到 5 个标题）时会整本认不出章节，章号、最后一章、结尾全空（「只用到哪里」至今有这个限制，见上一节）。
+- **生成条目的资料说明「这里当结尾」**：`composeMaterial({ fork: true })` 第一行写「截至原作的「某章」……后面的原作剧情一律不算」，
+  不然模型可能把自己知道的原作后续写进人物和状态。不带方式 B 的全书大纲（`outline: ''`）。
+- **原作此后的走向不进世界书**：常驻的话写作模型每章都能看到，会提前写后面的剧情（方案「建书与开写」）。它只作为第一条讨论消息
+  （`forkMessage`，标题 `FORK_HEAD`），整理续写方向时 `FORK_PLAN_NOTE` 说明它只是参考、只收确认过的。排纲时带参考是 R3，没做。
+  `forkAfterText` 原样拼各段大纲，跨分岔点那一段写明「前半已经发生」；超过 `FORK_AFTER_MAX = 12000` 字压缩到 `FORK_AFTER_TARGET = 10000`。
+  压缩失败不丢前面的条目：先放没压缩的，状态行说明。
+- **条目和分岔点绑定**：`forkBuilt` 记生成时的那一处。分岔点改了（`forkBuilt.end !== forkPick.end`）「创建并绑定」禁用；
+  反过来按分岔点生成的条目切回续写也禁用（`builtForFork`），续写的「生成条目」会把 `forkBuilt` 清掉。
+- **对得上几处时落回原处**：分岔点输入框和「只用到哪里」同一套 `cutChoices`。`forkHint` 是「分岔在这一段之前」点出来的或进度里存的那一处：
+  输入框里的内容和它的 `query` 一样时，它不在候选里就放进候选，并默认选它（标题在书里重复、认不出章节时按标题找不回那一处）。
+- **建书后不清进度**（和借设定一样），`persistResults` 照常存。对话名 `书名 改走向讨论`。
+- **元数据**：标记放进 `continuation.kind = 'fork'`（R0 核对结论 6：另开字段会被 `writeVolume({ ...readVolume() })` 抹掉）。
+  `lastVolume` / `lastChapter` / `ending` 取分岔点那一章，所以「开续写卷」卷号 = 分岔点所在卷 + 1、章号接着分岔点那一章，`previousEnding` 是分岔点处的原文。
+  分卷后章号重编的书，新卷从分岔点那一章的章号 +1 编起，不会从 1 编（R0 核对结论 3，没处理）。
+- **下载前半本原文**：`cutAt(text, forkPick.end)`，文件名带分岔的章名。
+
 ### 续写卷怎么接上原作
 
 「创建并绑定」后对话元数据写入 `role: 'discussion'` + `continuation`。`computeNext` 据此：
@@ -198,7 +240,7 @@
 job（`JOB_VERSION = 1`，`unfinishedJobs` 只认 `v === 1`）：
 
 ```
-{ v, hash, purpose: 'continue'|'borrow', title, mode: 'A'|'B', charset,
+{ v, hash, purpose: 'continue'|'borrow'|'fork', title, mode: 'A'|'B', charset,
   size,    // 剩下的段实际按多少切（受模型上限、报错影响）
   target,  // 你设的每段字数（输入框）
   model,   // size 是按哪个模型算的
@@ -208,7 +250,11 @@ job（`JOB_VERSION = 1`，`unfinishedJobs` 只认 `v === 1`）：
   chunks: [{ idx, start, end, chars, range, status: 'pending'|'done'|'suspect'|'failed', note? }],
   updatedAt,
   results: { book: { specs: [{ title, content, keys, constant }], status } | null,
-             borrow: { setting, extracted: { keepCast, withStyle, names, style } } | null } }
+             borrow: { setting, extracted: { keepCast, withStyle, names, style } } | null,
+             fork: { query, end, title, percent,          // 分岔点：填的那句话、落到的位置（1.19.0，可缺）
+                     built: { end, title, percent } | null,   // 条目是按哪一处生成的
+                     gap: { end, idx, range, outline, archive } | null,   // 补读分岔点前那一截的结果
+                     after } | null } }                   // 原作此后的走向（作者可能改过）
 ```
 
 0.12.6 之前的进度没有 `target`，`applyJobToForm` 退回用 `size`。
@@ -247,6 +293,7 @@ keywords 去重、去掉不足 2 个字的，全被去掉时用 title 兜底。�
 
 ```
 volume.continuation = { title, lastVolume, lastChapter, lastChapterTitle, ending, planned }
+                      // 改走向另有 kind: 'fork', forkPercent；last* / ending 都是分岔点那一章的
 volume.borrowed     = { title, names, style, styleSample }
 ```
 
@@ -269,6 +316,9 @@ content = `OUTLINE_PREFIX` + 整理结果；`comment = 全书总纲`、`key = ['
 - **`nameCurrentChat` 必须是最后一步**：改名后对话 id 会变，之后再 `assertSameChat` 会对不上。
 - **`decode` 的规则和导入大纲（`draft-dialog.js`）共用**：改一处两处都变。
 - **`fillOutlineEntry` 被 `plan-dialog.js`、`light-dialogs.js` 引用**：改它的字段影响三处建总纲的地方。
+- **改走向的 `FORK_HEAD` 出现在三处**：`forkMessage` 的标题、`FORK_PLAN_NOTE`、`plan-prompts.js` 改走向模板里的【原作此后的走向】。改一处要三处一起改，不然整理总纲时模型认不出哪条是参考。
+- **`kind === 'fork'` 要先于一般的 `continuation` 判**：`promptSetFor`、`computeNext`、`describeVolume` 都是这样，反过来就走成续写的说法和后续卷模板。
+- **`readParts` 带 `start` / `end`**：`forkParts` 靠它们分前后；`material()` 也改成用它，续写 / 借设定不受影响（多两个字段）。
 
 ## 相关单测
 
@@ -283,13 +333,18 @@ content = `OUTLINE_PREFIX` + 整理结果；`comment = 全书总纲`、`key = ['
 `tests/parser-edges.test.js`：`bookInfo` 跳过书末后记、番外，尾声、终章照常算正文。
 `tests/spice.test.js`「续写只用到第几章」：`cutAtChapter`；「续写只用到哪里（按位置截）」：章号截出来和 `cutAtChapter` 一字不差、分卷重编每卷各列一条带卷名、章名与原句截到章末、标点对不上的原句、百分比落在卷标题上收到卷标题之前、认不出章节的书、截到最后一章等于全书、找不到与空输入。
 `tests/chatname-draft.test.js`：`kind: 'continuation'` 的对话名是「书名 续写讨论」。
+`tests/fork.test.js`（1.19.0）：`cutChoiceAt` 截在段的边界、`bookInfo` 的 `end`（分岔点很靠前也认得出章节、分卷重编时卷号取分岔点之前的）、`forkParts` 三种落点与配合 `makeChunks`、
+`forkAfterText` 跨分岔点那段的说明、`composeMaterial` 的 fork 头、`forkMessage` 与 `firstBlank`、`searchOutlines`、`promptSetFor` 的 fork 分支与四个阶段、`chatTitle` 的 fork。
 
 弹窗层（`continuation.js`）没有单测：暂停、切小重切、进度恢复只能在真酒馆里走一遍。
+改走向在本地酒馆用假接口走过（1.19.0）：选用途后的界面、全书补档、搜大纲与「分岔在这一段之前」、分卷重编时挑第几处、分岔点在段中间的补读（只带到分岔点的原文、上一段的档案）、
+分岔点在第一段里（空档案）、生成条目的请求里没有分岔点之后的内容、超长后文的压缩与压缩失败的退路、创建并绑定后的元数据 / 对话名 / 输入框、改走向模板、整理续写方向带 `FORK_PLAN_NOTE`、
+开续写卷的卷号章号与上一卷结尾、从列表接回时恢复分岔点（含挑的第几处）、换分岔点和换用途时禁用创建。没用真模型跑过。
 
 ## 改动时要同步
 
-- 使用手册「续写已有小说」各小节（选原作和补档方式、每段正文最多多少字、暂停可疑段与被拦截、生成条目、续写讨论与续写卷、模型）；借设定部分在「只借设定开新书」。
+- 使用手册「续写已有小说」各小节（选原作和补档方式、每段正文最多多少字、暂停可疑段与被拦截、生成条目、续写讨论与续写卷、从中间改走向、模型）；借设定部分在「只借设定开新书」；「规划提示词」那一节列着改走向的四个阶段。
 - `dialogs.js` 的 `showGuideDialog`：开书方式列表里「续写已有小说」那一条（提到「只用到 __ 为止」），以及「剧情模式怎么写（新建、导入、续写的书）」那一节。改流程或按钮名（开始补档 / 接受这一段，继续 / 重跑这一段 / 从头重来 / 生成条目 / 创建并绑定 / 提取设定 / 填进输入框 / 整理续写方向 / 开续写卷）时，手册和上手指南都要查一遍。
 - `panel.js` 里 `continueBook` 的 desc；`index.js` 的 `computeNext` 文案。
-- 提示词改动：`prompt-dialog.js` 的 `defaultText`（continueChunk / continueBuild / continuePlan / borrowBuild）会自动跟着变；`prompt-extras.js` 里对应条目的说明。
+- 提示词改动：`prompt-dialog.js` 的 `defaultText`（continueChunk / continueBuild / continuePlan / borrowBuild / forkAfter）会自动跟着变；`prompt-extras.js` 里对应条目的说明。
 - 改 `continuation` 字段结构：`volume.js` 的 `readVolume` 规整、`index.js` 的 `computeNext` / `openVolumeChat`、`plan-dialog.js`、`plan-prompts.js` 的 `promptSetFor`。

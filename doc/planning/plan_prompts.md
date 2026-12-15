@@ -1,6 +1,6 @@
 # 规划提示词（输入框上方的分阶段模板）
 
-> 类别：planning · 更新：2026-12-13 · 状态：已实现（0.12.4 加入，之后陆续加了导入大纲、借设定、现成世界书三套）
+> 类别：planning · 更新：2026-12-15 · 状态：已实现（0.12.4 加入，之后陆续加了导入大纲、借设定、现成世界书、改走向四套）
 
 输入框上方「规划提示词」按钮点开是一套分阶段的模板，选一个就填进输入框，**不自动发送**：作者要在发出去之前改措辞、填空位。
 为什么分阶段、每段只问一件事：一条消息里同时要定位、世界观、人物、全部分卷，模型每样都写得浅，
@@ -41,6 +41,7 @@ refreshStatus
 |-----|-------|---------------|
 | `newbook` | 开书规划 | `pitch` 定位与卖点 → `rules` 世界规则与代价 → `cast` 主要人物 → `skeleton` 全书骨架与分卷 → `critique` 挑刺自检 → `digest` 定案汇总 |
 | `extend` | 规划后续卷 | `stock` 盘点 → `directions` 三个方向 → `volumes` 细化分卷 → `check` 自检与定案 |
+| `fork` | 改走向 | `forkImpact` 波及范围 → `forkTriage` 原作后文逐项过 → `forkVolumes` 新的分卷 → `forkCheck` 自检与定案 |
 | `draft` | 导入大纲 | `draftReview` 通读挑刺 → `draftVolumes` 分卷 → `draftSpice` 加料 → `draftEdit` 改一处 → `draftFill` 补齐缺项 |
 | `worldbook` | 现成世界书开书 | `wbPitch` 故事方向 → `wbCast` 人物安排 → `skeleton` → `critique` → `digest`（`WB_DIGEST`） |
 | `borrow` | 借设定开书 | `reshape` 设定改造 → `pitch`（`BORROW_PITCH`）→ `cast` → `skeleton` → `critique` → `digest`（`BORROW_DIGEST`） |
@@ -53,11 +54,12 @@ refreshStatus
 
 1. `volume` 为空 → `null`；
 2. 有卷号（`volume.volume != null`）或有章节卡 → `null`（卷对话用开卷排纲、写本章；重写副本也算）。轻量模式的段对话有卷号，所以也是 `null`；
-3. 有 `continuation`（规划讨论、续写讨论）→ `extend`；
-4. 有 `borrowed` → `borrow`（建了世界书之后也还是它）；
-5. `fromBook` 且 `role !== 'discussion'`（现成世界书开书、还没建书）→ `worldbook`；建好后回到 `newbook`；
-6. 有 `draft` → `draft`；
-7. 其余（包括什么小说数据都没有的新对话）→ `newbook`。
+3. `continuation.kind === 'fork'`（从中间改走向的讨论，1.19.0）→ `fork`；必须在下一条之前判；
+4. 其余有 `continuation`（规划讨论、续写讨论）→ `extend`；
+5. 有 `borrowed` → `borrow`（建了世界书之后也还是它）；
+6. `fromBook` 且 `role !== 'discussion'`（现成世界书开书、还没建书）→ `worldbook`；建好后回到 `newbook`；
+7. 有 `draft` → `draft`；
+8. 其余（包括什么小说数据都没有的新对话）→ `newbook`。
 
 ### 共用片段（常量）
 
@@ -88,6 +90,14 @@ refreshStatus
 - `volumes`（细化分卷）：已写的卷不改，卷号接着排；总纲里已有未写的卷按讨论改写，不要新旧两套并存。下一卷是粗纲时「下一步」提示用的就是它（见 `doc/planning/planning.md` 的 `outlineVolumeRough`）。
 - `check`（自检与定案）：点「整理进总纲」之前用；查冲突、推翻没替代、膨胀、重复、伏笔、断线，再输出【后续主线】【分卷】【新人物与回归人物】【未定】。
 
+**改走向（fork）**——世界书截至分岔点，讨论最前面那条消息是【原作此后的走向】（`chunking.js` 的 `forkMessage`，只是参考）。
+不让作者先选「跟着原作走还是原创」：照借设定「逐项标保留 / 改造 / 删除」的做法，把对象从设定换成原作后文，每一项过一遍，跟着走多少自然就定了（方案见 `doc/continuation/adapt_plan.md`）。
+空位用 `FORK_BLANKS`：【想怎么改】【必须保留】【不想要】，光标停在【想怎么改】下面。
+- `forkImpact`（波及范围）：改动本身、受影响的人物、原作后文哪些不会发生 / 换样子发生 / 照样发生、伏笔还能不能收、新的可能。不排情节。
+- `forkTriage`（原作后文逐项过）：按时间顺序每项标保留（说明为什么照样发生）/ 改造 / 删除 / 新增；接不上和伏笔收不了的单独指出；方向不清时给 2～3 个选择。空位用 `BLANKS`。
+- `forkVolumes`（新的分卷）：`VOLUME_FIELDS`，分岔点所在的卷算写完、卷号往后排；每卷第一行「对应原作｜…；全新的写「原创」」；**保留的情节也要写出来，不许写「同原作」**（写正文时看不到原作后文）。
+- `forkCheck`（自检与定案）：查和分岔点之前事实冲突、保留项的前提、原作伏笔的去向、删掉后断的线、推翻没替代；定案【改动】【后续主线】【分卷】【新人物与改动的人物】【未定】。点「整理续写方向」之前用（整理时 `FORK_PLAN_NOTE` 再说一次只收确认过的）。
+
 **导入大纲（draft）**——底稿插件已经附在每次请求里，不用再贴；改完不用整理定案，新建世界书时插件按节把修改落到底稿上（`draft.js`），没提到的节逐字保留。
 - `draftReview`：只提问题不重写；每条写在哪一节（用底稿标题）、问题、为什么出戏、具体改法。
 - `draftVolumes`（分卷）：底稿只有设定和时间线时用。切点落在底稿已有节点上、相邻卷首尾相接「不漏不重」；卷里引用底稿不照抄；每卷第一行「范围｜对应底稿哪一段」；
@@ -109,12 +119,12 @@ refreshStatus
 
 ### `firstBlank(text)`
 
-匹配第一个 `\n【(题材与卖点|新的题材与风格|我的想法|我特别担心的地方|要改的地方)】(\n|$)`，返回其后的位置；没有返回 `null`。
+匹配第一个 `\n【(题材与卖点|新的题材与风格|想怎么改|我的想法|我特别担心的地方|要改的地方)】(\n|$)`，返回其后的位置；没有返回 `null`。
 新加空位标题时要加进这个正则，否则光标不会停到那里。`BLANKS` 里的【必须保留】【不想要】不在列表里（光标停在【我的想法】下面）。
 
 ## 不变量与易错点
 
-- **「## 第N卷：卷名」是硬约定**：`VOLUME_FIELDS`、`DIGEST_FORMAT`【分卷】、`check`【分卷】、`WB_DIGEST`【分卷】都要求这种写法。改模板措辞时别丢，丢了以后总纲切不开，收卷、规划都退回整份重写。
+- **「## 第N卷：卷名」是硬约定**：`VOLUME_FIELDS`、`DIGEST_FORMAT`【分卷】、`check`【分卷】、`forkCheck`【分卷】、`WB_DIGEST`【分卷】都要求这种写法。改模板措辞时别丢，丢了以后总纲切不开，收卷、规划都退回整份重写。
   `tests/draft.test.js` 断言 `draftVolumes` 含「## 第N卷：卷名」且写出来的总纲能被 `splitOutline` 切开。
 - **`join` 里的空字符串是有意的空行**（隔开说明和空位），不能 `filter(Boolean)`。
 - **定案汇总的【未定】只能出现一次**：`BORROW_DIGEST` 用正则把 `DIGEST_FORMAT` 末尾的【未定】去掉再自己加；测试「定案汇总带本书定位……【未定】只出现一次」守着。
@@ -127,11 +137,12 @@ refreshStatus
 - `tests/book-rules.test.js`「规划提示词对各类书都成立」：`skeleton` 有支线、写法栏，冲突几栏只给冲突为主的书，没有「压力｜」；不出现打怪专用说法；`newbook` / `borrow` 定案汇总的必备分节和【未定】唯一。
 - `tests/draft.test.js`「讨论时」：导入了底稿的对话用 `draft` 套、有卷号时为 `null`；`draftEdit` 光标停在末尾；`draft` 套的五个 key 和顺序；`draftVolumes` 的要求与能被切开；`draftSpice` 的要求。
 - `tests/wb-check.test.js`「建书前用『现成世界书开书』那套规划提示词，建好后回到普通开书讨论」：`promptSetFor` 的 `fromBook` 分支和 `worldbook` 套的 key 顺序。
+- `tests/fork.test.js`「改走向的讨论对话」：`promptSetFor` 的 fork 分支（卷对话仍为 `null`、一般续写讨论仍是 `extend`）、`fork` 套四个 key 与顺序、逐项过的四种标法、定案里的「## 第N卷：卷名」、【想怎么改】能被 `firstBlank` 认出。
 - `extend` 套没有专门的单测。
 
 ## 改动时要同步
 
-- `docs/使用手册.md`「规划提示词」一节列了各套阶段名。注意它对「导入大纲」只写了「通读挑刺 → 改一处 → 补齐缺项」，代码里是五步（多了分卷、加料），「导入已有大纲」一节另有说明。
+- `docs/使用手册.md`「规划提示词」一节列了各套阶段名（改走向的四步另在「从中间改走向」一节第 6 步）。注意它对「导入大纲」只写了「通读挑刺 → 改一处 → 补齐缺项」，代码里是五步（多了分卷、加料），「导入已有大纲」一节另有说明。
 - `dialogs.js` 的 `showGuideDialog`：「开书讨论」「用现成世界书开书」两处提到规划提示词。
 - `index.js` 里 `openPlanNext` 的提示「用『细化分卷』把它写全」和 `computeNext`「细化第N卷」的描述引用了 `extend` 套的阶段名，改 label 要同步。
 - 定案汇总模板只是聊天里的一条消息，插件不按它的分节名解析；「新建小说世界书」第一步整理定案是 `newbook.js` 另发的后台任务（输出【定案】【未定】）。

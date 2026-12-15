@@ -19,6 +19,7 @@ import {
     composeMaterial, continueBuildInstructions, decode, doubtsOf, hashText, isTooLongError, learnCap, makeChunks,
     isBlockedError, isGenericError, parseContinuation, cutAt, cutChoices, seedArchive, splitReply, tailStart, archiveForChunk,
     borrowInstructions, borrowMessage, composeBorrowMaterial, leakedNames, parseBorrow,
+    FORK_AFTER_MAX, FORK_PLAN_NOTE, cutChoiceAt, forkAfterInstructions, forkAfterText, forkMessage, forkParts, searchOutlines,
 } from './chunking.js';
 
 const JOB_VERSION = 1;
@@ -110,6 +111,7 @@ export function fillOutlineEntry(entry, content) {
 
 const INTRO = {
     continue: '把原作补档成「写到这里」的状态：作品世界书的设定和人物条目、前情提要、截至原作结尾的剧情状态、原作文风样本和结尾原文。补完后这个对话就是续写讨论对话：和 AI 定好续写方向，点「整理续写方向」写进总纲，再「开续写卷」，之后和正常写作完全一样。',
+    fork: '从原作中间某处起改走向（改结局、某件大事换个结果、后面另起炉灶）：先把全书补档，再定分岔点。世界书里的人物、前情、剧情状态都写到分岔点为止；原作在分岔点之后怎么写的，整理成参考素材填进输入框，在这个对话里逐项定保留、改造还是删掉（输入框上方「规划提示词」有专用的几步），再「整理续写方向」写进总纲、「开续写卷」从分岔点接着写。分岔点之后全部重新写，照原作保留的部分情节跟着原作，文字不会一样。',
     borrow: '只借原作的世界设定写一本新书：补档后提取设定，填进输入框。提取出来的只是素材，在这个对话里按你的新题材改造、重新设计人物和主线（输入框上方「规划提示词」第一项就是「设定改造」），定下来后走「新建小说世界书」，和开新书一样从第一卷第一章写起，不带原作的人物、前情和结尾。',
 };
 
@@ -125,12 +127,13 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             <h4>第一步：导入原作</h4>
             <div class="novel-workflow-route-row">这次要：
                 <label><input type="radio" name="nww-purpose" value="continue" checked> 续写原作</label>
+                <label><input type="radio" name="nww-purpose" value="fork"> 从中间改走向</label>
                 <label><input type="radio" name="nww-purpose" value="borrow"> 只借设定开新书</label>
             </div>
             <label>书名<input data-title class="text_pole"></label>
             <div class="novel-workflow-route-row">原作 txt<button data-pick-file type="button" class="menu_button">选择 txt 文件…</button><input data-file type="file" accept=".txt,text/plain" hidden></div>
-            <label class="novel-workflow-route-row">只用到<input data-cut class="text_pole novel-workflow-grow" placeholder="全书">为止
-                <span class="novel-workflow-hint">想从中间某处起改走向时填：章号、章名里的字、全书百分比（如 43.5%），或者粘贴一句原文。截在那一章的末尾，之后的原文当作没有，补档到这里为止，续写从这里接着写。不填就是全书</span></label>
+            <label data-cut-row class="novel-workflow-route-row">只用到<input data-cut class="text_pole novel-workflow-grow" placeholder="全书">为止
+                <span class="novel-workflow-hint">只想接着前面某处写、后面的原文完全不用时填：章号、章名里的字、全书百分比（如 43.5%），或者粘贴一句原文。截在那一章的末尾，之后的原文当作没有，补档到这里为止。想参考原作后面的剧情来改，用上面的「从中间改走向」。不填就是全书</span></label>
             <div data-cut-list class="novel-workflow-actions" hidden></div>
             <span data-info class="novel-workflow-hint"></span>
         </div>
@@ -144,6 +147,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
                 <label>全书大纲<textarea data-outline class="text_pole" rows="6" placeholder="把这本书的全书大纲贴进来"></textarea></label>
                 <label class="novel-workflow-route-row">补最后几章<input data-tail class="text_pole" type="number" min="1" step="1" value="10"></label>
             </div>
+            <span data-fork-mode-hint class="novel-workflow-hint" hidden>改走向要把全书读一遍：分岔点之前要有档案，之后要有各段大纲。方式 B 只补最后几章，做不到，所以只能用方式 A。</span>
             <span data-borrow-mode-hint class="novel-workflow-hint" hidden>只借设定时方式 B 一般够用：现成大纲里通常已经有设定，最后几章补准就行。方式 A 要把全书读一遍。</span>
             <label class="novel-workflow-route-row">每段正文最多<input data-size class="text_pole" type="number" min="${MIN_CHUNK}" step="5000">字
                 <span data-size-hint class="novel-workflow-hint"></span></label>
@@ -159,6 +163,16 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         </div>
         <div class="novel-workflow-section">
             <h4 data-step3>第三步：生成作品世界书</h4>
+            <div data-fork-box hidden>
+                <p class="novel-workflow-hint">先定分岔点：原作用到哪里为止，之后的全部重新写。记不清想改的事在哪发生，先在各段大纲里搜人名、事件。</p>
+                <div class="novel-workflow-route-row">在各段大纲里搜<input data-fork-search class="text_pole novel-workflow-grow" placeholder="人名、事件，几个词用空格隔开"><button data-fork-find type="button" class="menu_button">搜</button></div>
+                <div data-fork-hits></div>
+                <label class="novel-workflow-route-row">分岔点：原作用到<input data-fork class="text_pole novel-workflow-grow" placeholder="章号、章名里的字、百分比或一句原文">为止</label>
+                <div data-fork-list class="novel-workflow-actions" hidden></div>
+                <span data-fork-info class="novel-workflow-hint"></span>
+                <label data-fork-after-box hidden>原作此后的走向 <span class="novel-workflow-hint">「生成条目」时一起整理；「创建并绑定」后填进输入框当讨论素材，可以先在这里删改</span>
+                    <textarea data-fork-after class="text_pole" rows="8"></textarea></label>
+            </div>
             <div data-continue-box>
                 <label class="novel-workflow-change-head"><input data-style type="checkbox" checked>
                     <span>加入「原作文风样本」（常驻，约 1500 字原文 + 文风要点，每次写章都带上，用来模仿原作语感）</span></label>
@@ -189,6 +203,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             </div>
             <div class="novel-workflow-actions">
                 <button data-download type="button" class="menu_button" disabled>下载整理资料</button>
+                <button data-download-front type="button" class="menu_button" hidden title="原文截到分岔点。新写的各卷之后按卷导出，接在它后面读">下载前半本原文</button>
             </div>
         </div>`;
     const $ = selector => root.querySelector(selector);
@@ -209,6 +224,13 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     const settingField = $('[data-setting]');
     const leakLine = $('[data-leak]');
     const borrowStatus = $('[data-borrow-status]');
+    const forkInput = $('[data-fork]');
+    const forkSearch = $('[data-fork-search]');
+    const forkFind = $('[data-fork-find]');
+    const forkHits = $('[data-fork-hits]');
+    const forkInfo = $('[data-fork-info]');
+    const forkAfterField = $('[data-fork-after]');
+    const downloadFront = $('[data-download-front]');
     // 逐段整理的模型跑的时候也能换：每段发请求时才读设置，换了从下一段起生效。
     // 常见用法是某一段被一个模型拦了，换个模型重跑这一段，跑完再换回来。
     const chunkPicker = buildRoutePicker(getContext, ['continueChunk'], { onChange: () => sizeDefault() });
@@ -245,9 +267,19 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     let jobCleared = false;
     // 提取时的选项和原作人物名单：勾选框之后再改不影响已经提取出的结果，按提取那一刻的为准
     let extracted = null;
+    // 改走向的分岔点：forkPick 是现在用的那一处（{ end, title, percent }）；forkIndex 是对得上几处时作者挑的第几处。
+    // forkHint 是「分岔在这一段之前」点出来的、或者上次存下的那一处：按它的 query 填回输入框时，落回同一处
+    let forkPick = null;
+    let forkIndex = null;
+    let forkHint = null;
+    // 条目和「原作此后的走向」是按哪一处生成的：分岔点改了以后不能拿旧条目去建书
+    let forkBuilt = null;
+    // 分岔点落在某一段中间时，补读那一段开头到分岔点的结果（多花了一次请求，存下来不重读）
+    let forkGap = null;
 
     const mode = () => root.querySelector('input[name="nww-mode"]:checked').value;
     const purpose = () => root.querySelector('input[name="nww-purpose"]:checked').value;
+    const forking = () => purpose() === 'fork';
     const { Popup, POPUP_TYPE, POPUP_RESULT } = getContext();
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
         wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
@@ -309,19 +341,43 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         buttons.accept.hidden = running || !acceptable;
         buttons.rerun.hidden = running || !suspect;
         buttons.restart.hidden = running || !hasJob;
-        buttons.build.disabled = running || !finished || Boolean(savedName);
+        const fork = forking();
+        // 改走向：分岔点没定、补档是方式 B（分岔点之前没有档案）时不能生成；分岔点改过以后旧条目不能拿去建书
+        const forkBlocked = fork && (!forkPick || job?.mode !== 'A');
+        const forkStale = fork && !savedName && (!forkBuilt || forkBuilt.end !== forkPick?.end);
+        // 反过来也不行：按分岔点生成的条目（截至分岔点），切回续写后不能拿去建续写的书（接续点是原作结尾）
+        const builtForFork = !fork && !savedName && Boolean(forkBuilt) && rows.length > 0;
+        buttons.build.disabled = running || building || !finished || Boolean(savedName) || forkBlocked;
         buttons.download.disabled = !finished;
-        buttons.create.disabled = running || saving || (!savedName && !rows.some(row => row.field.value.trim()));
+        buttons.create.disabled = running || saving || building || forkStale || builtForFork || (!savedName && !rows.some(row => row.field.value.trim()));
+        buttons.create.title = builtForFork ? '下面的条目是按改走向的分岔点生成的。续写原作要先重新点「生成条目」'
+            : forkStale && rows.length ? (forkBuilt ? '分岔点改过了，先重新点「生成条目」' : '下面的条目是续写原作用的（截至原作结尾）。改走向要先重新点「生成条目」') : '';
         buttons.create.textContent = savedName ? '重试绑定' : '创建并绑定';
         // 借设定和续写共用补档；第三步按用途换内容。已经建了续写世界书就不许再切到借设定（这个对话已经是续写讨论了）
         const borrow = purpose() === 'borrow';
-        for (const radio of root.querySelectorAll('input[name="nww-purpose"]')) radio.disabled = running || saving || extracting || Boolean(savedName);
-        $('[data-heading]').textContent = borrow ? '只借设定开新书' : '续写已有小说';
-        $('[data-intro]').textContent = INTRO[borrow ? 'borrow' : 'continue'];
-        $('[data-step3]').textContent = borrow ? '第三步：提取设定' : '第三步：生成作品世界书';
+        for (const radio of root.querySelectorAll('input[name="nww-purpose"]')) radio.disabled = running || saving || extracting || building || Boolean(savedName);
+        $('[data-heading]').textContent = borrow ? '只借设定开新书' : fork ? '从中间改走向' : '续写已有小说';
+        $('[data-intro]').textContent = INTRO[purpose()] ?? INTRO.continue;
+        $('[data-step3]').textContent = borrow ? '第三步：提取设定' : fork ? '第三步：定分岔点，生成作品世界书' : '第三步：生成作品世界书';
         $('[data-continue-box]').hidden = borrow;
         $('[data-borrow-box]').hidden = !borrow;
         $('[data-borrow-mode-hint]').hidden = !borrow || hasJob;
+        // 改走向读全书：「只用到哪里」不用（分岔点在补档之后选，补档读的是整本）；方式 B 做不到
+        $('[data-cut-row]').hidden = fork;
+        if (fork) $('[data-cut-list]').hidden = true;
+        $('[data-fork-box]').hidden = !fork;
+        $('[data-fork-mode-hint]').hidden = !fork || hasJob;
+        const modeB = root.querySelector('input[name="nww-mode"][value="B"]');
+        if (fork && !hasJob) {
+            if (modeB.checked) root.querySelector('input[name="nww-mode"][value="A"]').checked = true;
+            modeB.disabled = true;
+        }
+        forkInput.disabled = running || building || saving || Boolean(savedName) || !text;
+        forkSearch.disabled = forkFind.disabled = !hasJob || !doneParts().length;
+        forkAfterField.readOnly = building;
+        $('[data-fork-after-box]').hidden = !forkAfterField.value.trim();
+        downloadFront.hidden = !fork;
+        downloadFront.disabled = !forkPick || !text;
         buttons.extract.disabled = running || extracting || !finished;
         buttons.extract.textContent = settingField.value.trim() ? '重新提取' : '提取设定';
         buttons.insert.disabled = extracting || !finished || !settingField.value.trim();
@@ -376,11 +432,15 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         await store().setItem(jobKey(job.hash), job);
     }
 
-    /** 把一份进度的选项填回表单（方式、用途、大纲、尾章数、书名、字数），选文件命中进度和从列表接回都用它 */
-    function applyJobToForm(saved) {
+    /**
+     * 把一份进度的选项填回表单（方式、用途、大纲、尾章数、书名、字数），选文件命中进度和从列表接回都用它。
+     * keepPurpose：作者这次已经选了用途（改走向、借设定，或者正在改截法）时不按进度改回去 ——
+     * 同一本书三种用途共用一份补档，进度里记的只是上次用的那种
+     */
+    function applyJobToForm(saved, { keepPurpose = false } = {}) {
         titleInput.value = saved.title;
         root.querySelector(`input[name="nww-mode"][value="${saved.mode}"]`).checked = true;
-        root.querySelector(`input[name="nww-purpose"][value="${saved.purpose === 'borrow' ? 'borrow' : 'continue'}"]`).checked = true;
+        if (!keepPurpose) root.querySelector(`input[name="nww-purpose"][value="${['borrow', 'fork'].includes(saved.purpose) ? saved.purpose : 'continue'}"]`).checked = true;
         outlineInput.value = saved.outline ?? '';
         cutInput.value = saved.cut ? String(saved.cut) : '';
         tailInput.value = String(saved.tail ?? 10);
@@ -398,6 +458,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         job.results = {
             book: rows.length ? { specs: rows.map(({ spec, field }) => ({ ...spec, content: field.value })), status: bookStatus.textContent } : null,
             borrow: settingField.value.trim() ? { setting: settingField.value, extracted } : null,
+            fork: forkState(),
         };
         try {
             await saveJob();
@@ -428,6 +489,16 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         });
     }
 
+    /** 改走向这一份要存的：分岔点（填的那句话和落到的位置）、按哪一处生成的、补读的那一截、原作此后的走向 */
+    function forkState() {
+        const query = forkInput.value.trim();
+        if (!query && !forkBuilt && !forkAfterField.value.trim()) return null;
+        return {
+            query, end: forkPick?.end ?? 0, title: forkPick?.title ?? '', percent: forkPick?.percent ?? 0,
+            built: forkBuilt, gap: forkGap, after: forkAfterField.value,
+        };
+    }
+
     function restoreResults(saved) {
         // 先清掉界面上别的进度留下的结果，免得接回 B 书时还显示 A 书生成的条目
         rows = [];
@@ -435,6 +506,14 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         settingField.value = '';
         extracted = null;
         showLeak();
+        const fork = saved.results?.fork;
+        forkInput.value = fork?.query ?? '';
+        forkHint = fork?.end ? { query: fork.query, end: fork.end, title: fork.title, percent: fork.percent } : null;
+        forkIndex = null;
+        forkBuilt = fork?.built ?? null;
+        forkGap = fork?.gap ?? null;
+        forkAfterField.value = fork?.after ?? '';
+        forkHits.replaceChildren();
         const book = saved.results?.book;
         if (book?.specs?.length) {
             renderBookRows(book.specs);
@@ -464,9 +543,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         return /^\d+$/.test(String(saved.cut)) ? `只用到第${saved.cut}章。` : `只用到「${saved.cut}」那里。`;
     }
 
-    /** 对得上好几处时列出来，点哪一处就截到哪一处 */
-    function renderCutList(choices, current = 0) {
-        const list = $('[data-cut-list]');
+    /** 对得上好几处时列出来，点哪一处就用哪一处（「只用到哪里」和分岔点共用） */
+    function renderChoices(list, choices, current, onPick) {
         list.replaceChildren();
         list.hidden = choices.length < 2;
         if (choices.length < 2) return;
@@ -475,12 +553,120 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             const node = el('button', 'menu_button', `${choice.title} · ${choice.percent}%`);
             node.type = 'button';
             if (i === current) node.dataset.current = '1';
-            node.addEventListener('click', () => {
-                cutIndex = i;
-                void useText();
-            });
+            node.addEventListener('click', () => onPick(i));
             list.append(node);
         });
+    }
+
+    function renderCutList(choices, current = 0) {
+        renderChoices($('[data-cut-list]'), choices, current, i => {
+            cutIndex = i;
+            void useText({ keepPurpose: true });
+        });
+    }
+
+    /**
+     * 按分岔点输入框定 forkPick。和「只用到哪里」同一套认法（章号、章名、百分比、一句原文），截在那一章末尾。
+     * 不截原文：补档读的是整本，分岔点只决定生成条目时取到哪一段的档案、之后的大纲当参考。
+     */
+    function useFork() {
+        const query = forkInput.value.trim();
+        forkPick = null;
+        let choices = [];
+        let error = '';
+        let index = 0;
+        if (query && text) {
+            ({ choices, error = '' } = cutChoices(text, query));
+            // 「分岔在这一段之前」点出来的那一处，输入框里填的是那一章的标题：标题在书里重复、或者认不出章节时，
+            // 按标题找不回那一处，所以把它本身放进候选
+            if (forkHint?.query === query && forkHint.end <= text.length) {
+                if (!choices.some(choice => choice.end === forkHint.end)) choices = [{ ...forkHint, at: forkHint.end - 1, how: 'position' }, ...choices];
+                if (forkIndex === null) forkIndex = choices.findIndex(choice => choice.end === forkHint.end);
+            }
+            if (choices.length) {
+                index = Math.min(forkIndex ?? 0, choices.length - 1);
+                forkPick = choices[index];
+            }
+        }
+        renderChoices($('[data-fork-list]'), choices, index, i => {
+            forkIndex = i;
+            forkHint = { query, ...choices[i] };
+            useFork();
+            scheduleResults();
+        });
+        showForkInfo(error);
+        refresh();
+    }
+
+    /** 分岔点那一行说明：在哪、前后各多少字、要不要补读一截、条目是不是按这一处生成的 */
+    function showForkInfo(error = '') {
+        forkInfo.dataset.tone = '';
+        if (!forkInput.value.trim()) {
+            forkInfo.textContent = job && job.chunks.every(c => c.status === 'done') ? '还没定分岔点。' : '可以先定分岔点，补档完成后才能生成条目。';
+            return;
+        }
+        if (!forkPick) {
+            forkInfo.dataset.tone = 'warn';
+            forkInfo.textContent = error;
+            return;
+        }
+        const rest = text.length - forkPick.end;
+        const notes = [`分岔在「${forkPick.title}」（全书 ${forkPick.percent}%）：之前的 ${wan(forkPick.end)} 字做成世界书，之后约 ${wan(rest)} 字全部重新写。`];
+        if (rest < 1000) notes.push('这里差不多就是全书结尾：只是接着写的话，用「续写原作」就行。');
+        else if (forkPick.percent < 10) notes.push('分岔点很靠前：后面几乎都要重写，人物和设定也还没铺开，也可以考虑「只借设定开新书」。');
+        if (job?.mode === 'B') {
+            forkInfo.dataset.tone = 'warn';
+            notes.push('这份补档是方式 B（只补了最后几章），分岔点之前没有档案。改走向要用方式 A：点第二步的「从头重来」，选方式 A 重新补档。');
+        } else if (job) {
+            const { straddle } = forkParts(job.chunks, forkPick.end);
+            const cached = forkGap?.end === forkPick.end;
+            if (straddle) notes.push(`分岔点落在第 ${straddle.idx} 段中间：生成条目时把这一段开头到分岔点的 ${wan(forkPick.end - straddle.start)} 字补读一遍${cached ? '（已经补读过）' : '（多一次请求）'}。`);
+        }
+        if (forkBuilt && forkBuilt.end !== forkPick.end && !savedName) {
+            forkInfo.dataset.tone = 'warn';
+            notes.push(`下面的条目是按「${forkBuilt.title}」生成的，分岔点改了，要重新点「生成条目」。`);
+        }
+        forkInfo.textContent = notes.join('');
+    }
+
+    /** 「分岔在这一段之前」：截在段首前一章的末尾，正好是段的边界，不用补读 */
+    function forkBefore(part) {
+        const choice = cutChoiceAt(text, part.start - 1);
+        if (!choice) return;
+        forkInput.value = choice.title;
+        forkHint = { query: choice.title, end: choice.end, title: choice.title, percent: choice.percent };
+        forkIndex = null;
+        useFork();
+        scheduleResults();
+        forkInput.scrollIntoView({ block: 'center' });
+    }
+
+    async function findInOutlines() {
+        const query = forkSearch.value.trim();
+        forkHits.replaceChildren();
+        if (!query || !job) return;
+        const parts = await readParts({ partial: true });
+        const hits = searchOutlines(parts, query);
+        if (!hits.length) {
+            forkHits.append(el('p', 'novel-workflow-hint', `${parts.length} 段大纲里都没找到。换个叫法（人名的别称、事件里的关键物件）再搜，或者直接在下面填章号、章名、百分比。`));
+            return;
+        }
+        forkHits.append(el('p', 'novel-workflow-hint', `${hits.length} 段的大纲里提到了${hits.length > 12 ? '，先列前 12 段' : ''}。点开看这一段的大纲；想改的事在这一段里，点「分岔在这一段之前」，或者看准是哪一章再填进下面。`));
+        for (const { part, words, lines } of hits.slice(0, 12)) {
+            const item = el('details', 'novel-workflow-fork-hit');
+            item.append(el('summary', '', `第 ${part.idx} 段 · ${part.range} · 提到「${words.join('、')}」`));
+            for (const line of lines) item.append(el('p', 'novel-workflow-hint', line));
+            const full = el('details');
+            full.append(el('summary', '', '这一段的全部大纲'), el('pre', 'novel-workflow-diff', part.outline));
+            item.append(full);
+            if (part.start > 0) {
+                const pick = el('button', 'menu_button', '分岔在这一段之前');
+                pick.type = 'button';
+                pick.addEventListener('click', () => forkBefore(part));
+                item.append(pick);
+            }
+            forkHits.append(item);
+        }
     }
 
     /**
@@ -494,9 +680,10 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     }
 
     /** 按「只用到哪里」截好原文，再看这份原文有没有存过的补档（截法不同 = 指纹不同 = 各自一份进度）。 */
-    async function useText() {
+    async function useText({ keepPurpose = purpose() !== 'continue' } = {}) {
         if (!fullText) return;
-        const query = cutInput.value.trim();
+        // 改走向读整本：「只用到哪里」不算数（输入框藏起来了，填过的内容留着，切回续写时还在）
+        const query = forking() ? '' : cutInput.value.trim();
         text = fullText;
         cutNote = '';
         cutPick = null;
@@ -523,7 +710,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             job = existing;
             // 选回同一本书时把上次的选项全带回来（字数、方式、大纲……）：界面上显示的要和实际跑的一致，
             // 不然界面是这次选的方式 B 和刚贴的大纲（输入框又被禁用），实际跑的却是上次的方式 A
-            applyJobToForm(existing);
+            applyJobToForm(existing, { keepPurpose });
             runStatus.textContent = doneParts().length === job.chunks.length
                 ? `这本书之前已经补完档（方式 ${job.mode}），可以直接到第三步。`
                 : `这本书有上次没跑完的补档（方式 ${job.mode}，已完成 ${doneParts().length}/${job.chunks.length} 段），点「继续补档」接着跑。`;
@@ -533,7 +720,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             runStatus.textContent = '';
         }
         await renderParts();
-        refresh();
+        useFork();
     }
 
     async function resumeJob(saved) {
@@ -552,7 +739,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         runStatus.textContent = `已接回：方式 ${saved.mode}，已完成 ${doneParts().length}/${saved.chunks.length} 段。`;
         $('[data-resume]').replaceChildren();
         await renderParts();
-        refresh();
+        useFork();
     }
 
     async function newJob() {
@@ -718,7 +905,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             for (;;) {
                 const chunk = job.chunks.find(c => c.status !== 'done');
                 if (!chunk) {
-                    runStatus.textContent = `补档完成：共 ${job.chunks.length} 段。下一步点「${purpose() === 'borrow' ? '提取设定' : '生成条目'}」。`;
+                    runStatus.textContent = `补档完成：共 ${job.chunks.length} 段。下一步${purpose() === 'borrow' ? '点「提取设定」' : forking() ? '在第三步定分岔点，再点「生成条目」' : '点「生成条目」'}。`;
                     break;
                 }
                 if (stopRequested) {
@@ -746,17 +933,27 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             runStatus.textContent = error.message || '补档出错。';
         } finally {
             running = false;
+            if (forking()) showForkInfo();
             refresh();
         }
     }
 
-    async function material() {
+    /** 各段的大纲和档案，带原文位置（改走向按位置分前后）。partial：只要跑完的段（搜大纲时补档可能还没跑完） */
+    async function readParts({ partial = false } = {}) {
         const parts = [];
         for (const chunk of job.chunks) {
             const rec = await store().getItem(chunkKey(job.hash, chunk.idx));
-            if (!rec?.split) throw new Error(`第 ${chunk.idx} 段的结果不在浏览器里了，请点「从头重来」。`);
-            parts.push({ idx: chunk.idx, range: chunk.range, outline: rec.split.outline, archive: rec.split.archive });
+            if (!rec?.split || (partial && chunk.status !== 'done')) {
+                if (partial) continue;
+                throw new Error(`第 ${chunk.idx} 段的结果不在浏览器里了，请点「从头重来」。`);
+            }
+            parts.push({ idx: chunk.idx, range: chunk.range, start: chunk.start, end: chunk.end, outline: rec.split.outline, archive: rec.split.archive });
         }
+        return parts;
+    }
+
+    async function material() {
+        const parts = await readParts();
         return { parts, archive: parts.at(-1)?.archive ?? '' };
     }
 
@@ -767,6 +964,31 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     cutInput.addEventListener('change', () => {
         cutIndex = null;
         void useText();
+    });
+    const forkChanged = () => {
+        forkIndex = null;
+        useFork();
+        scheduleResults();
+    };
+    forkInput.addEventListener('change', forkChanged);
+    // 同「只用到哪里」：回车不拦下来会被酒馆的弹窗当成「确定」关掉
+    forkInput.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        event.stopPropagation();
+        forkChanged();
+    });
+    forkFind.addEventListener('click', () => void findInOutlines().catch(error => { forkHits.replaceChildren(el('p', 'novel-workflow-hint', error.message)); }));
+    forkSearch.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        event.stopPropagation();
+        forkFind.click();
+    });
+    forkAfterField.addEventListener('input', scheduleResults);
+    downloadFront.addEventListener('click', () => {
+        if (!forkPick || !text) return;
+        download(`${job?.title || titleInput.value.trim() || '原作'}_前半本（到${forkPick.title.replace(/[\\/:*?"<>|]/g, '')}）.txt`, cutAt(text, forkPick.end));
     });
     // 酒馆的弹窗把回车当「确定」：不拦下来，填完按回车会直接关掉弹窗
     cutInput.addEventListener('keydown', event => {
@@ -781,7 +1003,17 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         if (file) void loadFile(file).catch(error => { info.textContent = `读取失败：${error.message}`; });
     });
     for (const radio of root.querySelectorAll('input[name="nww-mode"]')) radio.addEventListener('change', refresh);
-    for (const radio of root.querySelectorAll('input[name="nww-purpose"]')) radio.addEventListener('change', refresh);
+    // 改走向不用「只用到哪里」：填过截法时，切进 / 切出改走向原文就变了（整本 / 截过的），要重新找进度
+    let wasFork = forking();
+    for (const radio of root.querySelectorAll('input[name="nww-purpose"]')) {
+        radio.addEventListener('change', () => {
+            const changed = wasFork !== forking();
+            wasFork = forking();
+            if (changed && fullText && cutInput.value.trim()) void useText({ keepPurpose: true });
+            else if (forking()) useFork();
+            else refresh();
+        });
+    }
     settingField.addEventListener('input', () => {
         showLeak();
         refresh();
@@ -829,6 +1061,12 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         extracted = null;
         settingField.value = '';
         showLeak();
+        // 分岔点填的那句话留着（重新补档后还用它），生成过的东西清掉
+        forkBuilt = null;
+        forkGap = null;
+        forkAfterField.value = '';
+        forkHits.replaceChildren();
+        useFork();
         runStatus.textContent = '已清掉这本书的补档进度。';
         await renderParts();
         refresh();
@@ -845,11 +1083,110 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         }
     });
 
+    /**
+     * 分岔点落在某一段中间：拿上一段的档案，把这一段开头到分岔点那一截补读一遍，得到「截至分岔点」的档案。
+     * 和逐段整理同一个提示词、同一个模型（第二步选的）；结果存进进度，分岔点不变就不重读。
+     */
+    async function readGap(context, split, pick) {
+        const { straddle, before } = split;
+        if (forkGap?.end === pick.end && forkGap.idx === straddle.idx) return forkGap;
+        bookStatus.textContent = `分岔点落在第 ${straddle.idx} 段中间，正在补读这一段开头到分岔点的 ${wan(pick.end - straddle.start)} 字…`;
+        const prev = before.at(-1);
+        const archive = prev ? prev.archive : seedArchive(job.outline);
+        const range = `${straddle.range}，到「${pick.title}」为止`;
+        const body = composeChunkBody(job.title, { idx: straddle.idx, range }, job.chunks.length, text.slice(straddle.start, pick.end), archive);
+        let raw;
+        try {
+            raw = await runTask(context, 'continueChunk', {
+                system: CHUNK_INSTRUCTIONS,
+                user: body,
+                format: `先写一行「${MARK_OUTLINE}」，下面是这一部分的详细大纲；再写一行「${MARK_ARCHIVE}」，下面是整份重写的五栏档案。${END_RULE}`,
+                markers: [MARK_ARCHIVE, MARK_OUTLINE],
+            });
+        } catch (error) {
+            const message = error?.message ?? String(error);
+            throw new Error(isBlockedError(message)
+                ? `补读分岔点之前那一截时被模型拦了（${message}）：在第二步的「模型」里换一个，再点「生成条目」。`
+                : `补读分岔点之前那一截失败：${message}`);
+        }
+        const split2 = splitReply(takeEnd(raw).text);
+        if (!split2) throw new Error(`补读分岔点之前那一截时，回复里找不到「${MARK_ARCHIVE}」标记，拆不出档案。再点一次「生成条目」重试，或者在第二步换个模型。`);
+        forkGap = { end: pick.end, idx: straddle.idx, range, outline: split2.outline, archive: split2.archive };
+        await persistResults();
+        return forkGap;
+    }
+
+    /** 改走向的第三步：分岔点之前的档案 → 世界书条目；之后各段的大纲 → 原作此后的走向（太长再压缩一次）。 */
+    async function buildFork() {
+        const pick = forkPick;
+        const context = getContext();
+        assertWritingChat(chat, context);
+        const split = forkParts(await readParts(), pick.end);
+        let parts = split.before;
+        let archive = split.before.at(-1)?.archive ?? '';
+        if (split.straddle) {
+            const gap = await readGap(context, split, pick);
+            parts = [...split.before, { idx: gap.idx, range: gap.range, outline: gap.outline }];
+            archive = gap.archive;
+        }
+        if (!archive) throw new Error('分岔点之前没有整理出档案。');
+        const info = bookInfo(text, { end: pick.end });
+        const forkTitle = info.lastChapterTitle || pick.title;
+        bookStatus.textContent = '正在把分岔点之前的整理资料转成世界书条目…';
+        const result = parseContinuation(await runTask(context, 'buildBook', { promptId: 'continueBuild',
+            system: continueBuildInstructions(getLimit(context, 'recapLimit'), getLimit(context, 'stateLimit')),
+            user: composeMaterial({ title: job.title, archive, parts, outline: '', lastChapterTitle: forkTitle, fork: true }),
+            json: true,
+            format: '只输出一个 JSON 对象：{"foundation":"","lore":[…],"recap":"","state":"","style":""}，不要任何其他文字。',
+        }));
+        assertWritingChat(chat, getContext());
+        const specs = [
+            { title: '核心设定', content: result.foundation, keys: [], constant: true },
+            ...result.lore.map(item => ({ ...item, constant: false })),
+            { title: RECAP_TITLE, content: result.recap, keys: [], constant: true },
+            { title: STATE_TITLE, content: result.state ? `${STATE_TITLE}｜截至原作${forkTitle}\n${result.state}` : '', keys: [], constant: true },
+        ];
+        if ($('[data-style]').checked) {
+            specs.push({ title: STYLE_TITLE, content: `文风要点：${result.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${info.styleSample}`, keys: [], constant: true });
+        }
+        renderBookRows(specs);
+        forkBuilt = { end: pick.end, title: pick.title, percent: pick.percent };
+        job.purpose = 'fork';
+        // 原作此后的走向：不长就原样用各段大纲，长了压缩。压缩失败不白费前面的条目：先放没压缩的，作者自己删或者再点一次
+        let after = forkAfterText(split, pick.title);
+        let note = '';
+        if (!after) after = '（原作在分岔点之后没有内容。）';
+        else if (after.length > FORK_AFTER_MAX) {
+            bookStatus.textContent = `正在整理原作此后的走向（各段大纲共 ${wan(after.length)} 字，压缩到 1 万字以内）…`;
+            try {
+                const short = String(await runTask(context, 'buildBook', { promptId: 'forkAfter',
+                    system: forkAfterInstructions(),
+                    user: `《${job.title}》从「${pick.title}」往后各部分的详细大纲：\n\n${after}`,
+                    format: '只输出整理结果，不要任何其他文字。',
+                })).trim();
+                if (short) after = short;
+                else note = '压缩时模型回了空，先放了没压缩的各段大纲，可以自己删减，或者再点「生成条目」重试。';
+            } catch (error) {
+                note = `压缩原作此后的走向失败（${error.message}），先放了没压缩的 ${wan(after.length)} 字，可以自己删减，或者再点「生成条目」重试。`;
+            }
+            assertWritingChat(chat, getContext());
+        }
+        forkAfterField.value = after;
+        bookStatus.textContent = `已生成 ${rows.length} 条（截至「${forkTitle}」），可修改；清空某条就跳过它。${note}核对后点「创建并绑定」，原作此后的走向会填进输入框。`;
+        await persistResults();
+        showForkInfo();
+    }
+
     buttons.build.addEventListener('click', async () => {
         buttons.build.disabled = true;
         building = true;
         bookStatus.textContent = '正在把整理资料转成世界书条目…';
+        refresh();
         try {
+            if (forking()) {
+                await buildFork();
+                return;
+            }
             const context = getContext();
             assertWritingChat(chat, context);
             const { parts, archive } = await material();
@@ -870,6 +1207,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
                 specs.push({ title: STYLE_TITLE, content: `文风要点：${result.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${meta.styleSample}`, keys: [], constant: true });
             }
             renderBookRows(specs);
+            // 现在的条目是续写用的（截至原作结尾），不再是按分岔点生成的那一份
+            forkBuilt = null;
             bookStatus.textContent = `已生成 ${rows.length} 条，可修改；清空某条就跳过它。`;
             await persistResults();
         } catch (error) {
@@ -951,29 +1290,47 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
                 savedName = await createNovelBook(getContext, chat, titleInput.value.trim() || job.title, entries);
             }
             await bindBook(getContext, chat, savedName);
+            const fork = forking() && forkBuilt;
+            // 改走向：接续点是分岔点那一章，不是原作结尾。章节在整本上认（见 bookInfo 的 end）
+            const point = fork ? bookInfo(text, { end: forkBuilt.end }) : meta;
             // 这个对话从此是续写讨论对话：记下原作接到哪，「开续写卷」时用。
+            // 改走向也写进 continuation（kind = 'fork'）：整理续写方向、开续写卷和续写同一条路；
+            // 不另开字段，另开的话 readVolume 不认、别处 writeVolume({ ...readVolume() }) 会把它抹掉
             await writeVolume(getContext(), {
                 ...readVolume(getContext()),
                 role: 'discussion',
                 continuation: {
+                    ...(fork ? { kind: 'fork', forkPercent: forkBuilt.percent } : {}),
                     title: job.title,
-                    lastVolume: meta.lastVolume,
-                    lastChapter: meta.lastChapterNumber,
-                    lastChapterTitle: meta.lastChapterTitle,
-                    ending: meta.ending,
+                    lastVolume: point.lastVolume,
+                    lastChapter: point.lastChapterNumber,
+                    lastChapterTitle: point.lastChapterTitle || (fork ? forkBuilt.title : ''),
+                    ending: point.ending,
                     planned: false,
                 },
             });
             // 先停掉还没存的第三步结果：不然清完进度它又把进度写回去
             clearTimeout(resultsTimer);
             resultsTimer = null;
-            await clearJob(job.hash);
-            // 进度已经清掉：记下来，关弹窗时 persistResults 就不会把它写回去（job 本身留着，「重试绑定」还要用书名）
-            jobCleared = true;
-            const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'continuation' });
-            notice(`已创建「${savedName}」并绑定当前对话。在这里和 AI 讨论续写方向，然后点面板上的「整理续写方向」。${renameNote}`, renameNote ? 'warning' : 'success');
+            if (fork) {
+                // 改走向不清进度（和借设定一样）：想换个分岔点重来，不用再把全书补一遍
+                await persistResults();
+            } else {
+                await clearJob(job.hash);
+                // 进度已经清掉：记下来，关弹窗时 persistResults 就不会把它写回去（job 本身留着，「重试绑定」还要用书名）
+                jobCleared = true;
+            }
+            const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: fork ? 'fork' : 'continuation' });
+            const after = fork ? forkAfterField.value.trim() : '';
+            notice(fork
+                ? `已创建「${savedName}」并绑定当前对话。原作此后的走向已经填进输入框：在【想怎么改】下写上要改什么再发送；输入框上方「规划提示词」有改走向专用的几步，聊定后点面板上的「整理续写方向」。${renameNote}`
+                : `已创建「${savedName}」并绑定当前对话。在这里和 AI 讨论续写方向，然后点面板上的「整理续写方向」。${renameNote}`, renameNote ? 'warning' : 'success');
             saving = false;
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+            if (fork) {
+                const message = forkMessage(job.title, forkBuilt.title, after || '（没有整理出原作此后的走向。）');
+                await onInsert?.(message, { cursorAt: firstBlank(message) });
+            }
         } catch (error) {
             bookStatus.textContent = savedName ? `世界书「${savedName}」已保存。${error.message}` : error.message || '保存失败。';
         } finally {
@@ -992,7 +1349,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         for (const saved of pending) {
             const row = el('div', 'novel-workflow-history-row');
             const done = saved.chunks.filter(c => c.status === 'done').length;
-            // 借设定提取完不清进度（想重新提取不用再补一遍档），所以这里也会有补完的
+            // 借设定、改走向生成完不清进度（想重新提取、换个分岔点不用再补一遍档），所以这里也会有补完的
             const finished = done === saved.chunks.length;
             const resume = el('button', 'menu_button', finished ? '打开' : '接着跑');
             resume.type = 'button';
@@ -1006,7 +1363,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
                 resumeRows = resumeRows.filter(item => item.drop !== drop);
             });
             resumeRows.push({ hash: saved.hash, drop });
-            row.append(el('span', '', `《${saved.title}》方式 ${saved.mode} · ${finished ? '已补完' : `${done}/${saved.chunks.length} 段`}${saved.purpose === 'borrow' ? ' · 借设定' : ''}`), resume, drop);
+            row.append(el('span', '', `《${saved.title}》方式 ${saved.mode} · ${finished ? '已补完' : `${done}/${saved.chunks.length} 段`}${{ borrow: ' · 借设定', fork: ' · 改走向' }[saved.purpose] ?? ''}`), resume, drop);
             box.append(row);
         }
     }
@@ -1050,8 +1407,10 @@ export async function showPlanDialog({ getContext, notice, target }) {
             assertSameChat(target, live);
             const book = await readBook(live, target.name);
             before = findOutlineEntry(book)?.content ?? '';
+            // 改走向的讨论最前面那条是原作后文（只是参考），要说清楚只收讨论里确认过的
+            const fork = readVolume(live).continuation?.kind === 'fork';
             plan.value = await runTask(live, 'buildBook', { promptId: 'continuePlan',
-                system: PLAN_INSTRUCTIONS,
+                system: fork ? `${PLAN_INSTRUCTIONS}\n${FORK_PLAN_NOTE}` : PLAN_INSTRUCTIONS,
                 user: JSON.stringify({ 讨论记录: transcript.text, 现有总纲: before.startsWith(OUTLINE_PREFIX) ? before.slice(OUTLINE_PREFIX.length) : before }),
                 format: '只输出按卷整理的续写总纲正文。',
             });
