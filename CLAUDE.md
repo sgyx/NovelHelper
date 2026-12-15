@@ -48,7 +48,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | 规划 | `outline-patch.js`、`planning.js`、`plan-dialog.js`、`plan-import.js`、`plan-prompts.js` | ✅ 纯逻辑部分 |
 | 每卷流程 | `volume.js`、`wordcount.js`、`length-calibration.js`、`archive-tail.js`、`discussion.js`、`review.js`、`evidence.js`、`finalize.js` | ✅ 纯逻辑部分 |
 | 收卷回退 | `closing.js`、`volume-close.js`、`autopilot.js` + `autopilot-logic.js`、`rollback.js`、`rewrite.js`、`history.js`、`snapshot.js` | ✅ `*-logic` / 纯函数 |
-| 续写加料 | `continuation.js`、`chunking.js`、`spice.js`、`spice-pick.js`、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
+| 续写加料 | `continuation.js`、`chunking.js`、`spice.js`、`spice-pick.js`、`spice-batch.js`、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
 | 轻量与体检 | `light.js`、`wb-check.js` 及各自的 `*-dialog.js` | ✅ 纯逻辑部分 |
 
 全部 74 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
@@ -88,6 +88,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `rollback.js` / `rewrite.js` | 写入顺序、作废标记、epoch 一错，旧对话就能继续定稿把旧剧情写回新书 |
 | `backup-data.js` 的 `relatedBookNames` | 前缀里的「·」不能省；新持久数据放到 `books` 以外或 IndexedDB，整本备份不带，换电脑静默丢失 |
 | `chunking.js` 的 `findChapters` / `makeChunks` | 章节识别五处共用；切段必须首尾相接不丢字 |
+| `spice-batch.js` 的 `failureKind` 与 `spice-dialog.js` 的 `spotCovering` | 成批加料：被拦要排在 `classifyError` 前面判，否则一处被拦整批就停；扫描入队的位置是段落中间的一句话（`spot.at` 不从段首起），正文里标「已在队列」要按范围交叠判 |
 | `spice.js` 的 `resolvePatches` | 逐处加料必须传 `offset: region.start`，漏了改动落到全书开头附近，不报错 |
 | `spice-pick.js` 的位置与 `spice-dialog.js` 的 `JOB_VERSION` | 作者点的位置存原文偏移（`spot.at`），不存段号：分段规则改了偏移照样对，段号就全错。加进度字段不要升 `JOB_VERSION`，`openBook` 遇到版本不对的进度会用空进度盖掉 |
 | `book-rules.js` 的 `parseRules`、`threads.js` 的 `statusOf` | 解析规则防误吞；状态判成「已了结」的线不再发给模型，否定词靠 `NOT_YET_RE` 先去掉 |

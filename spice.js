@@ -72,12 +72,22 @@ export function sectionAt(sections, pos) {
 
 // 场面词：这类场面本身。跳过词：原文常用来把场面一笔带过的写法，紧跟在场面词后面出现时，多半就是要加料的地方
 export const DEFAULT_SCENE_WORDS = ['洞房', '圆房', '花烛', '合卺', '交杯', '春宵', '初夜', '侍寝', '云雨', '缠绵', '温存', '宽衣', '解带', '共枕', '同榻', '同床', '罗帐', '床帐', '纱帐', '帐幔', '鸳鸯'];
-export const DEFAULT_SKIP_WORDS = ['一夜无话', '一夜无眠', '此处省略', '不可描述', '拉灯', '熄了灯', '吹熄', '吹灭', '红烛', '翌日', '次日', '第二天', '天亮', '天明', '清晨'];
+// 跳过词：只有跟在场面词后面才算「一笔带过」的说法。单独出现太常见（一本书里「翌日」能有几百处），不能单独算
+export const DEFAULT_SKIP_WORDS = ['拉灯', '熄了灯', '吹熄', '吹灭', '红烛', '翌日', '次日', '第二天', '天亮', '天明', '清晨'];
+// 一笔带过的说法：单独出现就算，附近没有场面词也列出来（打斗、赶路这类没有固定场面词的也靠它找）。
+// * 代表几个字：「一番*之后」能对上「一番云雨之后」「一番苦战之后」
+export const DEFAULT_STRONG_WORDS = ['一夜无话', '一夜无眠', '此处省略', '不可描述', '按下不表', '暂且不表', '略过不提', '不必细说', '不必细表', '不再赘述', '一番*之后', '一番*过后'];
 // 跳过词要在场面词之后这么多字以内才算「一笔带过」
-const SKIP_RANGE = 600;
+export const SKIP_RANGE = 600;
 // 同一章里离得这么近的命中算同一处
 const CLUSTER_RANGE = 1500;
+// 场面词落在一章最后这么多字里：写到这儿就换章了，多半是略过去了。只对真正的章算
+const TAIL_RANGE = 300;
+// 单独出现的一笔带过的说法，离得这么近的算同一处（同一句话里连用两个的情况）
+const STRONG_MERGE = 200;
 export const MAX_CANDIDATES = 300;
+// * 最多代表这么多字，而且不跨标点
+const WILDCARD = '[^\\s，。！？；：、,.!?;:“”‘’「」『』（）()]{1,10}';
 
 export function splitWords(text) {
     return [...new Set(String(text ?? '').split(/[\s,，、;；|｜]+/).map(word => word.trim()).filter(word => [...word].length >= 2))];
@@ -86,13 +96,28 @@ export function splitWords(text) {
 function allHits(text, words) {
     const hits = [];
     for (const word of words) {
+        if (word.includes('*')) {
+            // 带 * 的词：* 换成「几个不是标点的字」。命中记的是原文里实际的那几个字
+            const pattern = word.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join(WILDCARD);
+            if (!word.replace(/\*/g, '')) continue;
+            for (const match of text.matchAll(new RegExp(pattern, 'g'))) hits.push({ pos: match.index, word: match[0], length: match[0].length });
+            continue;
+        }
         let at = text.indexOf(word);
         while (at >= 0) {
-            hits.push({ pos: at, word });
+            hits.push({ pos: at, word, length: word.length });
             at = text.indexOf(word, at + word.length);
         }
     }
     return hits.sort((a, b) => a.pos - b.pos);
+}
+
+/** pos 是不是落在这一章的标题行里 */
+function inHeading(text, section, pos) {
+    const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+    if (lineStart > section.start + 2) return false;
+    const lineEnd = text.indexOf('\n', pos);
+    return text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd).trim() === section.title;
 }
 
 /** 命中处前后的一小段原文，用来在列表里认出是哪一场。不跨段落太多：遇到换行就收住。 */
@@ -108,47 +133,91 @@ export function snippetAround(text, pos, { before = 50, after = 110, limit = tex
 }
 
 /**
- * 在全书里找可能要加料的地方。只在本地按词找，不花钱。
- * 返回 [{ pos, section, words, skip, score, snippet }]，按在书里的先后排；最多 MAX_CANDIDATES 处（truncated 标出）。
- * score：命中几种场面词，后面紧跟跳过词再加 2 —— 「洞房……翌日」比单独提一句「洞房」更像一笔带过。
+ * 在全书里找「一笔带过」的地方。三种算更像的（kind）：
+ * - skip：场面词后面 SKIP_RANGE 字以内跟着跳过词或一笔带过的说法；
+ * - tail：场面词落在一章的最后 TAIL_RANGE 字里（只对认出来的章算，按字数切的伪分节不算）；
+ * - strong：一笔带过的说法单独出现，附近没有场面词。
+ * 其余的场面词命中是 plain（只是提到了这个词）。
+ * 每条带 skipHits（后面那些词的位置，strong 标出是不是一笔带过的说法）和 lastPos，定具体位置时要用。
+ * 超过 MAX_CANDIDATES 时先丢 plain 的：以前是先截断再过滤，词太泛时真正的加料点会被挤出列表。
  */
-export function scanCandidates(text, sections, { sceneWords = DEFAULT_SCENE_WORDS, skipWords = DEFAULT_SKIP_WORDS } = {}) {
+export function scanCandidates(text, sections, { sceneWords = DEFAULT_SCENE_WORDS, skipWords = DEFAULT_SKIP_WORDS, strongWords = DEFAULT_STRONG_WORDS } = {}) {
     const source = String(text ?? '');
     const scene = allHits(source, sceneWords);
-    const skips = allHits(source, skipWords);
+    const strongSet = new Set(strongWords);
+    // 旧进度里跳过词那一栏还留着「一夜无话」这些：两栏都有的按一笔带过的说法算，不重复命中
+    // 章名里的词不算（「第十二章 洞房花烛」）：那是在说这一章写的是什么，不是正文里的一处，也定不出位置
+    const inBody = hit => {
+        const section = sectionAt(sections, hit.pos);
+        return !(section && 'number' in section && inHeading(source, section, hit.pos));
+    };
+    const skips = [
+        ...allHits(source, skipWords.filter(word => !strongSet.has(word))).map(hit => ({ ...hit, strong: false })),
+        ...allHits(source, strongWords).map(hit => ({ ...hit, strong: true })),
+    ].filter(inBody).sort((a, b) => a.pos - b.pos);
     const clusters = [];
     for (const hit of scene) {
+        if (!inBody(hit)) continue;
         const section = sectionAt(sections, hit.pos);
         const last = clusters.at(-1);
         if (last && last.section === section && hit.pos - last.lastPos <= CLUSTER_RANGE) {
             last.words.add(hit.word);
             last.lastPos = hit.pos;
+            last.hits.push(hit.pos);
             continue;
         }
-        clusters.push({ pos: hit.pos, lastPos: hit.pos, section, words: new Set([hit.word]) });
+        clusters.push({ pos: hit.pos, lastPos: hit.pos, hits: [hit.pos], section, words: new Set([hit.word]) });
     }
     let k = 0;
+    const used = new Set();
     const result = clusters.map(cluster => {
         while (k < skips.length && skips[k].pos < cluster.pos) k++;
-        const skip = new Set();
+        const skipHits = [];
         for (let j = k; j < skips.length && skips[j].pos <= cluster.lastPos + SKIP_RANGE; j++) {
-            if (skips[j].pos < cluster.section.end) skip.add(skips[j].word);
+            if (skips[j].pos >= cluster.section.end) break;
+            skipHits.push(skips[j]);
+            used.add(skips[j]);
         }
+        const skip = [...new Set(skipHits.map(hit => hit.word))];
+        const tail = 'number' in cluster.section && cluster.section.end - cluster.lastPos <= TAIL_RANGE;
         return {
             pos: cluster.pos,
+            lastPos: cluster.lastPos,
+            hits: cluster.hits,
             section: cluster.section,
             words: [...cluster.words],
-            skip: [...skip],
-            score: cluster.words.size + (skip.size ? 2 : 0),
+            skip,
+            skipHits,
+            kind: skip.length ? 'skip' : tail ? 'tail' : 'plain',
+            score: cluster.words.size + (skip.length ? 2 : 0),
             snippet: snippetAround(source, cluster.pos, { limit: cluster.section.end }),
         };
     });
-    return { candidates: result.slice(0, MAX_CANDIDATES), truncated: Math.max(0, result.length - MAX_CANDIDATES) };
+    // 没挂在任何场面词后面的「一笔带过的说法」：各算一处
+    let lone = null;
+    for (const hit of skips) {
+        if (!hit.strong || used.has(hit)) continue;
+        const section = sectionAt(sections, hit.pos);
+        if (lone && lone.section === section && hit.pos - lone.lastPos <= STRONG_MERGE) {
+            lone.lastPos = hit.pos;
+            lone.skipHits.push(hit);
+            if (!lone.skip.includes(hit.word)) lone.skip.push(hit.word);
+            continue;
+        }
+        lone = {
+            pos: hit.pos, lastPos: hit.pos, hits: [], section, words: [], skip: [hit.word], skipHits: [hit], kind: 'strong', score: 2,
+            snippet: snippetAround(source, hit.pos, { limit: section?.end ?? source.length }),
+        };
+        result.push(lone);
+    }
+    result.sort((a, b) => a.pos - b.pos);
+    if (result.length <= MAX_CANDIDATES) return { candidates: result, truncated: 0 };
+    const likely = result.filter(item => item.kind !== 'plain');
+    const room = Math.max(0, MAX_CANDIDATES - likely.length);
+    const kept = new Set([...likely.slice(0, MAX_CANDIDATES), ...result.filter(item => item.kind === 'plain').slice(0, room)]);
+    return { candidates: result.filter(item => kept.has(item)), truncated: result.length - kept.size };
 }
 
-/* ---- 就地资料 ---- */
-
-// 本章超过这么长就只取加料点前后的节选：有的 txt 一「章」几万字（没分章的长段、合并章）
 export const MAX_REGION = 16000;
 const BEFORE_CHARS = 1500;
 const AFTER_CHARS = 1200;

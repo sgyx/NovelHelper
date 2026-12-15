@@ -454,6 +454,49 @@
     gap: 0.4rem;
 }
 
+/* 原作加料 · 扫描候选：勾选框、几行说明、按钮三栏；说明里章名、定好的位置、前后原文各占一行 */
+.novel-workflow-archive .novel-workflow-cands {
+    max-height: 22rem;
+    gap: 0.5rem;
+}
+
+.novel-workflow-archive .novel-workflow-cand {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 0.5rem;
+}
+
+.novel-workflow-cand > div {
+    display: grid;
+    gap: 0.15rem;
+}
+
+/* 前后的原文只是用来认出是哪一场，最多三行 */
+.novel-workflow-cand > div > div:nth-child(3) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+}
+
+/* 手机上按钮放到说明下面：并排的话说明那一栏只剩十来个字宽 */
+@media (max-width: 600px) {
+    .novel-workflow-archive .novel-workflow-cand {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .novel-workflow-cand > .menu_button {
+        grid-column: 2;
+        justify-self: start;
+    }
+}
+
+/* 模型筛过判了「否」的调淡，但还能自己勾 */
+.novel-workflow-cand[data-off] {
+    opacity: 0.55;
+}
+
 [data-tone="warn"].novel-workflow-hint,
 .novel-workflow-hint[data-tone="warn"] {
     color: var(--SmartThemeQuoteColor);

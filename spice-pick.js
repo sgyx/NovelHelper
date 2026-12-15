@@ -417,13 +417,23 @@ export const AT_LEAD = '以下是任务资料：作者的要求和原作正文�
 export const AT_REMINDER = `【任务提醒】不要扮演角色，不要输出思考过程，不要抄原文。只按系统说明的格式输出：${AT_FORMAT}`;
 export const AT_MARKERS = ['〓正文〓'];
 
+/** 扫描出来的一处是凭什么找到的，一句话。请求里和队列里都用它 */
+export function scanNote(scan) {
+    const words = scan?.words?.length ? `「${scan.words.join('、')}」` : '';
+    const skip = scan?.skip?.length ? `「${scan.skip.join('、')}」` : '';
+    if (words && skip) return `原文这里提到${words}，后面紧跟着${skip}，中间那场戏没有展开写`;
+    if (skip) return `原文这里用${skip}一句带过`;
+    if (words) return `原文这里提到${words}，没有展开写`;
+    return '原文在这里一笔带过';
+}
+
 /**
  * 一处固定位置的请求资料。spot.at 是作者点中的那一段（或连着的几段），spot.replace 表示换掉它（否则接在它后面写）。
  * redo：{ draft, feedback }，按意见重写时带上上一稿和作者的意见。
  * extend：{ draft }，接着往下写：带上已经写好的，只要新接上的部分（调用方把两段拼起来）。
  * spot.fix：查后文的条目，值是「前面改动了什么」，请求只带这一段和前后一小截。
  */
-export function atRequest({ title, text, sections, spot, globalWant, names, log, redo = null, extend = null }) {
+export function atRequest({ title, text, sections, spot, globalWant, names, log, redo = null, extend = null, nudge = '' }) {
     const section = sectionAt(sections, spot.at.start);
     const own = String(spot.want ?? '').trim();
     const redoBlocks = redo?.draft ? [
@@ -452,17 +462,23 @@ export function atRequest({ title, text, sections, spot, globalWant, names, log,
         `【作者的要求】\n${want}`,
         // 接着写的时候字数说的是新接上的那一段，写在下面【接着写】里，这里不重复
         target && !extend?.draft ? `【篇幅】新写的正文 ${target} 字左右。` : '',
+        // 扫描出来的：告诉模型这里是按什么词找到的，它才知道要补的是哪一场
+        spot.scan ? `【这一处是怎么找到的】按词在本地找到的：${scanNote(spot.scan)}。位置已经定好，把略过去的那场戏写出来。` : '',
         names?.length ? `【涉及的人物】${names.join('、')}` : '',
         excerpts.length ? `【相关人物在前文的原文摘录】（按时间顺序，只是摘录）\n${excerpts.map(item => `＝${item.section}＝\n${item.text}`).join('\n\n')}` : '',
         log ? `【已加料记录】（之前在别处加过的内容，算数）\n${log}` : '',
         ...redoBlocks,
         `【位置之前的原文：${section?.title ?? ''}${context.trimmed ? '（节选）' : context.borrowed ? '（位置离本章开头很近，前面带了上文的结尾）' : ''}】\n${text.slice(...context.before).trim()}`,
-        spot.replace
-            ? `【要换掉的这一段】\n${text.slice(spot.at.start, spot.at.end).trim()}\n（新正文整个替换上面这一段。）`
-            : '【在这里写】（新正文插在这里：接在上面最后一段之后、下面第一段之前。）',
+        spot.replace && spot.elided
+            // 换掉的只是一笔带过的那一句：这句里顺带交代的别的事不能跟着丢
+            ? `【要换掉的这一句】\n${text.slice(spot.at.start, spot.at.end).trim()}\n（这句是原文一笔带过的写法（「${spot.elided}」）。新正文整个替换这一句，接在上面的原文后面、下面的原文前面；这句里交代的别的事（时间、地点、谁做了什么、之后怎样了）要在新正文里写到，别丢。）`
+            : spot.replace
+                ? `【要换掉的这一段】\n${text.slice(spot.at.start, spot.at.end).trim()}\n（新正文整个替换上面这一段。）`
+                : '【在这里写】（新正文插在这里：接在上面最后一段之后、下面第一段之前。）',
         extend?.draft ? `【已经写好的部分】（你上次在这个位置写的，就放在上面说的位置；作者要你接着往下写）\n${extend.draft}` : '',
         extend?.draft ? `【接着写】从【已经写好的部分】的结尾接着往下写${target ? ` ${target} 字左右` : ''}：不要重复、不要改动已经写好的；写完仍然要接得上【位置之后的原文】。〓正文〓里只写新接上的部分。` : '',
         `【位置之后的原文】\n${text.slice(...context.after).trim() || '（后面没有了，这里是全书结尾。）'}`,
+        nudge,
     ];
     return blocks.filter(Boolean).join('\n\n');
 }
@@ -510,20 +526,21 @@ const FIX_MAX_RATIO = 2;
 export function checkProse(parsed, { target = 0, original = null } = {}) {
     const warn = [];
     const size = parsed.content.replace(/\s/g, '').length;
-    let doubt = false;
+    // 存疑的原因：refusal 像拒绝、length 查后文改完长短差太多、short 比要的少得多。成批跑时按它决定要不要自动重写一次
+    let doubt = '';
     const before = original === null ? 0 : original.replace(/\s/g, '').length;
     if (size <= REFUSAL_MAX && REFUSAL_RE.test(parsed.content) && !(original !== null && REFUSAL_RE.test(original))) {
         warn.push('这段很短，读着像是模型在拒绝，默认不勾');
-        doubt = true;
+        doubt = 'refusal';
     } else if (before > 0 && (size < before * FIX_MIN_RATIO || size > before * FIX_MAX_RATIO + 60)) {
         warn.push(`原来 ${before} 字，改完 ${size} 字，差得太多：可能不只改了提到那件事的地方，默认不勾`);
-        doubt = true;
+        doubt = 'length';
     } else if (target > 0 && size < target * SHORT_RATIO) {
         warn.push(`只写了 ${size} 字，比要的 ${target} 字少得多，默认不勾`);
-        doubt = true;
+        doubt = 'short';
     }
     if (!parsed.complete && !SENT_END_RE.test(parsed.content.at(-1) ?? '')) warn.push('回复可能没写完（接着要了一次还是断在半句上）');
-    return { warn, on: !doubt };
+    return { warn, on: !doubt, doubt };
 }
 
 /**
@@ -555,10 +572,10 @@ export function proseResult(text, spot, parsed, { style }) {
         return { patches: [{ fixed: true, same: true, type, anchor: '', content: '', on: false, error: '这一段不用改（模型原样抄了一遍）' }], log: parsed.log, complete: parsed.complete };
     }
     const placed = layoutEdit(text, { start, end: spot.at.end, type }, lines, style);
-    const { warn, on } = checkProse(parsed, { target: spot.fix ? 0 : Number(spot.target) || 0, original });
+    const { warn, on, doubt } = checkProse(parsed, { target: spot.fix ? 0 : Number(spot.target) || 0, original });
     return {
         patches: [{
-            fixed: true, type, anchor: '', content: parsed.content, on, warn,
+            fixed: true, type, anchor: '', content: parsed.content, on, warn, doubt,
             edit: { start: placed.start, end: placed.end, insert: placed.insert }, removed: placed.end - placed.start, added: placed.added,
         }],
         log: parsed.log, complete: parsed.complete,

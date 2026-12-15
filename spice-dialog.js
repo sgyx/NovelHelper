@@ -2,25 +2,32 @@
 // 不碰对话和世界书：原文和进度只存在浏览器里（酒馆自带的 localforage），结果只导出成文件。
 // 纯逻辑在 spice.js（扫描、补丁、合成）和 spice-pick.js（看正文、搜索、作者点中位置后只写正文）。
 import { decode, hashText, isBlockedError, isGenericError } from './chunking.js';
+import { keepAliveState, startKeepAlive, stopKeepAlive } from './keepalive.js';
 import { captureToasts } from './autopilot.js';
 import { ABORT_NAME, findProfile, runTask } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
 import { getRoute, getSettings } from './settings.js';
 import {
-    DEFAULT_SCENE_WORDS, DEFAULT_SKIP_WORDS, SPICE_FORMAT, SPICE_LEAD, SPICE_REMINDER, SPOT_INSTRUCTIONS,
+    DEFAULT_SCENE_WORDS, DEFAULT_SKIP_WORDS, DEFAULT_STRONG_WORDS, MAX_REGION, SPICE_FORMAT, SPICE_LEAD, SPICE_REMINDER, SPOT_INSTRUCTIONS,
     applyEdits, bookSections, changeList, continueRequest, jobEdits, logFor, parsePatches, regionFor, resolvePatches, resumeMode,
     scanCandidates, sectionAt, spicedFileName, splitWords, spotRequest, wholeInstructions, wholeLimit, wholeRequest,
 } from './spice.js';
 import {
     AT_FORMAT, AT_INSTRUCTIONS, AT_LEAD, AT_MARKERS, AT_REMINDER, DEFAULT_TARGET, FIX_FORMAT, FIX_INSTRUCTIONS, FIX_LEAD, FIX_REMINDER, RANGE_MAX,
     addVersion, atRequest, buildParagraphs, changesDoc, deleteResult, draftOf, fixSpot, growWindow, paraAt, paraText, parseProse, percentAt,
-    pickStyle, pickedSpot, posAtPercent, proseResult, searchBook, versionResult, windowAround,
+    pickStyle, pickedSpot, posAtPercent, proseResult, scanNote, searchBook, versionResult, windowAround,
 } from './spice-pick.js';
+import {
+    MARK_OPEN, QUOTA_STRIKES, STOP_AFTER, TRIAGE_FORMAT, TRIAGE_INSTRUCTIONS, TRIAGE_LEAD, TRIAGE_REMINDER, betterResult, countsAsFailure, failureKind,
+    mapPercent, markEdits, parseTriage, resultTrouble, retryNudge, scanSpot, triageBatches, triageRequest,
+} from './spice-batch.js';
 
 const JOB_VERSION = 1;
 // 回复被最大长度截断时最多接着要几次：逐处的一般一次写得完，改走向要重写后半本，多给几次
 const MORE_SPOT = 1;
 const MORE_WHOLE = 4;
+// 「先试写几处」：成批跑之前先看看这个模型和预设写出来什么样、会不会被拦
+const TRY_COUNT = 3;
 
 const wan = n => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n));
 
@@ -77,7 +84,7 @@ function spiceCap(context) {
 function emptyJob(hash, title, charset, chars) {
     return {
         v: JOB_VERSION, hash, title, charset, chars,
-        names: '', want: '', sceneWords: DEFAULT_SCENE_WORDS.join(' '), skipWords: DEFAULT_SKIP_WORDS.join(' '),
+        names: '', want: '', sceneWords: DEFAULT_SCENE_WORDS.join(' '), skipWords: DEFAULT_SKIP_WORDS.join(' '), strongWords: DEFAULT_STRONG_WORDS.join(' '),
         mode: 'spots', spots: [], whole: { want: '', reroute: false, status: 'idle', note: '', result: null },
         updatedAt: Date.now(),
     };
@@ -151,19 +158,25 @@ export async function showSpiceDialog({ getContext, notice }) {
                 </div>
             </div>
             <details data-scan-box>
-                <summary>或者：按词扫描全书，找一笔带过的地方</summary>
-                <p class="novel-workflow-hint">适合有固定说法的场面（洞房、疗伤、沐浴这类）：原文写到这里常常一句「一夜无话」就跳过去了。打斗这类没有固定说法的按词找不到，用上面的自己找。扫描出来的地方由模型在那一章里挑具体位置。</p>
-                <label>场面词 <span class="novel-workflow-hint">这类场面本身</span><input data-scene class="text_pole"></label>
-                <label>跳过词 <span class="novel-workflow-hint">原文用来一笔带过的写法；紧跟在场面词后面出现的，更可能是要加料的地方</span><input data-skip class="text_pole"></label>
-                <div class="novel-workflow-actions">
+                <summary>或者：按词扫描全书，把一类一笔带过的地方都找出来</summary>
+                <p class="novel-workflow-hint">原文写到一场戏，常常一句话就跳过去了（「一夜无话」「一番苦战之后」）。这里在本地按词找，不花钱。找到的每一处，位置由插件按那句话定好（列表里写着换掉哪一句、或者接在哪一句后面），模型只写正文；位置不对的点「到正文里点」自己定。</p>
+                <label>一笔带过的说法 <span class="novel-workflow-hint">单独出现就算一处。* 代表几个字：「一番*之后」能对上「一番苦战之后」</span><input data-strong class="text_pole"></label>
+                <label>场面词 <span class="novel-workflow-hint">这类场面本身。只想找上面那些说法的话，这一栏可以清空</span><input data-scene class="text_pole"></label>
+                <label>跳过词 <span class="novel-workflow-hint">跟在场面词后面才算的说法（「翌日」这类单独出现太常见）</span><input data-skip class="text_pole"></label>
+                <div class="novel-workflow-find">
                     <button data-scan type="button" class="menu_button">扫描全书</button>
-                    <label><input data-only-skip type="checkbox" checked> 只看后面紧跟跳过词的</label>
-                    <span data-scan-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
+                    <label><input data-only-skip type="checkbox" checked> 只看更像一笔带过的</label>
+                    <label title="列表和队列里不显示原文和命中的词，只显示在哪一章、全书百分之几。还没读到那里、不想被剧透时用"><input data-spoiler type="checkbox"> 防剧透：不显示原文</label>
                 </div>
-                <div data-candidates class="novel-workflow-lookup-list"></div>
+                <span data-scan-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
+                <div data-candidates class="novel-workflow-lookup-list novel-workflow-cands"></div>
                 <div class="novel-workflow-actions">
                     <button data-add-picked type="button" class="menu_button" disabled>把勾选的加进队列</button>
+                    <button data-pick-all type="button" class="menu_button">全选</button>
+                    <button data-triage type="button" class="menu_button" title="把每一处前后的原文分批发给模型，判断是不是真的略过了一场戏（按词找到的不少只是碰巧提到这个词），顺便认出这场戏里是谁。判「否」的取消勾选">让模型先筛一遍</button>
+                    <button data-triage-stop type="button" class="menu_button" hidden>停</button>
                 </div>
+                <span data-triage-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
                 <div class="novel-workflow-route-row">也可以把一整章交给模型：<input data-chapter class="text_pole" placeholder="章号或标题里的字，例：120 或 洞房花烛">
                     <button data-add-chapter type="button" class="menu_button">加这一章</button></div>
                 <span data-chapter-status class="novel-workflow-hint"></span>
@@ -173,9 +186,11 @@ export async function showSpiceDialog({ getContext, notice }) {
             <h4>第四步：逐处生成</h4>
             <div class="novel-workflow-actions">
                 <button data-run type="button" class="menu_button">生成还没写的</button>
+                <button data-run-try type="button" class="menu_button" hidden title="只写排在最前面的几处：先看看这个模型和预设写出来什么样、会不会被拦，再决定要不要全部跑">先试写 ${TRY_COUNT} 处</button>
                 <button data-pause type="button" class="menu_button" hidden>暂停</button>
                 <span data-run-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
             </div>
+            <span data-run-plan class="novel-workflow-hint"></span>
             <div data-queue></div>
         </div>
         <div class="novel-workflow-section" data-whole-box hidden>
@@ -200,6 +215,12 @@ export async function showSpiceDialog({ getContext, notice }) {
                 <button data-export-list type="button" class="menu_button">导出改动清单</button>
                 <span data-export-status role="status" aria-live="polite" class="novel-workflow-hint"></span>
             </div>
+            <label class="novel-workflow-change-head"><input data-export-mark type="checkbox">
+                <span>在新写的地方前后加上标记「${MARK_OPEN}」 <span class="novel-workflow-hint">只加在「导出加料版 txt」里。导进阅读器后搜「${MARK_OPEN}」就能一处处跳着看</span></span></label>
+            <div class="novel-workflow-find">
+                <label>原书读到 <input data-read-percent class="text_pole novel-workflow-narrow" type="number" min="0" max="100" step="0.1"> %</label>
+                <span data-read-mapped class="novel-workflow-hint">填上原书的阅读进度，告诉你在加料版里是百分之几（加料版是一本新书，进度不会跟过来）</span>
+            </div>
         </div>`;
     const $ = selector => root.querySelector(selector);
     const titleInput = $('[data-title]');
@@ -211,6 +232,13 @@ export async function showSpiceDialog({ getContext, notice }) {
     const namesInput = $('[data-names]');
     const sceneInput = $('[data-scene]');
     const skipInput = $('[data-skip]');
+    const strongInput = $('[data-strong]');
+    const spoilerBox = $('[data-spoiler]');
+    const markBox = $('[data-export-mark]');
+    const readPercent = $('[data-read-percent]');
+    const readMapped = $('[data-read-mapped]');
+    const runPlan = $('[data-run-plan]');
+    const triageStatus = $('[data-triage-status]');
     const onlySkip = $('[data-only-skip]');
     const candidatesBox = $('[data-candidates]');
     const scanStatus = $('[data-scan-status]');
@@ -235,7 +263,8 @@ export async function showSpiceDialog({ getContext, notice }) {
     const pickReplace = $('[data-pick-replace]');
     const pickStatus = $('[data-pick-status]');
     const buttons = Object.fromEntries(['scan', 'add-picked', 'add-chapter', 'run', 'pause', 'whole-run', 'whole-pause', 'export', 'export-changes', 'export-list',
-        'find-run', 'jump', 'read-start', 'read-last', 'reader-close', 'reader-prev', 'reader-next', 'pick-run', 'pick-add', 'pick-more', 'pick-delete']
+        'find-run', 'jump', 'read-start', 'read-last', 'reader-close', 'reader-prev', 'reader-next', 'pick-run', 'pick-add', 'pick-more', 'pick-delete',
+        'run-try', 'pick-all', 'triage', 'triage-stop']
         .map(name => [name, $(`[data-${name}]`)]));
 
     let text = '';
@@ -257,6 +286,8 @@ export async function showSpiceDialog({ getContext, notice }) {
     const openFollow = new Set();
     const picked = new Set();
     let running = false;
+    // 正在让模型筛候选（也算 running：不许关弹窗、不许同时生成）
+    let triaging = false;
     let stopRequested = false;
     let controller = null;
     let saveTimer = null;
@@ -275,6 +306,18 @@ export async function showSpiceDialog({ getContext, notice }) {
     });
 
     const mode = () => root.querySelector('input[name="nws-mode"]:checked').value;
+    // 成批跑和筛选要几分钟到几十分钟：手机切到后台会被冻结、请求断掉。和自动写本卷共用同一个开关
+    // 只停自己开的：自动写本卷可能正在别的对话里跑着，它开的保活不能被这边顺手关掉
+    let keepAliveMine = false;
+    function holdAwake() {
+        if (getSettings(getContext()).autopilotKeepAlive === false || keepAliveState().on) return;
+        startKeepAlive();
+        keepAliveMine = true;
+    }
+    function releaseAwake() {
+        if (keepAliveMine) stopKeepAlive();
+        keepAliveMine = false;
+    }
 
     async function saveJob() {
         if (!job) return;
@@ -301,12 +344,15 @@ export async function showSpiceDialog({ getContext, notice }) {
         job.names = namesInput.value;
         job.sceneWords = sceneInput.value;
         job.skipWords = skipInput.value;
+        job.strongWords = strongInput.value;
+        job.spoiler = spoilerBox.checked;
+        job.mark = markBox.checked;
         job.mode = mode();
         job.whole.want = wholeWant.value;
         job.whole.reroute = rerouteBox.checked;
         scheduleSave();
     }
-    for (const field of [titleInput, wantInput, namesInput, sceneInput, skipInput, wholeWant]) field.addEventListener('input', syncForm);
+    for (const field of [titleInput, wantInput, namesInput, sceneInput, skipInput, strongInput, wholeWant]) field.addEventListener('input', syncForm);
     rerouteBox.addEventListener('change', syncForm);
     for (const radio of root.querySelectorAll('input[name="nws-mode"]')) {
         radio.addEventListener('change', () => {
@@ -340,6 +386,9 @@ export async function showSpiceDialog({ getContext, notice }) {
             : `这本 ${wan(text.length)} 字，超过整本一次能发的约 ${wan(limit)} 字，只能逐处加料。想从某章起改走向，用「续写已有小说」里的「只用到第几章」截断后续写。`;
         for (const radio of root.querySelectorAll('input[name="nws-mode"]')) radio.disabled ||= running;
         buttons.scan.disabled = running;
+        buttons['pick-all'].disabled = buttons.triage.disabled = running || !candidates.length;
+        buttons.triage.hidden = triaging;
+        buttons['triage-stop'].hidden = !triaging;
         buttons['add-picked'].disabled = running || !picked.size;
         buttons['add-picked'].textContent = picked.size ? `把勾选的 ${picked.size} 处加进队列` : '把勾选的加进队列';
         buttons['add-chapter'].disabled = running;
@@ -347,7 +396,9 @@ export async function showSpiceDialog({ getContext, notice }) {
         buttons.run.hidden = running;
         buttons.run.disabled = !pending;
         buttons.run.textContent = pending ? `生成还没写的（${pending} 处）` : '都生成过了';
-        buttons.pause.hidden = !running || whole;
+        // 处数多了才给「先试写」：三五处直接全跑就是了
+        buttons['run-try'].hidden = running || pending <= TRY_COUNT + 1;
+        buttons.pause.hidden = !running || whole || triaging;
         buttons['whole-run'].hidden = running;
         buttons['whole-run'].textContent = job?.whole.result ? '重新生成' : '生成';
         buttons['whole-pause'].hidden = !running || !whole;
@@ -379,6 +430,11 @@ export async function showSpiceDialog({ getContext, notice }) {
         namesInput.value = saved.names ?? '';
         sceneInput.value = saved.sceneWords ?? DEFAULT_SCENE_WORDS.join(' ');
         skipInput.value = saved.skipWords ?? DEFAULT_SKIP_WORDS.join(' ');
+        strongInput.value = saved.strongWords ?? DEFAULT_STRONG_WORDS.join(' ');
+        spoilerBox.checked = Boolean(saved.spoiler);
+        markBox.checked = Boolean(saved.mark);
+        readPercent.value = '';
+        triageStatus.textContent = '';
         wholeWant.value = saved.whole?.want ?? '';
         rerouteBox.checked = Boolean(saved.whole?.reroute);
         const radio = root.querySelector(`input[name="nws-mode"][value="${saved.mode === 'whole' ? 'whole' : 'spots'}"]`);
@@ -389,7 +445,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         scanStatus.textContent = '';
         pickTarget.value = String(saved.target ?? DEFAULT_TARGET);
         // 之前用过扫描的，把扫描那一块展开着，不然看起来像是功能没了
-        $('[data-scan-box]').open = saved.spots.some(spot => !spot.at);
+        $('[data-scan-box]').open = saved.spots.some(spot => !spot.at || spot.scan);
         closeReader();
         findInput.value = '';
         findStatus.textContent = '';
@@ -484,27 +540,44 @@ export async function showSpiceDialog({ getContext, notice }) {
 
     buttons.scan.addEventListener('click', () => {
         const sceneWords = splitWords(sceneInput.value);
-        if (!sceneWords.length) {
-            scanStatus.textContent = '请至少填一个场面词。';
+        const strongWords = splitWords(strongInput.value);
+        if (!sceneWords.length && !strongWords.length) {
+            scanStatus.textContent = '「一笔带过的说法」和「场面词」至少填一栏。';
             return;
         }
-        const result = scanCandidates(text, sections, { sceneWords, skipWords: splitWords(skipInput.value) });
+        const result = scanCandidates(text, sections, { sceneWords, skipWords: splitWords(skipInput.value), strongWords });
         candidates = result.candidates;
         picked.clear();
+        triageStatus.textContent = '';
         renderCandidates(result.truncated);
         refresh();
     });
     onlySkip.addEventListener('change', () => renderCandidates(0));
+    spoilerBox.addEventListener('change', () => {
+        syncForm();
+        renderCandidates(0);
+        renderQueue();
+    });
+
+    /** 这个候选落在原文哪里（换掉哪一句 / 接在哪一句后面）。算一次记在候选上：列表、查重、入队都要用 */
+    function candidateSpot(item) {
+        item.spot ??= scanSpot({ text, index: paraIndex, sections, candidate: item, target: job.target ?? DEFAULT_TARGET });
+        return item.spot;
+    }
+
+    const candidateQueued = item => job.spots.some(spot => spot.id === candidateSpot(item).id || (!spot.at && spot.pos === item.pos));
+    const shownCandidates = () => candidates.filter(item => !onlySkip.checked || item.kind !== 'plain');
+    const VERDICT_LABELS = { yes: '是', no: '否', unsure: '拿不准' };
 
     function renderCandidates(truncated) {
         candidatesBox.replaceChildren();
-        const queued = new Set(job.spots.filter(spot => !spot.at).map(spot => spot.pos));
-        const shown = candidates.filter(item => !onlySkip.checked || item.skip.length);
+        const shown = shownCandidates();
+        const hide = spoilerBox.checked;
         for (const item of shown) {
-            const row = el('label');
+            const row = el('label', 'novel-workflow-cand');
             const box = el('input');
             box.type = 'checkbox';
-            const inQueue = queued.has(item.pos);
+            const inQueue = candidateQueued(item);
             box.checked = picked.has(item.pos);
             box.disabled = inQueue;
             box.addEventListener('change', () => {
@@ -512,24 +585,141 @@ export async function showSpiceDialog({ getContext, notice }) {
                 else picked.delete(item.pos);
                 refresh();
             });
-            const tags = [item.words.join('、'), item.skip.length ? `后接「${item.skip.join('、')}」` : '', inQueue ? '已在队列' : ''].filter(Boolean).join(' · ');
-            // 不想让模型在这一章里自己挑位置的，可以翻到正文里自己点
+            const spot = candidateSpot(item);
+            const verdict = job.triage?.[item.pos];
+            if (verdict?.verdict === 'no') row.dataset.off = '1';
+            const why = item.kind === 'strong' ? `一笔带过的说法「${item.skip.join('、')}」`
+                : [item.words.join('、'), item.skip.length ? `后接「${item.skip.join('、')}」` : item.kind === 'tail' ? '在这一章结尾' : ''].filter(Boolean).join(' · ');
+            const tags = [
+                hide ? '' : why,
+                verdict ? `模型：${VERDICT_LABELS[verdict.verdict]}${verdict.blocked ? '（筛的时候被拦了，多半就是）' : ''}${verdict.names?.length && !hide ? ` · ${verdict.names.join('、')}` : ''}` : '',
+                inQueue ? '已在队列' : '',
+            ].filter(Boolean).join(' · ');
+            // 位置已经按那句话定好了，写在这里；不对的可以翻到正文里自己点
+            const place = hide ? '' : spot.replace ? `→ 换掉「${spot.snippet}」` : `→ 接在「${spot.snippet}」后面`;
             const look = el('button', 'menu_button', '到正文里点');
             look.type = 'button';
-            look.title = '翻到正文里这个地方，自己点中一段再写：位置由你定，不用模型在这一章里挑';
+            look.title = '翻到正文里这个地方，自己点中一段再写：上面定的位置不对时用';
             look.addEventListener('click', event => {
                 event.preventDefault();
                 openReader(item.pos, [...item.words, ...item.skip]);
                 readerBox.scrollIntoView({ block: 'start' });
             });
-            row.append(box, el('span', '', item.section.title), el('span', 'novel-workflow-hint', tags), el('span', 'novel-workflow-hint', item.snippet), look);
+            // 一行挤不下：章名和怎么找到的一行，定好的位置一行，前后的原文一行
+            const body = el('div');
+            const head = el('div');
+            head.append(el('b', '', `${item.section.title} · ${percentAt(text.length, item.pos)}%`), el('span', 'novel-workflow-hint', ` ${tags}`));
+            body.append(head);
+            if (!hide) body.append(el('div', '', place), el('div', 'novel-workflow-hint', item.snippet));
+            row.append(box, body, look);
             candidatesBox.append(row);
         }
-        const hidden = candidates.length - shown.length;
+        const count = kind => candidates.filter(item => item.kind === kind).length;
+        const plain = count('plain');
+        const parts = [
+            count('skip') ? `场面词后面跟着跳过词或一笔带过的说法 ${count('skip')} 处` : '',
+            count('tail') ? `场面词落在一章结尾 ${count('tail')} 处` : '',
+            count('strong') ? `一笔带过的说法单独出现 ${count('strong')} 处` : '',
+        ].filter(Boolean).join('，');
         scanStatus.textContent = candidates.length
-            ? `找到 ${candidates.length} 处${hidden ? `，其中 ${hidden} 处后面没有跳过词，已隐藏` : ''}${truncated ? `（还有 ${truncated} 处没列出，换更具体的词再扫）` : ''}。勾选要加料的，加进队列。`
+            ? `${parts ? `更像一笔带过的：${parts}。` : '没有特别像一笔带过的。'}${plain ? `只是提到了场面词的 ${plain} 处${onlySkip.checked ? '，已隐藏' : ''}。` : ''}${truncated ? `还有 ${truncated} 处没列出，换更具体的词再扫。` : ''}按关键词找的，可能有遗漏。勾选要补的，加进队列。`
             : '没找到。换几个词再试，或者直接在下面指定章。';
     }
+
+    buttons['pick-all'].addEventListener('click', () => {
+        // 模型判了「否」的不跟着全选；都选上了再点一次是全部取消
+        const free = shownCandidates().filter(item => !candidateQueued(item) && job.triage?.[item.pos]?.verdict !== 'no');
+        const all = free.length && free.every(item => picked.has(item.pos));
+        for (const item of free) {
+            if (all) picked.delete(item.pos);
+            else picked.add(item.pos);
+        }
+        renderCandidates(0);
+        refresh();
+    });
+
+    /* ---- 让模型先筛一遍 ---- */
+
+    buttons.triage.addEventListener('click', async () => {
+        if (running) return;
+        const list = shownCandidates().filter(item => !candidateQueued(item) && !job.triage?.[item.pos]);
+        if (!list.length) {
+            triageStatus.textContent = '列出来的都筛过了（或者已经在队列里）。';
+            return;
+        }
+        syncForm();
+        running = true;
+        triaging = true;
+        stopRequested = false;
+        job.triage ??= {};
+        const queue = triageBatches(text, list);
+        const retried = new Set();
+        const judged = () => list.filter(item => job.triage[item.pos]).length;
+        let stopNote = '';
+        refresh();
+        holdAwake();
+        try {
+            while (queue.length && !stopRequested) {
+                const batch = queue.shift();
+                triageStatus.textContent = `正在筛：${judged()} / ${list.length} 处…`;
+                controller = new AbortController();
+                const releaseToasts = captureToasts();
+                try {
+                    const raw = await runTask(getContext(), 'spice', {
+                        // 附加要求按单独的名字取：写正文的那条（文风、尺度）不该带进筛选的请求
+                        promptId: 'spiceTriage', system: TRIAGE_INSTRUCTIONS, user: triageRequest({ title: job.title, text, want: job.want, batch }),
+                        format: TRIAGE_FORMAT, lead: TRIAGE_LEAD, reminder: TRIAGE_REMINDER, signal: controller.signal,
+                    });
+                    const parsed = parseTriage(raw, batch.length);
+                    const again = [];
+                    batch.forEach((item, i) => {
+                        if (parsed.verdicts[i]) job.triage[item.pos] = parsed.verdicts[i];
+                        // 模型漏掉的编号再问一次；第二次还漏就记成拿不准，留给作者自己看
+                        else if (retried.has(item)) job.triage[item.pos] = { verdict: 'unsure', names: [] };
+                        else {
+                            retried.add(item);
+                            again.push(item);
+                        }
+                    });
+                    if (again.length) queue.push(again);
+                } catch (error) {
+                    const toasts = releaseToasts();
+                    if (error?.name === ABORT_NAME) break;
+                    const fail = failureKind(error?.message, toasts);
+                    if (fail.kind !== 'blocked' && !isGenericError(error?.message ?? '')) {
+                        stopNote = `${fail.note}。已停下，筛过的都记着。`;
+                        break;
+                    }
+                    // 被拦：对半拆开再问，拆到只剩一个还被拦，多半就是要找的那种内容，记成「是」
+                    if (batch.length > 1) queue.unshift(batch.slice(0, Math.ceil(batch.length / 2)), batch.slice(Math.ceil(batch.length / 2)));
+                    else job.triage[batch[0].pos] = { verdict: 'yes', names: [], blocked: true };
+                } finally {
+                    releaseToasts();
+                    controller = null;
+                }
+            }
+        } finally {
+            releaseAwake();
+            running = false;
+            triaging = false;
+            // 判了「是」和「拿不准」的勾上，「否」的不勾：筛完直接点「加进队列」就行
+            for (const item of list) {
+                const verdict = job.triage[item.pos]?.verdict;
+                if (verdict === 'no') picked.delete(item.pos);
+                else if (verdict) picked.add(item.pos);
+            }
+            await saveJob();
+            renderCandidates(0);
+            refresh();
+        }
+        const tally = verdict => list.filter(item => job.triage[item.pos]?.verdict === verdict).length;
+        triageStatus.textContent = `${stopNote || (stopRequested ? '已停下。' : '筛完了。')}是 ${tally('yes')} 处，拿不准 ${tally('unsure')} 处，否 ${tally('no')} 处${judged() < list.length ? `，还有 ${list.length - judged()} 处没筛` : ''}。「是」和「拿不准」的已经勾上，「否」的没勾（觉得判错了可以自己勾）。`;
+        triageStatus.dataset.tone = stopNote ? 'warn' : '';
+    });
+    buttons['triage-stop'].addEventListener('click', () => {
+        stopRequested = true;
+        controller?.abort();
+    });
 
     function addSpot({ pos, snippet = '', want = '' }) {
         // 按 id 查重，不按位置：作者在正文里点中的那一处（id 是 p 开头）可以和扫描出来的落在同一个位置上
@@ -542,12 +732,21 @@ export async function showSpiceDialog({ getContext, notice }) {
 
     buttons['add-picked'].addEventListener('click', async () => {
         let added = 0;
-        for (const item of candidates) if (picked.has(item.pos) && addSpot({ pos: item.pos, snippet: item.snippet })) added++;
+        for (const item of candidates) {
+            if (!picked.has(item.pos) || candidateQueued(item)) continue;
+            // 位置由本地按那句话定好，和自己点的走同一条路（模型只写正文）。筛的时候认出的人物记在这一处上，查前文摘录时用
+            const spot = { ...structuredClone(candidateSpot(item)), target: job.target ?? DEFAULT_TARGET };
+            const names = job.triage?.[item.pos]?.names;
+            if (names?.length) spot.names = names;
+            job.spots.push(spot);
+            added++;
+        }
+        job.spots.sort((a, b) => a.pos - b.pos);
         picked.clear();
         await saveJob();
         renderCandidates(0);
         renderQueue();
-        runStatus.textContent = `加进队列 ${added} 处。每处可以单独补充要求，然后点「生成还没写的」。`;
+        runStatus.textContent = `加进队列 ${added} 处。每处可以单独补充要求，然后点「生成还没写的」${added > TRY_COUNT + 1 ? `；第一次用这个模型和预设，建议先点「先试写 ${TRY_COUNT} 处」` : ''}。`;
         refresh();
     });
 
@@ -582,9 +781,14 @@ export async function showSpiceDialog({ getContext, notice }) {
         return job?.spots.find(spot => spot.at?.start === start) ?? null;
     }
 
-    /** pos 落在哪一处选中的范围里（重写、删掉连着几段时，中间几段也要标出来） */
-    function spotCovering(pos) {
-        return job?.spots.find(spot => spot.at && spot.at.start <= pos && pos < spot.at.end) ?? null;
+    /**
+     * 第 i 段上有没有队列里的一处（重写、删掉连着几段时，中间几段也要标出来）。
+     * 按「范围有没有交叠」判，不按段首：扫描出来的位置是段落中间的一句话，不从段首起。
+     */
+    function spotCovering(i) {
+        const start = paraIndex.starts[i];
+        const end = paraIndex.ends[i];
+        return job?.spots.find(spot => spot.at && spot.at.start < end && spot.at.end > start) ?? null;
     }
 
     // 删掉的段划线显示；取消勾选（不删了）就按普通的已处理显示
@@ -610,7 +814,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         if (i === hit.para) node.dataset.hit = '1';
         if (pickedPara >= 0 && i >= pickedPara && i <= pickedEnd) node.dataset.picked = '1';
         if (sectionAt(sections, paraIndex.starts[i])?.title === body) node.dataset.head = '1';
-        const spot = spotCovering(paraIndex.starts[i]);
+        const spot = spotCovering(i);
         if (spot) node.dataset.queued = queuedMark(spot);
         return node;
     }
@@ -805,7 +1009,7 @@ export async function showSpiceDialog({ getContext, notice }) {
 
     function markQueued() {
         for (const node of parasBox.children) {
-            const spot = spotCovering(paraIndex.starts[Number(node.dataset.para)]);
+            const spot = spotCovering(Number(node.dataset.para));
             if (spot) node.dataset.queued = queuedMark(spot);
             else delete node.dataset.queued;
         }
@@ -1096,8 +1300,9 @@ export async function showSpiceDialog({ getContext, notice }) {
             } else if (spot.status === 'done') {
                 summaryText = `${usable} 处改动，勾了 ${on} 处${spot.result.complete ? '' : '（回复可能不完整）'}${spot.note ? ' · ⚠ 重新生成失败' : ''}`;
             }
-            const short = spot.snippet ? `「${spot.snippet.slice(0, 24)}…」` : '';
-            const how = spot.del ? `删掉${short}` : spot.fix ? `后文对上${short}` : spot.replace ? `重写${short}` : `${short}之后`;
+            // 防剧透：不显示原文，只说在哪、怎么放
+            const short = spot.snippet && !job.spoiler ? `「${spot.snippet.slice(0, 24)}…」` : '';
+            const how = spot.del ? `删掉${short}` : spot.fix ? `后文对上${short}` : spot.replace ? `${spot.elided ? '换掉' : '重写'}${short}` : short ? `${short}之后` : '接在后面写';
             const where = spot.at
                 ? `${spot.sectionTitle} · ${percentAt(text.length, spot.pos)}% · ${how}`
                 : `${spot.sectionTitle}${short || '（整章）'}`;
@@ -1108,6 +1313,9 @@ export async function showSpiceDialog({ getContext, notice }) {
                 item.append(warn);
             }
             if (spot.fix) item.append(el('div', 'novel-workflow-hint', `要对上的改动：${spot.fix}`));
+            if (spot.scan) {
+                item.append(el('div', 'novel-workflow-hint', `按词扫描找到的${job.spoiler ? '' : `：${scanNote(spot.scan)}${spot.names?.length ? ` · 人物：${spot.names.join('、')}` : ''}`}`));
+            }
             if (!spot.del) {
                 const want = el('textarea', 'text_pole');
                 want.rows = 2;
@@ -1146,7 +1354,13 @@ export async function showSpiceDialog({ getContext, notice }) {
                 return node;
             };
             if (!spot.del) actions.append(button(spot.result ? '重新生成这一处' : '只生成这一处', () => void runSpots([spot])));
-            if (spot.at) {
+            if (spot.scan) {
+                // 扫描出来的位置是一句话，不是整段：只翻过去看，不替作者选中那一段（选中了再点「写这一处」会在同一个地方多出一处）
+                actions.append(button('在正文里看', () => {
+                    openReader(spot.pos, [...(spot.scan.words ?? []), ...(spot.scan.skip ?? [])]);
+                    readerBox.scrollIntoView({ block: 'start' });
+                }));
+            } else if (spot.at) {
                 actions.append(button('在正文里看', () => {
                     openReader(spot.pos);
                     pickedPara = paraAt(paraIndex, spot.at.start);
@@ -1166,6 +1380,24 @@ export async function showSpiceDialog({ getContext, notice }) {
                 refresh();
             }));
             item.append(actions);
+            if (spot.scan?.where === 'replace') {
+                // 一笔带过的那句默认换掉（留着「一夜无话」再接一场戏读着是矛盾的）。那句里要是还有别的要紧的话，可以改成留着
+                const row = el('div', 'novel-workflow-actions');
+                row.append(
+                    el('span', 'novel-workflow-hint', spot.replace ? '原文一笔带过的那句会被新内容换掉。' : '原文那句留着，新内容接在它后面。'),
+                    button(spot.replace ? '改成留着那句' : '改成换掉那句', async () => {
+                        spot.replace = !spot.replace;
+                        // 正文不用重写，只是换个放法：拿现在这一版重新落位置
+                        if (draftOf(spot)) {
+                            if (!spot.versions?.length) addVersion(spot, { content: draftOf(spot), log: spot.result?.log ?? '', complete: true });
+                            spot.result = { ...versionResult(text, spot, { style }), at: Date.now() };
+                        }
+                        await saveJob();
+                        renderQueue();
+                    }),
+                );
+                item.append(row);
+            }
             const versions = spot.versions?.length ?? 0;
             if (versions > 1) {
                 // 每次写成都留一版：重写出来的不一定比上一版好，要能翻回去
@@ -1188,6 +1420,7 @@ export async function showSpiceDialog({ getContext, notice }) {
             for (const patch of patches) {
                 item.append(patchView(patch, () => {
                     scheduleSave();
+                    updateMapped();
                     refresh();
                 }));
             }
@@ -1214,8 +1447,34 @@ export async function showSpiceDialog({ getContext, notice }) {
             queueBox.append(item);
         }
         if (paraIndex && !readerBox.hidden) markQueued();
+        updatePlan();
+        updateMapped();
         refresh();
     }
+
+    /**
+     * 开跑前说清楚要花多少：几处、约几次请求、每次发多少字。
+     * 每次发多少字是拿前中后三处真拼一遍请求量出来的平均数（全拼一遍在几百处、几百万字的书上要好几秒）。
+     */
+    function updatePlan() {
+        const pending = job ? job.spots.filter(spot => spot.status !== 'done' && !spot.del) : [];
+        if (!pending.length || mode() === 'whole') {
+            runPlan.textContent = '';
+            return;
+        }
+        const names = splitWords(namesInput.value);
+        const sample = [...new Set([pending[0], pending[Math.floor(pending.length / 2)], pending.at(-1)])];
+        const sizes = sample.map(spot => {
+            if (!spot.at) return Math.min(MAX_REGION, (sectionAt(sections, spot.pos)?.end ?? 0) - (sectionAt(sections, spot.pos)?.start ?? 0)) + 3000;
+            return atRequest({ title: job.title, text, sections, spot, globalWant: job.want, names: [...new Set([...(spot.names ?? []), ...names])], log: '' }).length;
+        });
+        const each = Math.round(sizes.reduce((sum, size) => sum + size, 0) / sizes.length / 100) * 100;
+        runPlan.textContent = pending.length === 1
+            ? `还没写的 1 处：发出约 ${wan(each)} 字。`
+            : `还没写的 ${pending.length} 处：约 ${pending.length} 次请求（回复被截断、写得太短要自动重写的会多几次），每次发出约 ${wan(each)} 字，合计约 ${wan(each * pending.length)} 字。可以随时暂停，写好的都留着。`;
+    }
+    namesInput.addEventListener('change', updatePlan);
+    wantInput.addEventListener('change', updatePlan);
 
     function renderWhole() {
         wholeResult.replaceChildren();
@@ -1269,9 +1528,85 @@ export async function showSpiceDialog({ getContext, notice }) {
         return { blocked: false, note: message };
     }
 
+    /** 等 seconds 秒，每秒报一次还剩多久。中途点了暂停返回 false。 */
+    async function waitSeconds(seconds, onTick) {
+        for (let left = seconds; left > 0; left--) {
+            if (stopRequested) return false;
+            onTick(left);
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        return !stopRequested;
+    }
+
+    /**
+     * 写一处，结果记到 spot 上。返回写出来的有什么问题（'' / 'missing' / 'refusal' / 'short'，见 resultTrouble）；请求失败时抛出。
+     * 没写成或存疑的自动再写一次：成批跑的时候没人盯着，一处写短了不该等作者回来才发现。
+     */
+    async function writeSpot(spot, { feedback, extend, names, signal }) {
+        const onMore = () => { runStatus.textContent = `${spot.sectionTitle} 的回复被截断了，接着要后半段…`; };
+        if (!spot.at) {
+            const section = sectionAt(sections, spot.pos);
+            const region = regionFor(text, section, spot.pos);
+            const material = spotRequest({
+                title: job.title, text, sections, spot, region, globalWant: job.want, names, log: logFor(job.spots, spot),
+            });
+            const parsed = await ask({ system: SPOT_INSTRUCTIONS, material, promptId: 'spice', more: MORE_SPOT, signal, onMore });
+            const resolved = resolvePatches(text.slice(region.start, region.end), parsed.patches, { offset: region.start });
+            spot.result = { patches: resolved, log: parsed.log, complete: parsed.complete, at: Date.now() };
+            if (!resolved.length) spot.note = '模型没有按格式给出改动';
+            spot.status = 'done';
+            return '';
+        }
+        const draft = draftOf(spot);
+        const extending = extend && Boolean(draft) && !spot.fix;
+        // 筛的时候认出的这一处的人物排前面：一本书里各场戏的人不一样，全书通用的那几个名字不一定对得上
+        const own = [...new Set([...(spot.names ?? []), ...names])];
+        const once = async nudge => {
+            const material = atRequest({
+                title: job.title, text, sections, spot, globalWant: job.want, names: own, log: logFor(job.spots, spot),
+                redo: feedback !== null && draft ? { draft, feedback } : null,
+                extend: extending ? { draft } : null,
+                nudge,
+            });
+            const parsed = await ask({
+                system: spot.fix ? FIX_INSTRUCTIONS : AT_INSTRUCTIONS, material, promptId: 'spice', more: MORE_SPOT, signal, onMore,
+                prose: true, fix: Boolean(spot.fix),
+            });
+            // 接着写：模型只回新接上的那一段，和已经写好的拼成完整的一稿再落位置
+            if (extending && !parsed.missing && parsed.content) parsed.content = `${draft}\n${parsed.content}`;
+            return { parsed, result: { ...proseResult(text, spot, parsed, { style }), at: Date.now() } };
+        };
+        let attempt = await once('');
+        let trouble = resultTrouble(attempt.result);
+        if (trouble) {
+            runStatus.textContent = `${spot.sectionTitle}：${trouble === 'missing' ? '回复里拆不出正文' : trouble === 'short' ? '写得太短' : '读着像是拒绝'}，自动再写一次…`;
+            try {
+                const second = await once(retryNudge(trouble));
+                if (betterResult(attempt.result, second.result) === second.result) attempt = second;
+            } catch (error) {
+                // 第二次请求失败了：留着第一次的。暂停要照常往外抛
+                if (error?.name === ABORT_NAME) throw error;
+            }
+            trouble = resultTrouble(attempt.result);
+        }
+        const first = attempt.result.patches[0];
+        // 这次没写成、而上一稿是好的：留着上一稿，别拿一份用不了的盖掉它
+        if (!first.edit && !first.same && draft) spot.note = `这次没写成，保留上一稿：${first.error}`;
+        else {
+            // 写成了的记一版（重写出来的不一定比上一版好，要能翻回去）；「不用改」和没写成的不进版本
+            if (first.edit) addVersion(spot, attempt.parsed);
+            spot.result = attempt.result;
+            if (!first.edit && !first.same) spot.note = `没写成：${first.error}。可以重新生成，或者换个模型、预设`;
+        }
+        // 没写成的记成失败，不记成已生成：「生成还没写的」要能再带上它
+        spot.status = !spot.result.patches[0].edit && !spot.result.patches[0].same ? 'failed' : 'done';
+        return trouble;
+    }
+
     /**
      * feedback：按意见重写；extend：接着往下写。都只对作者点中位置的那种、而且已经有一稿的才起作用。
      * 「删掉」的条目不用请求模型，传进来也跳过。
+     * 成批跑时哪种失败停、哪种跳过，见 spice-batch.js 的 failureKind / countsAsFailure。
      */
     async function runSpots(list, { feedback = null, extend = false } = {}) {
         if (running) return;
@@ -1280,103 +1615,95 @@ export async function showSpiceDialog({ getContext, notice }) {
         syncForm();
         running = true;
         stopRequested = false;
+        runStatus.dataset.tone = '';
         refresh();
         const names = splitWords(namesInput.value);
-        let finished = 0;
-        // 连着两处失败就停：多半是模型或预设的问题（被拦、额度、地址错），接着跑只会一处处白白失败
-        let failedInRow = 0;
-        let failed = 0;
-        // 请求成功、但回复里拆不出正文的（没按格式写）
+        // 写成了的（写短了、默认没勾的也算：那一处有内容）
+        let written = 0;
+        // 请求成功、但回复里拆不出正文或读着像拒绝的
         let missed = 0;
+        // 请求本身失败的（被拦、网络）
+        let failed = 0;
+        let troubleInRow = 0;
         let stopNote = '';
+        const batch = list.length > 1;
+        if (batch) holdAwake();
         try {
-            for (const spot of list) {
+            for (const [order, spot] of list.entries()) {
                 if (stopRequested) break;
                 spot.status = 'running';
                 spot.note = '';
                 renderQueue();
-                runStatus.textContent = `正在写 ${spot.sectionTitle}（${finished + 1}/${list.length}）…`;
-                controller = new AbortController();
-                const releaseToasts = captureToasts();
-                try {
-                    const onMore = () => { runStatus.textContent = `${spot.sectionTitle} 的回复被截断了，接着要后半段…`; };
-                    if (spot.at) {
-                        const draft = draftOf(spot);
-                        const extending = extend && Boolean(draft) && !spot.fix;
-                        const material = atRequest({
-                            title: job.title, text, sections, spot, globalWant: job.want, names, log: logFor(job.spots, spot),
-                            redo: feedback !== null && draft ? { draft, feedback } : null,
-                            extend: extending ? { draft } : null,
-                        });
-                        const parsed = await ask({
-                            system: spot.fix ? FIX_INSTRUCTIONS : AT_INSTRUCTIONS, material, promptId: 'spice', more: MORE_SPOT, signal: controller.signal, onMore,
-                            prose: true, fix: Boolean(spot.fix),
-                        });
-                        // 接着写：模型只回新接上的那一段，和已经写好的拼成完整的一稿再落位置
-                        if (extending && !parsed.missing && parsed.content) parsed.content = `${draft}\n${parsed.content}`;
-                        const fresh = { ...proseResult(text, spot, parsed, { style }), at: Date.now() };
-                        const first = fresh.patches[0];
-                        // 这次没写成、而上一稿是好的：留着上一稿，别拿一份用不了的盖掉它
-                        if (!first.edit && !first.same && draft) spot.note = `这次没写成，保留上一稿：${first.error}`;
-                        else {
-                            // 写成了的记一版（重写出来的不一定比上一版好，要能翻回去）；「不用改」和没写成的不进版本
-                            if (first.edit) addVersion(spot, parsed);
-                            spot.result = fresh;
-                            if (!first.edit && !first.same) spot.note = `没写成：${first.error}。可以重新生成，或者换个模型、预设`;
+                const label = `${spot.sectionTitle}（${order + 1}/${list.length}）`;
+                let quota = 0;
+                let outcome = '';
+                // 限流时等一等再写同一处，所以套一层循环；别的情况只走一遍
+                for (;;) {
+                    runStatus.textContent = `正在写 ${label}…`;
+                    controller = new AbortController();
+                    const releaseToasts = captureToasts();
+                    try {
+                        outcome = await writeSpot(spot, { feedback, extend, names, signal: controller.signal });
+                        break;
+                    } catch (error) {
+                        const toasts = releaseToasts();
+                        const paused = () => {
+                            spot.status = spot.result ? 'done' : 'pending';
+                            spot.note = '已暂停';
+                            outcome = 'paused';
+                        };
+                        if (error?.name === ABORT_NAME) {
+                            paused();
+                            break;
                         }
-                        if (!spot.result.patches[0].edit && !spot.result.patches[0].same) missed++;
-                    } else {
-                        const section = sectionAt(sections, spot.pos);
-                        const region = regionFor(text, section, spot.pos);
-                        const material = spotRequest({
-                            title: job.title, text, sections, spot, region, globalWant: job.want, names, log: logFor(job.spots, spot),
-                        });
-                        const parsed = await ask({ system: SPOT_INSTRUCTIONS, material, promptId: 'spice', more: MORE_SPOT, signal: controller.signal, onMore });
-                        const resolved = resolvePatches(text.slice(region.start, region.end), parsed.patches, { offset: region.start });
-                        spot.result = { patches: resolved, log: parsed.log, complete: parsed.complete, at: Date.now() };
-                        if (!resolved.length) spot.note = '模型没有按格式给出改动';
-                    }
-                    // 没写成的记成失败，不记成已生成：「生成还没写的」要能再带上它
-                    spot.status = spot.at && !spot.result.patches[0].edit && !spot.result.patches[0].same ? 'failed' : 'done';
-                    finished++;
-                    failedInRow = 0;
-                } catch (error) {
-                    const toasts = releaseToasts();
-                    spot.status = spot.result ? 'done' : 'pending';
-                    if (error?.name === ABORT_NAME) {
-                        spot.note = '已暂停';
+                        const fail = failureKind(error?.message, toasts);
+                        if (fail.kind === 'quota' && ++quota < QUOTA_STRIKES) {
+                            if (await waitSeconds(fail.wait, left => { runStatus.textContent = `接口限流，等 ${left} 秒再写 ${label}…`; })) continue;
+                            paused();
+                            break;
+                        }
+                        const note = fail.kind === 'quota' ? `连着 ${quota} 次限流，每次都等过了还是不行，多半是额度用完了：等额度重置，或者换一个模型` : fail.note;
+                        // 重新生成失败时保留上一次的结果（状态还是已生成），原因写在这一处的说明里
+                        spot.status = spot.result ? 'done' : 'failed';
+                        spot.note = spot.result ? `这次重新生成失败，保留上一次的结果：${note}` : note;
+                        // 密钥、余额、额度这类换哪一处都一样，立刻停；被拦和别的错误跳过这一处接着写
+                        outcome = fail.kind === 'fatal' || fail.kind === 'quota' ? 'stop' : 'error';
+                        if (outcome === 'stop') stopNote = `${spot.sectionTitle}：${note.replace(/[。.\s]+$/, '')}。${batch ? '已停下，后面的没有写。' : ''}`;
                         break;
+                    } finally {
+                        releaseToasts();
+                        controller = null;
                     }
-                    const { blocked, note } = errorNote(error, toasts);
-                    // 重新生成失败时保留上一次的结果（状态还是已生成），原因写在这一处的说明里
-                    spot.status = spot.result ? 'done' : 'failed';
-                    spot.note = spot.result ? `这次重新生成失败，保留上一次的结果：${note}` : note;
-                    failedInRow++;
-                    failed++;
-                    // 被拦换一处多半也一样被拦，立刻停；别的错误（网络抖动）允许再试下一处，连着两处失败才停
-                    if (blocked || failedInRow >= 2) {
-                        stopNote = `${spot.sectionTitle}：${note}。${blocked ? '' : '连着两处失败，'}已停下。`;
-                        break;
-                    }
-                } finally {
-                    releaseToasts();
-                    controller = null;
-                    await saveJob();
-                    renderQueue();
+                }
+                await saveJob();
+                renderQueue();
+                if (outcome === 'paused' || outcome === 'stop') break;
+                if (outcome === 'error') failed++;
+                else if (countsAsFailure(outcome)) missed++;
+                else written++;
+                troubleInRow = outcome === 'error' || countsAsFailure(outcome) ? troubleInRow + 1 : 0;
+                if (troubleInRow >= STOP_AFTER && order < list.length - 1) {
+                    stopNote = `连着 ${STOP_AFTER} 处没写成（展开看各处的原因），已停下：多半是模型或预设的问题，换一个再点「生成还没写的」。`;
+                    break;
                 }
             }
-            if (stopNote) runStatus.textContent = stopNote;
-            else {
-                runStatus.textContent = `${stopRequested ? '已暂停' : '这一轮写完了'}：生成了 ${finished - missed} 处${missed ? `，${missed} 处模型没按格式写、没写成` : ''}${failed ? `，${failed} 处失败（展开看原因，可以单独重试）` : ''}。展开各处核对改动，勾选要的，再导出。`;
-            }
+            const tally = `写成 ${written} 处${missed ? `，${missed} 处没写成（回复里拆不出正文，或者读着像拒绝）` : ''}${failed ? `，${failed} 处请求失败（展开看原因，可以单独重试）` : ''}`;
+            if (stopNote) runStatus.textContent = batch ? `${stopNote}这一轮${tally}。` : stopNote;
+            else runStatus.textContent = `${stopRequested ? '已暂停' : '这一轮写完了'}：${tally}。展开各处核对改动，勾选要的，再导出。`;
+            runStatus.dataset.tone = stopNote ? 'warn' : '';
         } finally {
+            releaseAwake();
             running = false;
             refresh();
         }
     }
 
-    buttons.run.addEventListener('click', () => void runSpots(job.spots.filter(spot => spot.status !== 'done')));
+    const pendingSpots = () => job.spots.filter(spot => spot.status !== 'done' && !spot.del);
+    buttons['run-try'].addEventListener('click', () => void runSpots(pendingSpots().slice(0, TRY_COUNT)));
+    buttons.run.addEventListener('click', () => void runSpots(pendingSpots()));
     buttons.pause.addEventListener('click', () => {
+        // 正好在写完的那一刻点到：已经没有在跑的了，别把「写完了」的结果盖成「正在暂停」
+        if (!running) return;
         stopRequested = true;
         controller?.abort();
         runStatus.textContent = '正在暂停…';
@@ -1426,17 +1753,34 @@ export async function showSpiceDialog({ getContext, notice }) {
 
     /* ---- 导出 ---- */
 
-    function merged() {
-        const result = applyEdits(text, jobEdits(job));
+    /** marked：新写的地方前后加可见标记（只有导出整本时用；改动清单和只导出改动里不加） */
+    function merged(marked = false) {
+        const result = applyEdits(text, marked ? markEdits(jobEdits(job)) : jobEdits(job));
         const lines = changeList(sections, result.applied);
         if (result.skipped.length) lines.push('', `有 ${result.skipped.length} 处改动和别处改到了同一段原文，没有合进去：`, ...changeList(sections, result.skipped));
         return { ...result, lines };
     }
 
+    /** 原书读到百分之几 → 加料版里是百分之几。按现在勾选的改动（和要不要加标记）算，和导出的文件对得上 */
+    function updateMapped() {
+        const value = Number(readPercent.value);
+        if (!job || readPercent.value.trim() === '' || !Number.isFinite(value)) {
+            readMapped.textContent = '填上原书的阅读进度，告诉你在加料版里是百分之几（加料版是一本新书，进度不会跟过来）';
+            return;
+        }
+        const edits = markBox.checked ? markEdits(jobEdits(job)) : jobEdits(job);
+        readMapped.textContent = `在加料版里是 ${mapPercent(text.length, edits, Math.min(100, Math.max(0, value)))}%（按现在勾选的改动算；导出之后再改勾选要重新算）`;
+    }
+    readPercent.addEventListener('input', updateMapped);
+    markBox.addEventListener('change', () => {
+        syncForm();
+        updateMapped();
+    });
+
     buttons.export.addEventListener('click', () => {
-        const result = merged();
+        const result = merged(markBox.checked);
         download(spicedFileName(job.title), result.text);
-        exportStatus.textContent = `已导出：合进 ${result.applied.length} 处改动，${wan(text.length)} 字 → ${wan(result.text.length)} 字${result.skipped.length ? `；${result.skipped.length} 处和别处重叠没合进去（见改动清单）` : ''}。`;
+        exportStatus.textContent = `已导出：合进 ${result.applied.length} 处改动，${wan(text.length)} 字 → ${wan(result.text.length)} 字${markBox.checked ? `，新写的地方前后带「${MARK_OPEN}」标记` : ''}${result.skipped.length ? `；${result.skipped.length} 处和别处重叠没合进去（见改动清单）` : ''}。`;
         exportStatus.dataset.tone = result.skipped.length ? 'warn' : '';
     });
     buttons['export-changes'].addEventListener('click', () => {

@@ -1,4 +1,4 @@
-# 原作加料：找位置、就地资料、补丁与正文两种输出、合成
+# 原作加料：找位置、就地资料、补丁与正文两种输出、成批、合成
 
 > 类别：continuation · 更新：2026-12-15 · 状态：已实现
 
@@ -11,7 +11,10 @@
     模型只写正文（〓正文〓 + 〓记录〓），本地把它放到点中的位置。纯逻辑在 `spice-pick.js`。
     1.15.0 起点中之后还能：连着选几段一起重写、直接删掉、每处留多个版本来回切、接着往下写、
     改完之后在后文里找还照原来说的段落逐段改（查后文）；扫描出来的候选也能翻到正文里自己点；
-  - **按词扫描 / 整章**：本地扫出一笔带过的场面，或者指定一章。发整章（或节选），模型输出补丁
+  - **按词扫描**（1.16.0 起）：本地扫出一笔带过的地方，位置也由本地按那句话算好（`spice-batch.js` 的 `scanSpot`），
+    之后和作者自己点的走同一条路（只写正文）。成批跑要的东西（让模型先筛一遍、哪种失败停哪种跳过、自动重写一次、
+    开跑前的预告和试写、导出带标记）也在 `spice-batch.js`；
+  - **整章**（和 1.16.0 之前存下的扫描进度，`id` 以 `s` 开头的条目）：发整章（或节选），模型输出补丁
     （在哪句话之后插入、把哪句换掉），本地按原句定位。
 - **短篇整本**：整本连同要求发出去，输出补丁，可选允许「改写到结尾」。
 
@@ -26,12 +29,15 @@
 |------|------|
 | `spice.js` | 纯逻辑：分节 `bookSections` / `sectionAt`、扫描 `scanCandidates`、就地资料 `regionFor` / `nameExcerpts` / `logFor` / `spotRequest`、提示词 `SPOT_INSTRUCTIONS` / `wholeInstructions`、解析 `parsePatches` / `cleanAnchor`、定位 `indexNormalized` / `locate` / `editFor` / `resolvePatches`、排段落 `layoutEdit` / `paragraphStyle` / `paragraphsOf`、合成 `applyEdits` / `changeList` / `spicedFileName`、整本上限 `wholeLimit` |
 | `spice-pick.js` | 纯逻辑（作者自己点位置那条路）：全书分段 `detectWrap` / `buildParagraphs` / `paraAt` / `paraText` / `pickStyle`、百分比 `percentAt` / `posAtPercent`、正文窗口 `windowAround` / `growWindow`、搜索 `searchBook`、请求 `atContext` / `atRequest` / `AT_INSTRUCTIONS`、解析与检查 `parseProse` / `checkProse`、落成改动 `proseResult` / `pickedSpot` / `draftOf`、删掉 `deleteEdit` / `deleteResult`、多版本 `addVersion` / `versionResult`、查后文 `fixSpot` / `FIX_INSTRUCTIONS`、只导出改动 `changesDoc` |
+| `spice-batch.js` | 纯逻辑（成批）：一句话的范围 `sentenceAt`、扫描命中落在哪 `scanSpot`、筛选 `triageRange` / `triageBatches` / `triageRequest` / `parseTriage` / `TRIAGE_INSTRUCTIONS`、跑的规则 `failureKind` / `resultTrouble` / `retryNudge` / `countsAsFailure` / `betterResult` / `STOP_AFTER` / `QUOTA_STRIKES`、导出 `markEdits` / `mapPercent` |
 | `spice-dialog.js` | `showSpiceDialog`：导入、找位置（`openReader` / `growReader` / `runFind` / `showPick` / `queuePicked`）、扫描、队列（`renderQueue`，含版本切换和查后文的 `followBox`）、逐处生成（`runSpots`）、整本生成、预览勾选（`patchView`）、导出；进度存 IndexedDB |
 | `chunking.js` | 复用 `findChapters`、`decode`、`hashText`、`isBlockedError`、`isGenericError` |
 | `evidence.js` | `normalizeForMatch`：比对时去标点、NFKC |
 | `endmark.js` | `END_RULE` / `takeEnd`：【完】结束标记与截断判断 |
 | `autopilot.js` | `captureToasts`：请求期间收集酒馆弹出的报错提示 |
-| `tests/spice.test.js`、`tests/spice-pick.test.js` | 见文末 |
+| `autopilot-logic.js` | `classifyError` / `quotaDelay`：报错分类和限流等多久，`failureKind` 复用 |
+| `keepalive.js` | 成批跑和筛选期间的后台保活（和自动写本卷共用开关） |
+| `tests/spice.test.js`、`tests/spice-pick.test.js`、`tests/spice-batch.test.js` | 见文末 |
 
 ## 流程 / 调用链
 
@@ -63,10 +69,19 @@
      生成时走 atRequest 的 spot.fix 分支：system = FIX_INSTRUCTIONS，ask({ prose: true, fix: true })
      proseResult 用 checkProse(parsed, { original })；改完和原文一样 → same: true（不用改，不算失败）
   扫描候选的「到正文里点」→ openReader(候选位置, 场面词 + 跳过词)，之后和自己找的一样点段落
-  ── 逐处 · 扫描 / 整章 ──
-  扫描全书 → scanCandidates(text, sections, { sceneWords, skipWords }) → 勾选 → addSpot
-  也可「加这一章」：按章号（section.number）或标题里的字 → addSpot({ pos: section.start })（整章，没有 snippet）
-  生成还没写的 → runSpots(list)，每处：
+  ── 逐处 · 扫描（成批）──
+  扫描全书 → scanCandidates(text, sections, { sceneWords, skipWords, strongWords }) → 候选（kind: skip / tail / strong / plain）
+     每条候选 candidateSpot(item) = scanSpot({ text, index, sections, candidate })：位置和放法算好，列表里写出来
+  让模型先筛一遍 → triageBatches → 每批 runTask('spice', { promptId: 'spiceTriage', system: TRIAGE_INSTRUCTIONS, user: triageRequest(...) })
+     → parseTriage → job.triage[候选 pos] = { verdict, names }；漏掉的编号再问一次；被拦的批对半拆
+  把勾选的加进队列 → job.spots.push(scanSpot 的结果 + triage 认出的 names)（id 'p<at.start>'，带 scan / elided）
+  先试写 3 处 → runSpots(还没写的前 3 处)；生成还没写的 → runSpots(全部还没写的)
+  runSpots 每处 writeSpot(spot)：atRequest → ask → proseResult；resultTrouble 有问题 → 带 retryNudge 再写一次 → betterResult
+     请求失败 → failureKind：blocked / other 跳过，fatal 立刻停，quota 等 wait 秒再写这一处
+     连着 STOP_AFTER 处没写成 → 停
+  ── 逐处 · 整章（和旧进度里 id 以 s 开头的条目）──
+  「加这一章」：按章号（section.number）或标题里的字 → addSpot({ pos: section.start })（整章，没有 snippet）
+  runSpots → writeSpot 里 spot.at 不存在时走：
      region   = regionFor(text, section, spot.pos)
      material = spotRequest({ title, text, sections, spot, region, globalWant, names, log: logFor(spots, spot) })
      parsed   = ask({ system: SPOT_INSTRUCTIONS, promptId 'spice', more: MORE_SPOT })
@@ -76,9 +91,10 @@
   生成 → ask({ system: wholeInstructions({ reroute }), material: wholeRequest, promptId 'spiceWhole', more: MORE_WHOLE })
        → resolvePatches(text, patches, { allowReroute })
   ── 导出 ──
-  jobEdits(job)（按 job.mode 取逐处或整本里勾选且有 edit 的）→ applyEdits(text, edits)
+  jobEdits(job)（按 job.mode 取逐处或整本里勾选且有 edit 的）→ [勾了加标记时 markEdits] → applyEdits(text, edits)
      → 下载 spicedFileName(title)；改动清单 changeList(sections, applied/skipped)
      → 只导出改动 changesDoc(text, sections, applied, title)
+  原书读到 x% → mapPercent(text.length, edits, x)
 ```
 
 `ask` 内部：`runTask(ctx, 'spice', { system, user, format, lead, reminder, markers, signal, promptId })`，
@@ -189,17 +205,90 @@
 认不出章节（不足 5 个标题）时每 `SECTION_CHARS = 6000` 字一段，尽量切在后半段的换行处，标题写「第 X～Y 字」。
 `sectionAt` 二分查 pos 所在的节。
 
-### 找加料点：场面词 + 跳过词
+### 找加料点：三栏词，三种更像的命中
 
-`scanCandidates` 只在本地按词找：
-- 场面词命中按节聚类：同一节里离上一个命中不超过 `CLUSTER_RANGE = 1500` 字的算同一处；
-- 跳过词（原文用来一笔带过的写法）落在 `[聚类起点, 聚类末个命中 + SKIP_RANGE(600)]` 内、且不越过本节结尾才算「后接跳过词」—— 跳过词不跨章算；
-- 每处带 `snippet = snippetAround(...)`：命中前 50 字到后 110 字，收在本行内，且**不越过本章结尾**（片段会写进请求当「作者标出的位置」，带上下一章标题会让模型以为位置在下一章）；
-- 最多 `MAX_CANDIDATES = 300` 处，多出的数在 `truncated`。
+`scanCandidates` 只在本地按词找。三栏词：
+- **场面词**（`DEFAULT_SCENE_WORDS`，洞房、圆房、花烛、春宵、云雨……共 21 个）：场面本身；
+- **跳过词**（`DEFAULT_SKIP_WORDS`，拉灯、红烛、翌日、次日、天亮……共 11 个）：只有跟在场面词后面才算。单独算的话一本书里「翌日」能有几百处；
+- **一笔带过的说法**（`DEFAULT_STRONG_WORDS`，一夜无话、此处省略、按下不表、一番\*之后……共 12 个，1.16.0 新增）：单独出现就算一处。
+  `*` 代表 1 到 10 个不是标点和空白的字（`WILDCARD`），命中记的是原文里实际的那几个字和长度。
+  打斗这类没有固定场面词的靠这一栏找：按场面词找打斗，后面跟着省略词的极少。
+- 1.16.0 之前「一夜无话」这些放在跳过词里，旧进度的那一栏还留着：两栏都有的词按一笔带过的说法算，不重复命中。
 
-默认词表 `DEFAULT_SCENE_WORDS`（洞房、圆房、花烛、春宵、云雨……共 21 个）和 `DEFAULT_SKIP_WORDS`
-（一夜无话、此处省略、拉灯、红烛、翌日、次日、天亮……共 15 个）可在界面上改。`splitWords` 只留 ≥ 2 个字的词。
-界面默认勾「只看后面紧跟跳过词的」，过滤在显示层做。
+怎么算：
+- 场面词命中按节聚类：同一节里离上一个命中不超过 `CLUSTER_RANGE = 1500` 字的算同一处，各命中的位置记在 `hits`；
+- 跳过词和一笔带过的说法落在 `[聚类起点, 聚类末个命中 + SKIP_RANGE(600)]` 内、且不越过本节结尾的，记进这一处的 `skipHits`
+  （每条 `{ pos, word, length, strong }`）—— 不跨章算；
+- **章名里的词不算**（`inHeading`，只对认出来的章）：「第十二章 洞房花烛」是在说这一章写什么，不是正文里的一处，也定不出位置；
+- 每处一个 `kind`：`skip`（后面有跳过词或一笔带过的说法）、`tail`（场面词落在一章最后 `TAIL_RANGE = 300` 字里，
+  只对认出来的章算，按字数切的伪分节不算）、`plain`（只是提到）；没挂在任何场面词后面的一笔带过的说法各算一处 `strong`
+  （相隔 `STRONG_MERGE = 200` 字以内的并成一处）；
+- 每处带 `snippet = snippetAround(...)`：命中前 50 字到后 110 字，收在本行内，且**不越过本章结尾**；
+- 最多 `MAX_CANDIDATES = 300` 处，多出的数在 `truncated`。**超了先丢 `plain` 的**：以前是先截断、界面再过滤，词太泛时真正的加料点会被挤出列表。
+
+`splitWords` 只留 ≥ 2 个字的词。界面默认勾「只看更像一笔带过的」（不显示 `plain`），过滤在显示层做。`score` 还在算，界面没用它排序。
+
+### 成批：扫描命中的位置、筛选、跑的规则（`spice-batch.js`）
+
+**为什么扫描命中的也由本地定位置**。以前把整章发给模型、让它输出「在哪句话之后插入」，抄错一个字这一处就作废，
+几十处一起跑总有几处这样丢掉。扫描本来就知道那句话在哪，位置直接按它算，之后和作者自己点的完全同一条路
+（`atRequest` / `proseResult` / 多版本 / 按意见重写 / 查后文都能用）。每处发出去的也从整章（最多 1.6 万字）变成前后几千字。
+
+**一句话的范围（`sentenceAt`）**。不出所在的段；句末是 `。！？!?…`，后面跟着的引号、括号算在这一句里；
+`start` 跳过句首空白（段首缩进留在原文里），`rawStart` 是上一句结束的地方；`first` / `last` 说它是不是这一段的头一句、末一句。
+
+**落在哪（`scanSpot`）**，三种放法，记在 `spot.scan.where`：
+- `replace`：候选里有一笔带过的说法（`skipHits` 里 `strong` 的第一个）→ 换掉它所在的**那一句**，`spot.elided` 记那几个字。
+  只换一句不换整段：同一段里常常还有别的事（「拜堂成亲，送入洞房。红烛高照，一夜无话。」），整段换掉就得让模型把它们重写一遍。
+  请求里这一块叫【要换掉的这一句】，并提醒「这句里交代的别的事要在新正文里写到」。
+- `before`：没有，但聚类起点之后有「翌日 / 第二天 / 天亮 / 醒来」这类（`JUMP_RE`，写死的，和跳过词那一栏无关：这里要的是
+  「时间跳走了」这个意思，那一栏作者可以改成别的）→ 接在它所在那句话的**前一句**后面；它是段首句时接在前一段后面。
+  要是这句话里还带着场面词（「两人入了洞房，第二天才起身」），它自己就是一笔带过的那句，按 `replace` 处理。
+- `after`：都没有 → 接在最后一个命中的词所在的那一段后面。
+
+返回的条目和 `pickedSpot` 同构（`id` 也是 `p<at.start>`），多了 `scan: { words, skip, kind, where }` 和可能有的 `elided`。
+`at` 可能是段落中间的一句话，不从段首起（见「不变量」）。`layoutEdit` 本来就处理句中的插入和替换（补丁那条路一直这么用）。
+
+和方案的出入：方案里是模型另回一个标记说那句「换掉 / 保留」。没做成标记：多一个标记多一种拆不出来的失败。
+改成默认换掉（留着「一夜无话」再接一场戏读着是矛盾的），作者可以在队列里点「改成留着那句」，
+翻 `spot.replace` 后用 `versionResult` 拿现在这一版重新落位置，不用重新请求。
+
+**让模型先筛一遍**。按词找到的不少只是碰巧提到这个词，写之前先花几次小请求筛掉：
+- `triageRange`：命中前 `TRIAGE_BEFORE = 600` 字到最后一个命中后 `TRIAGE_AFTER = 400` 字，不出这一章，最长 2000 字；
+- `triageBatches`：按字数（`TRIAGE_BUDGET = 10000`）和个数（`TRIAGE_MAX = 10`）分批；
+- 输出每个片段一行「编号｜是 / 否 / 拿不准｜人物」。`parseTriage` 认 `｜` 和 `|`、编号前后的 `*` `=`、「不确定」；
+  编号越界和重复的行不认；漏掉的编号在 `missing` 里；判「否」的不留人物；
+- 弹窗里：漏掉的再问一次，第二次还漏记成「拿不准」；某一批被拦（或只回了 Bad Request）对半拆开再问，
+  拆到只剩一处还被拦，多半就是要找的那种内容，记成「是」并带 `blocked: true`；别的错误停下，筛过的都留着；
+- 结果存 `job.triage[候选的 pos]`；认出的人物在入队时抄到 `spot.names`，`writeSpot` 把它排在全书通用的人物前面去查前文摘录
+  （一本书里各场戏的人不一样，全书通用的那几个名字不一定对得上）；
+- 请求走 `runTask('spice', …)`，和写正文同一个模型；`promptId` 是 `spiceTriage`，附加要求页里没有这一条，
+  所以「原作加料（长篇逐处）」里追加的文风要求不会带进筛选请求。
+
+**跑的规则**。成批跑没人盯着，一处出问题不能让后面几十处都停下，而换哪一处都一样的问题要立刻停。
+- 请求失败看 `failureKind(message, toasts)`（报错和请求期间的 toast 一起看：走自定义地址、中转站时抛出来的常常只有 Bad Request）：
+  - `blocked`（`isBlockedError`）和 `other`（包括只回了一句 Bad Request 的）：这一处记成 failed、原因写进 note，**接着写下一处**。
+    1.16.0 之前被拦是立刻停。被拦要排在 fatal 前面判：`classifyError` 把「提示词被拦截」也归在 fatal；
+  - `fatal`（`classifyError`：密钥、余额、模型名、请求太长、当天额度）：立刻停；
+  - `quota`：等 `wait` 秒（`quotaDelay`：报错里写了按它多等两秒，没写等一分钟，最多两分钟）再写这一处，
+    同一处连着 `QUOTA_STRIKES = 3` 次还限流就停。等的时候可以暂停。
+- 请求成功但写出来的有问题看 `resultTrouble(result)`：`missing`（拆不出正文）、`refusal`（很短、像拒绝）、`short`（不到要的三成）。
+  有问题就带着 `retryNudge(trouble)`（附在请求最后的一句话，说清上一次为什么没法用）**自动再写一次**，
+  `betterResult` 决定留哪次（第二次连正文都没有而第一次有，留第一次）。查后文的「不用改」和长度差太多不重写。
+  `checkProse` 为此多返回一个 `doubt`（`refusal` / `length` / `short`），存在补丁上。
+- 连着 `STOP_AFTER = 3` 处没写成（请求失败，或者 `countsAsFailure`：`missing` / `refusal`）就停。写短了不算：那一处有内容，只是没勾。
+- 一次跑两处以上、以及筛选期间开后台保活（`holdAwake` / `releaseAwake`，只停自己开的）。
+
+**预告和试写**。`updatePlan` 在队列下面写「还没写的几处、约几次请求、每次发出多少字」：每次多少字是拿前、中、后三处
+真拼一遍请求量出来的平均数（800 万字的书上三处约 0.1 秒，全拼一遍在几百处时要好几秒）。
+「先试写 3 处」（`TRY_COUNT`，还没写的超过 4 处才出现）只跑最前面 3 处。
+
+**导出**。`markEdits`：新内容开头加 `MARK_OPEN`「〔加料〕」、结尾加 `MARK_CLOSE`「〔加料完〕」，贴着正文写在同一段里
+（另起一段就要管缩进和段间空行，各本书排法不一样）；删掉的不加；只用在导出整本上。
+`mapPercent`：原书读到百分之几在加料版里是百分之几，重叠的改动和 `applyEdits` 一样只算先出现的那处，
+正好插在读到的位置上的算还没读。
+
+**防剧透**（`job.spoiler`）：候选和队列的标题行不显示原文和命中的词，只有章名和百分比；展开一处看正文不受影响。
 
 ### 就地资料怎么拼（`spotRequest`）
 
@@ -244,11 +333,10 @@ pos 前留 40%。起点往后挪到下一个换行（只在 `min(2000, max × 0.
 
 ### 失败怎么停（`runSpots`）
 
-- 暂停（`ABORT_NAME`）：这一处标「已暂停」，回到 pending（有旧结果的保留 done）；
-- `errorNote` 把**报错和请求期间的 toast 一起看**：走自定义地址、中转站时抛出的错误常常只有 Bad Request，被拦的真正原因只在 toast 里；
-- 被拦（`isBlockedError`）→ 立刻停：换一处多半也被拦；
-- 其他错误允许继续下一处，**连着两处失败**才停（多半是模型、预设、额度、地址的问题）；
-- 重新生成失败时**保留上一次的结果**，状态仍是 done，原因写在 note。
+- 暂停（`ABORT_NAME`，或者限流等待时点了暂停）：这一处标「已暂停」，回到 pending（有旧结果的保留 done）；
+- 哪种失败停、哪种跳过、什么时候自动重写，见上面「成批」里的「跑的规则」（`failureKind` / `resultTrouble`，在 `spice-batch.js`，有单测）；
+- 重新生成失败时**保留上一次的结果**，状态仍是 done，原因写在 note；
+- 整本那条路没变：仍用 `errorNote`，失败就停。
 
 ### 截断续写
 
@@ -331,6 +419,9 @@ pos 前留 40%。起点往后挪到下一个换行（只在 `min(2000, max × 0.
 
 ```
 { v, hash, title, charset, chars, names, want, sceneWords, skipWords, mode: 'spots'|'whole',
+  strongWords,     // 一笔带过的说法那一栏（1.16.0，可缺，缺了按 DEFAULT_STRONG_WORDS）
+  spoiler, mark,   // 防剧透、导出时加标记两个勾（1.16.0，可缺）
+  triage: { '<候选 pos>': { verdict: 'yes'|'no'|'unsure', names: [...], blocked? } },   // 筛选结果（1.16.0，可缺）
   target,          // 作者点位置时「大约多少字」的上一次取值，作这本书的默认（可缺，缺了按 DEFAULT_TARGET = 1500）
   readPos,         // 正文里上次看到的位置（原文偏移，可缺）
   spots: [{ id: 's<pos>', pos, sectionTitle, snippet, want, status: 'pending'|'running'|'done'|'failed', note,
@@ -342,12 +433,17 @@ pos 前留 40%。起点往后挪到下一个换行（只在 `min(2000, max × 0.
             versions: [{ content, log, complete }], pick,   // 写成过的各版正文和现在用的那一版
             del: true,                                       // 删掉这一段（几段），补丁 type 是 'delete'，不请求模型
             fix: '<前面改了什么>',                            // 查后文的条目：replace 恒为 true、target 为 0
-            follow: { words, what } }],                      // 这一处的「后文有没有提到这件事」里填过的词和说明
+            follow: { words, what },                         // 这一处的「后文有没有提到这件事」里填过的词和说明
+            // 1.16.0 起扫描入队的条目多这几个（都可缺）：
+            scan: { words, skip, kind, where: 'replace'|'before'|'after' },   // 怎么找到的、怎么放的
+            elided: '一夜无话',                               // where 是 replace 时，要换掉的那句里一笔带过的说法
+            names: [...] }],                                 // 筛选时认出的这一处的人物
+  // 补丁上 1.16.0 多一个 doubt: 'refusal'|'length'|'short'|''（存疑的原因，成批跑按它决定要不要自动重写）
   whole: { want, reroute, status, note, result: { patches, log, complete, at } | null },
   updatedAt }
 ```
 
-`JOB_VERSION` 没有因为 1.14.0、1.15.0 升：新字段都是可缺的，旧进度原样接回。**不要为加字段升版本**：
+`JOB_VERSION` 没有因为 1.14.0、1.15.0、1.16.0 升：新字段都是可缺的，旧进度原样接回。**不要为加字段升版本**：
 `openBook` 遇到版本不对的进度会用空进度盖掉它（见下面「不变量」）。旧版插件读到 `p` 开头的条目也认：
 它有 `pos` 和 `snippet`，重新生成时会按扫描那条路走，结果仍是带 `edit` 的补丁。
 补丁的 `type` 多了 `'delete'`（`insert` 为空串的 `edit`），`jobEdits` / `applyEdits` 不看 `type`，照常合成；
@@ -370,8 +466,14 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - **逐处模式 `resolvePatches` 必须传 `offset: region.start`**：漏传 = 改动落到全书开头附近；预览按全书坐标取前后文，显示的上下文也跟着错位，但不报任何错。（`tests/spice.test.js`「resolvePatches：换算到全书坐标」）
 - **作者点的位置存的是原文偏移（`spot.at`），不是段号**：分段规则（`detectWrap` 的门槛、`LONG_PARA`）以后可以改，
   改了之后同一个偏移可能落在另一个段里，但偏移本身和已经算好的 `edit` 都不受影响。反过来，**不要把段号存进进度**。
-- **`id` 两种前缀不能撞**：扫描的是 `s<pos>`，作者点的是 `p<start>`。`addSpot` 按 `id` 查重（不按 `pos`），
-  扫描候选的「已在队列」只看没有 `at` 的条目：作者点中的段落起点可以和某个扫描命中落在同一个偏移上。
+- **`id` 两种前缀不能撞**：整章的（和旧进度里扫描的）是 `s<pos>`，作者点的和 1.16.0 起扫描入队的是 `p<start>`。`addSpot` 按 `id` 查重（不按 `pos`）。
+  扫描候选的「已在队列」（`candidateQueued`）按 `scanSpot` 算出的 `id` 比，另外认旧进度里 `pos` 相同的 `s` 条目。
+- **`spot.at` 不一定从段首起**：扫描入队的是一句话的范围。正文里标「已在队列」要按「范围和这一段有没有交叠」判（`spotCovering(i)`），
+  按「段首落在范围里」判的话，段落中间的那一句永远标不上。`spotAt(段首)` 只用来找作者点的那种，找不到扫描的是对的。
+- **扫描条目的「在正文里看」只翻过去、不选中**：选中了再点「写这一处」，会在同一个地方多出一处（两处重叠，导出时只合先出现的）。
+- **`scanSpot` 的结果入队前要 `structuredClone`**：候选上缓存着同一个对象（`item.spot`），队列里的条目之后会被改（要求、结果、`replace`）。
+- **`failureKind` 里被拦要排在 `classifyError` 前面**：后者把「提示词被拦截」和「400」归在 fatal，照它的话一处被拦整批就停了。
+- **自动重写只带一句 `nudge`，不带上一稿**：带上一稿就成了「按意见重写」，模型会在一份太短或者是拒绝的稿子上改。
 - **`proseResult` 的结果必须带 `edit` 才算写成**：没有 `edit` 的（没标记、空）`status` 记成 `failed`，
   「生成还没写的」才会再带上它；记成 `done` 的话它就永远停在「没写成」。
 - **重写没成不能盖掉上一稿**：`runSpots` 里先看 `fresh.patches[0].edit`，没有而 `draftOf(spot)` 有，就只写 `note`。
@@ -398,7 +500,8 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - **`spiceCap` 与续写的 `modelKey` 取键规则必须一致**（见分段那篇）。
 - **显示层判断「认没认出章节」用的是标题是否以「第 」（带空格）开头**（`showInfo`）：全书标题都写成「第 1 章」这种带空格的，信息行会误报「没认出章节标题」。只影响提示文字。
 - **`scanCandidates` 算了 `score`，界面没用它排序**，候选按书中顺序列出。
-- **`MAX_CANDIDATES` 的截断在「只看后接跳过词」过滤之前**：词太泛时，前 300 处可能大半被过滤掉，后面真正的加料点不在列表里。
+- **`JUMP_RE` 是写死的**（翌日、第二天、天亮、醒来……）：别的题材里「时间跳走了」的说法（「三日后」「待到伤愈」）认不出来，
+  那种候选会落到 `after`（接在最后一个命中的词那一段后面）。位置在候选列表里写着，不对的靠「到正文里点」。
 
 ## 相关单测
 
@@ -422,6 +525,13 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 - 「多个版本与接着写」：每次写成记一版并选中最新的、切换后结果跟着换、旧进度补第一版、超过上限丢最早的、接着写的请求带已写部分
 - 「查后文」：只找位置之后的、请求只带这一段和前后一小截、只动几个字的正常勾上、原样抄一遍算不用改、长短差太多默认不勾、原文本身像拒绝语的不误判
 
+`tests/spice-batch.test.js`：
+- 「扫描：三种更像一笔带过的」：场面词后接跳过词、一笔带过的说法单独出现与 `*`、`*` 不跨标点、落在章尾、只是提到的与章名里的、旧进度两栏重复的词、候选太多先丢只是提到的
+- 「扫描命中的位置」：一句话的范围、换掉一笔带过的那句并落成改动、接在「翌日」前一段后面、同段里把段拆开、场面词和「第二天」同句时换掉、什么都没有时接在段后、请求里的说明和 nudge
+- 「让模型先筛一遍」：片段范围与分批、三种判断与人物与漏掉的编号、夹着解释的行不认
+- 「成批跑的规则」：报错分四类、写出来的有没有问题与留哪一次、查后文「不用改」不算
+- 「导出：标记与进度换算」：标记贴着正文且删掉的不加、百分比换算（前面加、后面加、正好在位置上、重叠）
+
 弹窗层 `spice-dialog.js`（看正文与翻页、点段落、暂停、连续失败停、toast 收集、截断续写拼接、导出）没有单测，
 1.14.0 在本地酒馆用假接口手工走过：搜索四种输入、百分比跳转、往前往后翻、点段落生成、重写这一段、按意见重写、
 截断续要、没标记（有 / 没有上一稿）、拒绝语、硬换行的书、手机宽度、接回旧进度、三种导出。
@@ -430,11 +540,20 @@ UTF-8 Blob 下载。改动清单每行「章名：插入 n 字 / 换掉原文 m 
 已有内容的段拒绝直接删、扫描候选「到正文里点」、三种导出里删除和范围重写的结果、
 取消连选、重写范围超 3000 字被拦（去掉重写的勾后提醒消失）、手机宽度下队列和选中框的排版。
 没在酒馆里点过的：查后文「不用改」（只有单测）。
-**两版都没有用真模型跑过**，`checkProse` 的几个门槛是估的。
+1.16.0 用假接口走过：扫描三种命中与位置说明、筛选（含漏编号重问）、筛完自动勾选、入队、预告、先试写 3 处、
+写短了自动重写、没标记自动重写后写成、限流等待后重试、一处被拦跳过后面照常写、密钥无效立刻停（后面的留在待写）、
+连着 3 处没写成停、成批跑中途暂停、换掉 / 留着那句来回切、在正文里看（句子所在的段标上已在队列）、防剧透、
+带标记导出（15 处开合标记各 15 个，一笔带过的那几句都换掉了）、进度换算、旧进度里 `s` 条目照补丁那条路重跑、
+筛选时一批被拦对半拆开再问、手机宽度。
+性能：830 万字、4000 章，扫描 0.17 秒，200 处定位置 1 毫秒。
+没在酒馆里点过的：同一处连着 3 次限流停、筛选拆到只剩一处还被拦记成「是」。
+已知的小毛病：一笔带过的说法排在场面词**前面**时（「一番激战过后，城门破了」），两者各算一处候选，落在同一句话附近；
+都入队的话两处改动重叠，导出时只合先出现的那处。
+**三版都没有用真模型跑过**：`checkProse` 的几个门槛是估的；筛选提示词判得准不准、`retryNudge` 那句话管不管用都不知道。
 
 ## 改动时要同步
 
-- 使用手册「原作加料」各小节（两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成、重写一次最多 3000 字、最多 5 版、查后文「不到一半或超过两倍」等数字，改常量要一起改。
+- 使用手册「原作加料」各小节（两种方式、自己找位置、按词扫描、生成与核对、导出、模型）。手册里写了 1.6 万字、1500 / 1200 字、8000 字、600 字、200 字、8 万字、七成、接 1 次 / 4 次，以及自己找位置的 120 字、8 个字、100 条、约 5000 字一屏、默认 1500 字、6000 / 2500 / 1500 字、三成、重写一次最多 3000 字、最多 5 版、查后文「不到一半或超过两倍」，以及成批的 `*` 最多 10 个字、600 字内、章尾 300 字、筛选约一千字 / 一批 10 处约一万字、先试写 3 处（超过 4 处才出现）、限流等一分钟最多两分钟 / 连着 3 次、连着 3 处没写成、标记「〔加料〕」「〔加料完〕」等数字和文字，改常量要一起改。
 - 方案文档 `doc/continuation/adapt_plan.md` 的「分步实施」里记着哪些做了、哪些没做，做了新的一步要改那里的状态。
 - `dialogs.js` 的 `showGuideDialog` 里「原作加料」那一条；`panel.js` 里 `spiceBook` 的 desc。
 - `prompt-extras.js` 里 `spice` / `spiceWhole` 两条附加要求的说明。注意 `prompt-dialog.js` 的 `defaultText` 目前没有这两条，附加要求页不显示它们的默认提示词。
