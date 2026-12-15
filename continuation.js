@@ -17,7 +17,7 @@ import { findOutlineEntry } from './volume-close.js';
 import {
     CHUNK_INSTRUCTIONS, DEFAULT_CHUNK, MARK_ARCHIVE, MARK_OUTLINE, MIN_CHUNK, PLAN_INSTRUCTIONS, bookInfo, chunkCharsForCap, composeChunkBody,
     composeMaterial, continueBuildInstructions, decode, doubtsOf, hashText, isTooLongError, learnCap, makeChunks,
-    isBlockedError, isGenericError, parseContinuation, cutAtChapter, seedArchive, splitReply, tailStart, archiveForChunk,
+    isBlockedError, isGenericError, parseContinuation, cutAt, cutChoices, seedArchive, splitReply, tailStart, archiveForChunk,
     borrowInstructions, borrowMessage, composeBorrowMaterial, leakedNames, parseBorrow,
 } from './chunking.js';
 
@@ -129,8 +129,9 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
             </div>
             <label>书名<input data-title class="text_pole"></label>
             <div class="novel-workflow-route-row">原作 txt<button data-pick-file type="button" class="menu_button">选择 txt 文件…</button><input data-file type="file" accept=".txt,text/plain" hidden></div>
-            <label class="novel-workflow-route-row">只用到第<input data-cut class="text_pole" type="number" min="1" step="1" placeholder="全书">章
-                <span class="novel-workflow-hint">想从中间某章起改走向时填：这一章之后的原文当作没有，补档到这里为止，续写从这一章的结尾接着写。不填就是全书</span></label>
+            <label class="novel-workflow-route-row">只用到<input data-cut class="text_pole novel-workflow-grow" placeholder="全书">为止
+                <span class="novel-workflow-hint">想从中间某处起改走向时填：章号、章名里的字、全书百分比（如 43.5%），或者粘贴一句原文。截在那一章的末尾，之后的原文当作没有，补档到这里为止，续写从这里接着写。不填就是全书</span></label>
+            <div data-cut-list class="novel-workflow-actions" hidden></div>
             <span data-info class="novel-workflow-hint"></span>
         </div>
         <div class="novel-workflow-section">
@@ -218,10 +219,14 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     $('[data-step3]').after(buildPicker.root);
 
     let text = '';
-    // 选进来的整本原文；text 是按「只用到第几章」截过的那份，补档、指纹、续写接续点都按 text 算
+    // 选进来的整本原文；text 是按「只用到哪里」截过的那份，补档、指纹、续写接续点都按 text 算
     let fullText = '';
     let fullCharset = '';
     let cutNote = '';
+    // 「只用到哪里」对得上好几处（分卷后章号重编、一句话出现几次）时选的是第几处；null 表示作者没挑过
+    let cutIndex = null;
+    // 现在用的那一处：{ end, title, percent }，没截是 null
+    let cutPick = null;
     let meta = null;
     let job = null;
     let running = false;
@@ -295,6 +300,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         outlineInput.disabled = tailInput.disabled = running || hasJob;
         // 换截法 = 换一本书（指纹不同），各自的补档进度都存着，所以有进度时也能换；从列表接回的没有整本原文，换不了
         cutInput.disabled = running || Boolean(savedName) || !fullText;
+        for (const node of root.querySelectorAll('[data-cut-list] button')) node.disabled = cutInput.disabled || node.dataset.current === '1';
         sizeInput.disabled = running;
         buttons.start.hidden = running || finished || suspect;
         buttons.start.textContent = hasJob && doneParts().length ? '继续补档' : '开始补档';
@@ -451,19 +457,61 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         await useText();
     }
 
-    /** 按「只用到第几章」截好原文，再看这份原文有没有存过的补档（截法不同 = 指纹不同 = 各自一份进度）。 */
+    /** 接回的进度截到了哪里，一句话。1.17.0 之前的进度 cut 是章号，之后是作者填的那句话，cutTitle 是截到的那一章 */
+    function cutLabel(saved) {
+        if (!saved.cut) return '';
+        if (saved.cutTitle) return `只用到「${saved.cutTitle}」。`;
+        return /^\d+$/.test(String(saved.cut)) ? `只用到第${saved.cut}章。` : `只用到「${saved.cut}」那里。`;
+    }
+
+    /** 对得上好几处时列出来，点哪一处就截到哪一处 */
+    function renderCutList(choices, current = 0) {
+        const list = $('[data-cut-list]');
+        list.replaceChildren();
+        list.hidden = choices.length < 2;
+        if (choices.length < 2) return;
+        list.append(el('span', 'novel-workflow-hint', `有 ${choices.length} 处对得上，现在用的是第 ${current + 1} 处：`));
+        choices.forEach((choice, i) => {
+            const node = el('button', 'menu_button', `${choice.title} · ${choice.percent}%`);
+            node.type = 'button';
+            if (i === current) node.dataset.current = '1';
+            node.addEventListener('click', () => {
+                cutIndex = i;
+                void useText();
+            });
+            list.append(node);
+        });
+    }
+
+    /**
+     * 对得上好几处、作者这次没挑时，先看保存的补档里有没有按同一句话截、截到其中某一处的：
+     * 上次挑的是第二处，这次重新选文件时还落在第二处，不然指纹不同，上次的进度就认不出来了。
+     */
+    async function rememberedCut(query, choices) {
+        const jobs = await unfinishedJobs();
+        const found = jobs.find(saved => String(saved.cut) === query && choices.some(choice => choice.end === saved.cutEnd));
+        return found ? choices.findIndex(choice => choice.end === found.cutEnd) : 0;
+    }
+
+    /** 按「只用到哪里」截好原文，再看这份原文有没有存过的补档（截法不同 = 指纹不同 = 各自一份进度）。 */
     async function useText() {
         if (!fullText) return;
-        const cut = Number.parseInt(cutInput.value, 10);
+        const query = cutInput.value.trim();
         text = fullText;
         cutNote = '';
-        if (cut > 0) {
-            const result = cutAtChapter(fullText, cut);
-            if (result.error) {
-                cutNote = `${result.error}先按全书算。`;
+        cutPick = null;
+        renderCutList([]);
+        if (query) {
+            const { choices, error } = cutChoices(fullText, query);
+            if (!choices.length) {
+                cutNote = `${error}先按全书算。`;
             } else {
-                text = result.text;
-                cutNote = `只用到「${result.title}」，之后的 ${wan(fullText.length - text.length)} 字不用${result.repeated ? `（书里有不止一个「第${cut}章」，取的是第一个；分卷后章号重编的书要核对一下）` : ''}。`;
+                const index = Math.min(cutIndex ?? await rememberedCut(query, choices), choices.length - 1);
+                cutPick = choices[index];
+                text = cutAt(fullText, cutPick.end);
+                cutNote = text === fullText ? `「${cutPick.title}」就是全书结尾，等于没截。`
+                    : `只用到「${cutPick.title}」（全书 ${cutPick.percent}%），之后的 ${wan(fullText.length - text.length)} 字不用。`;
+                renderCutList(choices, index);
             }
         }
         const charset = fullCharset;
@@ -496,7 +544,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         }
         job = saved;
         fullText = '';
-        cutNote = saved.cut ? `只用到第${saved.cut}章。` : '';
+        cutNote = cutLabel(saved);
+        renderCutList([]);
         meta = { ...bookInfo(text), charset: saved.charset };
         applyJobToForm(saved);
         showInfo();
@@ -518,7 +567,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
         const actual = Math.min(size, modelLimit(model));
         job = {
             v: JOB_VERSION, hash, purpose: purpose(), title: titleInput.value.trim(), mode: mode(), charset: meta.charset,
-            size: actual, target: size, model, tail, cut: Number.parseInt(cutInput.value, 10) || 0,
+            // cut 是作者填的那句话（章号、章名、百分比、原句），cutEnd / cutTitle 是截到的位置和那一章：重新选文件时靠它们落回同一处
+            size: actual, target: size, model, tail, cut: cutPick ? cutInput.value.trim() : 0, cutEnd: cutPick?.end ?? 0, cutTitle: cutPick?.title ?? '',
             outline: mode() === 'B' ? outlineInput.value.trim() : '', chunks: makeChunks(text, actual, from),
         };
         await store().setItem(textKey(hash), text);
@@ -714,7 +764,18 @@ export async function showContinuationDialog({ getContext, notice, onInsert }) {
     sizeInput.value = String(DEFAULT_CHUNK);
     sizeDefault();
     sizeInput.addEventListener('input', () => sizeDefault());
-    cutInput.addEventListener('change', () => void useText());
+    cutInput.addEventListener('change', () => {
+        cutIndex = null;
+        void useText();
+    });
+    // 酒馆的弹窗把回车当「确定」：不拦下来，填完按回车会直接关掉弹窗
+    cutInput.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        event.stopPropagation();
+        cutIndex = null;
+        void useText();
+    });
     fileInput.addEventListener('change', () => {
         const file = fileInput.files?.[0];
         if (file) void loadFile(file).catch(error => { info.textContent = `读取失败：${error.message}`; });

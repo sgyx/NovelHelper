@@ -1,6 +1,6 @@
 # 续写已有小说：导入 → 补档 → 生成条目 → 续写讨论 → 续写卷
 
-> 类别：continuation · 更新：2026-12-13 · 状态：已实现
+> 类别：continuation · 更新：2026-12-15 · 状态：已实现
 
 作者手里有一本别人写完（或写到一半）的 txt，想接着写。写作循环（排纲、写本章、定稿、收卷）
 只认世界书里的「核心设定 / 人物条目 / 前情提要 / 当前剧情状态」和对话元数据里的卷号、章号，
@@ -15,7 +15,7 @@
 | 文件 | 职责 |
 |------|------|
 | `continuation.js` | `showContinuationDialog`（三步弹窗：导入、补档、生成条目 / 提取设定）、`showPlanDialog`（整理续写方向写进全书总纲）、`fillOutlineEntry`（总纲条目的固定设置，`plan-dialog.js`、`light-dialogs.js` 也用） |
-| `chunking.js` | 纯逻辑：`decode`、`hashText`、`findChapters`、`cutAtChapter`、`bookInfo`、`makeChunks`、`tailStart`、报错识别与 `learnCap`、`CHUNK_INSTRUCTIONS`、`splitReply`、`doubtsOf`、`archiveForChunk`、`continueBuildInstructions`、`parseContinuation`、`PLAN_INSTRUCTIONS`、借设定那一组 |
+| `chunking.js` | 纯逻辑：`decode`、`hashText`、`findChapters`、`cutChoices` / `cutAt`（只用到哪里）、`cutAtChapter`（单测对照用）、`bookInfo`、`makeChunks`、`tailStart`、报错识别与 `learnCap`、`CHUNK_INSTRUCTIONS`、`splitReply`、`doubtsOf`、`archiveForChunk`、`continueBuildInstructions`、`parseContinuation`、`PLAN_INSTRUCTIONS`、借设定那一组 |
 | `index.js` | 面板按钮入口 `openContinuation` / `openPlan` / `openContinuationVolume`；`computeNext` 里按 `volume.continuation` 决定「下一步」显示「整理续写方向」还是「开续写卷」 |
 | `book-workflow.js` | `createNovelBook`（建世界书）、`bindBook`、`nameCurrentChat`（对话改名「书名 续写讨论」） |
 | `volume.js` | `readVolume` / `writeVolume`：`continuation`、`borrowed` 两个字段存在对话元数据里 |
@@ -29,7 +29,7 @@
   ├ 打开时 unfinishedJobs() 扫 IndexedDB 里所有 cj:* → 列「保存的补档」（接着跑 / 打开 / 丢弃）
   ├ 第一步：选 txt → loadFile
   │     decode(arrayBuffer) → \r\n 统一成 \n → fullText
-  │     useText()：按「只用到第几章」cutAtChapter 截成 text
+  │     useText()：按「只用到哪里」cutChoices 找到那一处（对得上几处时列出来挑，rememberedCut 落回上次挑的）→ cutAt 截成 text
   │                meta = bookInfo(text)（字数、章数、最后一章、最后一卷、结尾、文风样本）
   │                hashText(text) 查 cj:<hash>：有 → applyJobToForm 把上次的方式/大纲/字数全带回
   ├ 第二步：开始补档 → run()
@@ -69,7 +69,7 @@
 ### 指纹 = 截过之后的原文
 
 `hashText` 是 FNV-1a 32 位 + 长度（`<hex>-<length>`）。不用 `crypto.subtle`：云酒馆走 http
-时不是安全上下文，取不到。指纹按「只用到第几章」截过的 `text` 算，所以**截法不同 = 不同的书**，
+时不是安全上下文，取不到。指纹按「只用到哪里」截过的 `text` 算，所以**截法不同 = 不同的书**，
 各自一份进度；换回「全书」原来的进度还在。
 
 ### 选回同一本书时把表单全部恢复
@@ -143,12 +143,31 @@
 最后一章的正文截到下一个标题之前。文风样本取**倒数第二章开头** `sampleChars = 1500` 字：
 最后一章的结尾已经作为「原作结尾」（`endingChars = 1200`，`tailOf` 尽量从段首截）单独带着，两者不重复。
 
-### 只用到第几章
+### 只用到哪里（1.18.0 起按位置截）
 
-`cutAtChapter(text, n)` 按**标题里的章号**找，不按第几个标题数：书里夹着序章、番外、卷标题，
-数出来的和作者说的「第 120 章」对不上。同号出现多次（分卷后章号重编）取第一个，返回 `repeated` 让界面提醒。
-截到下一个标题之前，末尾空白换成一个 `\n`。找不到时 `cutNote` 写「先按全书算」，不阻止继续。
-有进度时也能改截法（换截法 = 换书）；从「保存的补档」接回的没有整本原文，`cutInput` 禁用。
+输入框「只用到 __ 为止」，`cutChoices(text, query)` 认四种写法，返回能对上的几处 `{ end, at, title, percent, how }`：
+- 纯数字：按**标题里的章号**找，不按第几个标题数（书里夹着序章、番外、卷标题，数出来的和作者说的「第 120 章」对不上）；
+  同号出现多次（分卷后章号重编）**每一处都列**，标题前带上它前面最近的卷标题（「第二卷 新篇 · 第3章 …」）；
+- 带 `%` 的数：全书百分比；
+- 章名里的字；
+- 都不是：当成粘贴的一句原文，先精确找，找不到而去标点后有 8 个字以上时，字间允许夹 6 个以内非文字字符再找。
+- **截断位置 `end` 一律落在那一处所在那一章的末尾**（下一个标题之前），不截在章中间：续写从「上一章写完」接着排章号，
+  截在半章里，章号和接续的原文都对不上。落在卷标题那一行上的（百分比、卷名里的字）收到卷标题之前，不留一个空的卷标题。
+  没认出章节的书落在那一段的末尾。同一章里的几处只列一条；最多列 20 处。
+
+`cutAt(text, end)` 截到 `end`，末尾空白换成一个 `\n`；`end` 到了全书末尾就返回原文本身（不补换行，不然「截到最后一章」和「全书」成了两本书）。
+**和 `cutAtChapter` 截出来的一字不差**（有单测）：1.18.0 之前按章号截的进度，指纹不变，换了实现照样认得出来。
+
+对得上几处时 `[data-cut-list]` 列出来，点哪一处 `cutIndex` 就是哪一处。作者这次没挑时（重新选文件），`rememberedCut`
+在保存的补档里找「`cut` 是同一句话、`cutEnd` 是其中一处」的进度，落回那一处：不这样，上次挑的是第二卷第 3 章，
+这次默认第一卷第 3 章，指纹不同，上次的进度就认不出来了。
+找不到时 `cutNote` 写「先按全书算」，不阻止继续。有进度时也能改截法（换截法 = 换书）；从「保存的补档」接回的没有整本原文，`cutInput` 禁用，
+信息行按 `cutLabel(saved)` 显示（新进度用 `cutTitle`，旧进度 `cut` 是章号）。
+输入框里的回车要 `preventDefault` + `stopPropagation` 并直接调 `useText`：酒馆的弹窗把回车当「确定」；
+靠失去焦点触发 `change` 也不行，脚本改的值失焦时不发 `change`。
+
+已知：截下来的部分不到 5 个标题时 `findChapters` 认不出章节（门槛见分段那篇），`bookInfo` 的最后一章、卷号都是空的，
+续写的章号要在排纲时自己定。
 
 ### 续写卷怎么接上原作
 
@@ -183,7 +202,9 @@ job（`JOB_VERSION = 1`，`unfinishedJobs` 只认 `v === 1`）：
   size,    // 剩下的段实际按多少切（受模型上限、报错影响）
   target,  // 你设的每段字数（输入框）
   model,   // size 是按哪个模型算的
-  tail, cut, outline,
+  tail, outline,
+  cut,       // 作者在「只用到」里填的那句话（1.18.0 之前是章号数字），没截是 0
+  cutEnd, cutTitle,   // 截到的位置（整本原文里的偏移）和那一章的标题（1.18.0，可缺）
   chunks: [{ idx, start, end, chars, range, status: 'pending'|'done'|'suspect'|'failed', note? }],
   updatedAt,
   results: { book: { specs: [{ title, content, keys, constant }], status } | null,
@@ -260,7 +281,7 @@ content = `OUTLINE_PREFIX` + 整理结果；`comment = 全书总纲`、`key = ['
 - `composeMaterial` / `composeBorrowMaterial`、`parseContinuation`、借设定的 `borrowInstructions` / `parseBorrow` / `leakedNames` / `borrowMessage`
 
 `tests/parser-edges.test.js`：`bookInfo` 跳过书末后记、番外，尾声、终章照常算正文。
-`tests/spice.test.js`「续写只用到第几章」：`cutAtChapter`。
+`tests/spice.test.js`「续写只用到第几章」：`cutAtChapter`；「续写只用到哪里（按位置截）」：章号截出来和 `cutAtChapter` 一字不差、分卷重编每卷各列一条带卷名、章名与原句截到章末、标点对不上的原句、百分比落在卷标题上收到卷标题之前、认不出章节的书、截到最后一章等于全书、找不到与空输入。
 `tests/chatname-draft.test.js`：`kind: 'continuation'` 的对话名是「书名 续写讨论」。
 
 弹窗层（`continuation.js`）没有单测：暂停、切小重切、进度恢复只能在真酒馆里走一遍。
@@ -268,7 +289,7 @@ content = `OUTLINE_PREFIX` + 整理结果；`comment = 全书总纲`、`key = ['
 ## 改动时要同步
 
 - 使用手册「续写已有小说」各小节（选原作和补档方式、每段正文最多多少字、暂停可疑段与被拦截、生成条目、续写讨论与续写卷、模型）；借设定部分在「只借设定开新书」。
-- `dialogs.js` 的 `showGuideDialog`：开书方式列表里「续写已有小说」那一条（提到「只用到第几章」），以及「剧情模式怎么写（新建、导入、续写的书）」那一节。改流程或按钮名（开始补档 / 接受这一段，继续 / 重跑这一段 / 从头重来 / 生成条目 / 创建并绑定 / 提取设定 / 填进输入框 / 整理续写方向 / 开续写卷）时，手册和上手指南都要查一遍。
+- `dialogs.js` 的 `showGuideDialog`：开书方式列表里「续写已有小说」那一条（提到「只用到 __ 为止」），以及「剧情模式怎么写（新建、导入、续写的书）」那一节。改流程或按钮名（开始补档 / 接受这一段，继续 / 重跑这一段 / 从头重来 / 生成条目 / 创建并绑定 / 提取设定 / 填进输入框 / 整理续写方向 / 开续写卷）时，手册和上手指南都要查一遍。
 - `panel.js` 里 `continueBook` 的 desc；`index.js` 的 `computeNext` 文案。
 - 提示词改动：`prompt-dialog.js` 的 `defaultText`（continueChunk / continueBuild / continuePlan / borrowBuild）会自动跟着变；`prompt-extras.js` 里对应条目的说明。
 - 改 `continuation` 字段结构：`volume.js` 的 `readVolume` 规整、`index.js` 的 `computeNext` / `openVolumeChat`、`plan-dialog.js`、`plan-prompts.js` 的 `promptSetFor`。

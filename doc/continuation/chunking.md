@@ -96,7 +96,7 @@ UTF-8 BOM 由 `TextDecoder('utf-8')` 自己去掉。只认这几种编码，没�
 - `makeChunks`：没有标题可对齐，全部走「换行 / 硬切」，`range` 按字数写；
 - `tailStart`（方式 B）：认不出章节退回最后 `DEFAULT_CHUNK` 字（6 万）；
 - `bookInfo`：最后一章正文退回最后 2 万字，文风样本取倒数 8000～3000 字那段；章号 `lastChapterNumber` 为 null（界面提示「续写的章号需要你在排纲时自己定」）；
-- `cutAtChapter`：直接报错「这本书没认出章节标题，没法按章截」，调用方按全书算。
+- `cutAtChapter`：直接报错「这本书没认出章节标题，没法按章截」，调用方按全书算。`cutChoices`：章号报错，百分比和原句截到那一段的末尾。
 
 ### 每段字数：「你设的」和「模型放得下的」分开存
 
@@ -186,7 +186,7 @@ entry.learned = true
 ## 不变量与易错点
 
 - **`makeChunks` 不丢字、不重复、每段不超过 size**：段与段首尾相接（下一段 start = 上一段 end），覆盖 `[from, len)`。破坏它 = 档案里少一截剧情，且不报错。（`tests/chunking.test.js`「不丢字、不重复、每段不超过上限」）
-- **`findChapters` 的 5 个门槛**同时影响补档切段、`bookInfo`、`tailStart`、`cutAtChapter` 和原作加料的 `bookSections`。改门槛或正则，五处一起变。
+- **`findChapters` 的 5 个门槛**同时影响补档切段、`bookInfo`、`tailStart`、`cutAtChapter` / `cutChoices` 和原作加料的 `bookSections`。改门槛或正则，五处一起变。
 - **章号里的「万」被直接删掉再解析**（`chapter[2].replace(/万/g, '')`），因为 `parseNumber` 不认「万」。汉字写的万位章号解析出的数不准；阿拉伯数字不受影响。
 - **`learnCap` 只往小里记**：一旦被一个错误的报错记小，只有手动清设置里的 `caps` 才能恢复。改闸门数值前想清楚。
 - **`isGenericError` 只看全角冒号之后的部分**：`runTask` 抛的错误若改了拼接格式（比如改用半角冒号），这里会认不出。

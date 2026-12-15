@@ -5,7 +5,7 @@ import {
     locate, paragraphStyle, editFor, resolvePatches, applyEdits, changeList, spicedFileName, wholeLimit, continueRequest,
     LARGE_REPLACE, WHOLE_DEFAULT, resumeMode, jobEdits,
 } from '../spice.js';
-import { cutAtChapter } from '../chunking.js';
+import { cutAt, cutAtChapter, cutChoices } from '../chunking.js';
 
 /** 造一本书：第 5 章里有一段一笔带过的洞房。 */
 function makeBook(chapters = 8) {
@@ -272,6 +272,76 @@ describe('续写只用到第几章', () => {
         assert.ok(cutAtChapter('没有章节的一段话', 1).error);
         const twice = `${makeBook(5)}第二卷 新篇\n${makeBook(5)}`;
         assert.equal(cutAtChapter(twice, 2).repeated, true);
+    });
+});
+
+describe('续写只用到哪里（按位置截）', () => {
+    // 两卷，章号每卷从 1 重编
+    const twoVolumes = () => `第一卷 旧事\n${makeBook(5)}第二卷 新篇\n${makeBook(6).replace('一夜无话', '一夜长谈')}`;
+
+    test('章号：截到这一章末尾，和按章截的结果一字不差（旧进度的指纹不变）', () => {
+        const text = makeBook();
+        const { choices } = cutChoices(text, '3');
+        assert.equal(choices.length, 1);
+        assert.equal(choices[0].how, 'chapter');
+        assert.equal(choices[0].title, '第3章 风起');
+        assert.equal(cutAt(text, choices[0].end), cutAtChapter(text, 3).text);
+    });
+
+    test('分卷后章号重编：每一卷的那一章各列一条，带上卷名', () => {
+        const text = twoVolumes();
+        const { choices } = cutChoices(text, '2');
+        assert.deepEqual(choices.map(choice => choice.title), ['第一卷 旧事 · 第2章 风起', '第二卷 新篇 · 第2章 风起']);
+        assert.ok(choices[0].end < choices[1].end);
+        assert.ok(cutAt(text, choices[1].end).includes('第二卷 新篇'));
+    });
+
+    test('章名里的字、粘贴的一句原文：都截到那一章末尾', () => {
+        const text = twoVolumes();
+        const sentence = cutChoices(text, '一夜长谈');
+        assert.equal(sentence.choices.length, 1);
+        assert.equal(sentence.choices[0].how, 'sentence');
+        const cut = cutAt(text, sentence.choices[0].end);
+        assert.ok(cut.includes('一夜长谈'));
+        assert.ok(!cut.includes('第6章'));
+        assert.ok(cut.endsWith('苏晴早早起身。\n'));
+        assert.equal(cutChoices(text, '风起').choices.length, 11);
+    });
+
+    test('标点、空格对不上的原句也找得到', () => {
+        const text = makeBook();
+        const { choices } = cutChoices(text, '当夜两人 拜堂成亲 入了洞房！红烛摇曳');
+        assert.equal(choices.length, 1);
+        assert.equal(choices[0].title, '第5章 风起');
+    });
+
+    test('百分比：落在卷标题上时截到卷标题之前，不留一个空的卷标题', () => {
+        const text = twoVolumes();
+        const volumeAt = text.indexOf('第二卷 新篇');
+        const percent = Math.ceil(((volumeAt + 2) / text.length) * 1000) / 10;
+        const { choices } = cutChoices(text, `${percent}%`);
+        assert.equal(choices[0].how, 'percent');
+        assert.equal(choices[0].end, volumeAt);
+        assert.ok(!cutAt(text, choices[0].end).includes('第二卷'));
+    });
+
+    test('认不出章节的书：章号报错，原句截到那一段末尾', () => {
+        const text = '　　第一段说了些话。\n　　第二段里他终于开口了。\n　　第三段。\n';
+        assert.ok(cutChoices(text, '3').error);
+        const { choices } = cutChoices(text, '终于开口');
+        assert.equal(cutAt(text, choices[0].end), '　　第一段说了些话。\n　　第二段里他终于开口了。\n');
+        assert.match(choices[0].title, /^「第二段里他终于开口了。」这一段$/);
+    });
+
+    test('截到最后一章就是全书原文，不多一个换行', () => {
+        const text = makeBook().trimEnd();
+        const { choices } = cutChoices(text, '8');
+        assert.equal(cutAt(text, choices[0].end), text);
+    });
+
+    test('找不到时报错；空输入什么都不返回', () => {
+        assert.ok(cutChoices(makeBook(), '没有这句话').error);
+        assert.deepEqual(cutChoices(makeBook(), '  '), { choices: [] });
     });
 });
 

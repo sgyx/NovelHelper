@@ -438,7 +438,7 @@ export async function showSpiceDialog({ getContext, notice }) {
         wholeRadio.disabled = running || !hasBook || !wholeAllowed();
         $('[data-whole-hint]').textContent = !hasBook ? '' : wholeAllowed()
             ? `这本 ${wan(text.length)} 字，可以整本发（整本上限按当前模型约 ${wan(limit)} 字）。长一点的书整本发容易漏看细节，只是加几处场面的话逐处更准。`
-            : `这本 ${wan(text.length)} 字，超过整本一次能发的约 ${wan(limit)} 字，只能逐处加料。想从某章起改走向，用「续写已有小说」里的「只用到第几章」截断后续写。`;
+            : `这本 ${wan(text.length)} 字，超过整本一次能发的约 ${wan(limit)} 字，只能逐处加料。想从某处起改走向，用「续写已有小说」里的「只用到 __ 为止」截断后续写。`;
         for (const radio of root.querySelectorAll('input[name="nws-mode"]')) radio.disabled ||= running;
         buttons.scan.disabled = running;
         buttons['pick-all'].disabled = buttons.triage.disabled = running || !candidates.length;

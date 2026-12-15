@@ -85,7 +85,8 @@ export function findChapters(text) {
 }
 
 /**
- * 只用到第 n 章：截掉第 n 章之后的全部内容（改走向时从这里续写）。
+ * 只用到第 n 章：截掉第 n 章之后的全部内容。续写弹窗 1.18.0 起改用 cutChoices / cutAt（按位置截），
+ * 这个函数留着当单测里的对照：按章号截出来的和按位置截出来的必须一字不差，旧进度的指纹才不变。
  * 按标题里的章号找，不按第几个标题数：书里常夹着序章、番外、卷标题，数出来的和作者说的「第 120 章」对不上。
  * 同一个章号出现多次（分卷后章号重新从 1 编）时取第一个，并返回 repeated 让界面提醒。
  * 返回 { text, title, repeated } 或 { error }。
@@ -98,6 +99,99 @@ export function cutAtChapter(text, n) {
     const chapter = hits[0];
     const next = chapters.find(c => c.pos > chapter.pos);
     return { text: next ? text.slice(0, next.pos).replace(/\s+$/, '\n') : text, title: chapter.title, repeated: hits.length > 1 };
+}
+
+/* ---- 只用到哪里：按位置截 ---- */
+
+const PERCENT_RE = /^(\d+(?:\.\d+)?)\s*[%％]$/;
+// 粘贴一句原文时，去掉标点后至少这么长才做「标点对不上也算」的查找：短了到处都能对上
+const CUT_FUZZY_MIN = 8;
+const CUT_FUZZY_MAX = 60;
+const CUT_LIMIT = 20;
+const escapeRe = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * 「只用到哪里」能对上的地方：{ choices: [{ end, at, title, percent, how }], error }。
+ * query 可以是章号（纯数字，按标题里的「第 N 章」找）、章名里的字、全书百分比（「43.5%」）、粘贴的一句原文。
+ * end 是截断的位置：落在 at 所在那一章的末尾（下一个标题之前），不截在章中间 ——
+ * 续写和改走向都从「上一章写完」接着往下排章号，截在半章里，章号和接续的原文都对不上。
+ * 认不出章节的书没有章末可言，落在 at 所在那一段的末尾。
+ * 同一个章号出现几次（分卷后章号重编）、一句话出现几次，各列一条，按书里的先后，让作者自己挑；同一章里的几处只列一条。
+ */
+export function cutChoices(text, query, { limit = CUT_LIMIT } = {}) {
+    const source = String(text ?? '');
+    const input = String(query ?? '').trim();
+    if (!input || !source) return { choices: [] };
+    const chapters = findChapters(source);
+    const real = chapters.filter(c => c.volume === null);
+    const endAfter = at => {
+        if (!chapters.length) {
+            const nl = source.indexOf('\n', at);
+            return nl < 0 ? source.length : nl;
+        }
+        const end = chapters.find(c => c.pos > at)?.pos ?? source.length;
+        // 落在卷标题那一行上（百分比、一句卷名）：截到卷标题之前，不然末尾挂着一个空的卷标题，续写会以为新的一卷开始了
+        const head = chapters.filter(c => c.pos < end).at(-1);
+        return head && head.volume !== null && head.pos > 0 ? head.pos : end;
+    };
+    const titleAt = at => {
+        const chapter = real.filter(c => c.pos <= at).at(-1);
+        if (chapter) return chapter.title;
+        const start = source.lastIndexOf('\n', at - 1) + 1;
+        const line = source.slice(start, endAfter(at)).trim();
+        return `「${line.slice(0, 20)}${line.length > 20 ? '…' : ''}」这一段`;
+    };
+    const percentOf = at => Math.round((at / source.length) * 1000) / 10;
+    const choices = [];
+    const add = (at, how, title = null) => {
+        const end = endAfter(at);
+        title ??= titleAt(Math.min(at, end - 1));
+        if (choices.some(choice => choice.end === end)) return;
+        choices.push({ end, at, title, percent: percentOf(end), how });
+    };
+    const percent = input.match(PERCENT_RE);
+    if (percent) {
+        const value = Math.min(100, Math.max(0, Number(percent[1])));
+        add(Math.min(source.length - 1, Math.floor((source.length * value) / 100)), 'percent');
+        return { choices };
+    }
+    if (/^\d+$/.test(input)) {
+        if (!real.length) return { choices, error: '这本书没认出章节标题，没法按章号截：填全书百分比（如 43.5%），或者粘贴一句原文。' };
+        const n = Number(input);
+        for (const chapter of real.filter(c => c.number === n)) {
+            if (choices.length >= limit) break;
+            // 分卷后章号重编的书，光写「第 3 章」分不清是哪一卷的：带上它前面最近的卷标题
+            const volume = chapters.filter(c => c.volume !== null && c.pos < chapter.pos).at(-1);
+            add(chapter.pos, 'chapter', volume && chapter.inVolume === null ? `${volume.title} · ${chapter.title}` : chapter.title);
+        }
+        return choices.length ? { choices } : { choices, error: `没找到标题是「第${n}章」的一章。` };
+    }
+    for (const chapter of real) {
+        if (choices.length >= limit) break;
+        if (chapter.title.includes(input)) add(chapter.pos, 'title', chapter.title);
+    }
+    if (choices.length) return { choices };
+    for (let at = source.indexOf(input); at >= 0 && choices.length < limit; at = source.indexOf(input, at + input.length)) add(at, 'sentence');
+    if (choices.length) return { choices };
+    // 从阅读器里手抄的句子，标点和空格常常对不上：字与字之间允许夹几个非文字的字符
+    const chars = [...input.replace(/[^\p{L}\p{N}]/gu, '')];
+    if (chars.length >= CUT_FUZZY_MIN) {
+        const re = new RegExp(chars.slice(0, CUT_FUZZY_MAX).map(escapeRe).join('[^\\p{L}\\p{N}]{0,6}'), 'gu');
+        for (const match of source.matchAll(re)) {
+            if (choices.length >= limit) break;
+            add(match.index, 'sentence');
+        }
+    }
+    return choices.length ? { choices } : { choices, error: '没找到。可以填章号、章名里的字、全书百分比（如 43.5%），或者粘贴一句原文。' };
+}
+
+/**
+ * 截到 end 为止，末尾空白换成一个换行。和 cutAtChapter 截出来的一字不差：同一处截出来的文字一样，指纹才一样，
+ * 旧进度（按章号截的）换成按位置截之后还认得出来。截到全书末尾就是原文本身（不补换行，不然和「全书」成了两本书）。
+ */
+export function cutAt(text, end) {
+    const source = String(text ?? '');
+    return end >= source.length ? source : source.slice(0, end).replace(/\s*$/, '\n');
 }
 
 /** 从结尾往前截一段，尽量从段落开头截，免得开头是半句话。 */
