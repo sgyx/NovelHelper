@@ -2,7 +2,7 @@
 //
 // 为什么单独做一个只读总览：大纲在「本卷大纲」（那是编辑用的，有保存按钮）、剧情状态要进定稿弹窗展开看、
 // 人物条目和总纲要去世界书编辑器、本章摘要根本没有地方看。写作途中想核对一下前情，得在几个地方来回切。
-import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE, isForkRefEntry } from './constants.js';
+import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { FULL_CONTENT_FIELD, SNAPSHOT_INFO_TITLE, supersededBy } from './history.js';
 import { isRulesTitle } from './book-rules.js';
 import { isThreadsTitle } from './threads.js';
@@ -56,7 +56,7 @@ export function bookParts(book) {
     const lore = entries
         .filter(entry => {
             const title = titleOf(entry);
-            if (!title || skip.has(title) || isRulesTitle(title) || isThreadsTitle(title) || isForkRefEntry(entry) || REVIEW_TITLE_RE.test(title)) return false;
+            if (!title || skip.has(title) || isRulesTitle(title) || isThreadsTitle(title) || REVIEW_TITLE_RE.test(title)) return false;
             return !(Array.isArray(entry.key) && entry.key.includes(OUTLINE_KEY));
         })
         .map(entry => ({

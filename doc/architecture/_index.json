@@ -1,14 +1,14 @@
 {
   "category": "architecture",
-  "description": "架构与基础设施：全部 71 个模块的分组与依赖方向、和酒馆打交道的兼容层（st-api.js、世界书接口、事件、注入）、后台任务请求与模型选择（llm.js、连接配置、回空重发、清理管线、JSON 修复、附加要求、用量）、数据存放与快照 / 撤销记录 / 整本备份、面板与「下一步」和弹窗约定。新增文件、新增酒馆依赖、新增会调模型的任务、新增持久数据、新增按钮或改按钮名之前必读；改按钮名 / 流程要同步上手指南、使用手册、CHANGELOG、manifest 版本号。",
+  "description": "架构与基础设施：全部 73 个模块的分组与依赖方向、和酒馆打交道的兼容层（st-api.js、世界书接口、事件、注入）、后台任务请求与模型选择（llm.js、连接配置、回空重发、清理管线、JSON 修复、附加要求、用量）、数据存放与快照 / 撤销记录 / 整本备份、面板与「下一步」和弹窗约定。新增文件、新增酒馆依赖、新增会调模型的任务、新增持久数据、新增按钮或改按钮名之前必读；改按钮名 / 流程要同步上手指南、使用手册、CHANGELOG、manifest 版本号。",
   "documents": [
     {
       "file": "modules.md",
       "summary": "仓库根目录全部 .js 文件按功能分组的一行职责表、哪些是纯逻辑可单测、文件间依赖方向（只有 st-api.js 碰酒馆内部、index.js 是唯一装配点、panel.js / constants.js 零依赖）、tools/check.mjs 查什么。",
-      "keywords": ["index.js", "panel.js", "st-api.js", "constants.js", "tools/check.mjs", "check.yml", "manifest.json", "package.json", "纯逻辑", "弹窗层", "具名导入", "循环依赖", "tests/fixtures", "fill-form.js", "fill-dialog.js"],
+      "keywords": ["index.js", "panel.js", "st-api.js", "constants.js", "tools/check.mjs", "check.yml", "manifest.json", "package.json", "纯逻辑", "弹窗层", "具名导入", "循环依赖", "tests/fixtures", "fill-form.js", "fill-dialog.js", "adapt.js"],
       "sections": [
         { "title": "关键文件", "about": "manifest、package.json、静态检查脚本、CI、样式文件各管什么" },
-        { "title": "全部模块（按功能分组）", "about": "71 个 .js 文件每个一行职责，标出哪些有单测" },
+        { "title": "全部模块（按功能分组）", "about": "73 个 .js 文件每个一行职责，标出哪些有单测" },
         { "title": "依赖方向", "about": "谁能 import 谁、纯逻辑 / 弹窗层的固定拆法" },
         { "title": "核心设计（为什么这样做）", "about": "为什么平铺无构建、纯逻辑为什么能在 Node 里跑、st-api 顶层 await 的影响" },
         { "title": "不变量与易错点", "about": "导入名对不上会让整个扩展消失、check.mjs 认哪些导出写法、不要建子目录、弹窗 class 前缀" },
@@ -33,7 +33,7 @@
     {
       "file": "models_and_requests.md",
       "summary": "后台任务 runTask 的消息结构和两条发送路径（generateRaw / 连接配置 sendRequest）、TASKS 任务表与每个任务单独选模型、预设条目三种模式、末尾任务提醒、回空重发一次、不设超时与中止、附加要求只能追加、textfilter + clean 清理管线、readJson 修复、【完】截断判断、用量记录。",
-      "keywords": ["runTask", "llm.js", "TASKS", "getRoute", "saveRoute", "presetEntriesFor", "selectedEntries", "presetMode", "EMPTY_REPLY", "EMPTY_RETRIES", "ABORT_NAME", "untilAborted", "switchMainProfile", "buildRoutePicker", "describeMainModel", "whyNoProfiles", "PROMPT_GROUPS", "withSystemExtra", "withChatExtra", "promptId", "filterOutput", "messageText", "cleanModelOutput", "THINK_TAGS", "stripHtml", "regexStatus", "readJson", "repairJson", "END_MARK", "takeEnd", "recordTask", "watchMainUsage", "KEEP_DAYS", "连接配置", "预设条目与回复长度", "提示词附加要求", "用量"],
+      "keywords": ["runTask", "llm.js", "TASKS", "getRoute", "saveRoute", "presetEntriesFor", "selectedEntries", "presetMode", "EMPTY_REPLY", "EMPTY_RETRIES", "ABORT_NAME", "untilAborted", "switchMainProfile", "buildRoutePicker", "describeMainModel", "whyNoProfiles", "PROMPT_GROUPS", "withSystemExtra", "withChatExtra", "promptId", "adaptDraft", "filterOutput", "messageText", "cleanModelOutput", "THINK_TAGS", "stripHtml", "regexStatus", "readJson", "repairJson", "END_MARK", "takeEnd", "recordTask", "watchMainUsage", "KEEP_DAYS", "连接配置", "预设条目与回复长度", "提示词附加要求", "用量"],
       "sections": [
         { "title": "关键文件", "about": "模型请求相关的文件分工" },
         { "title": "流程 / 调用链", "about": "后台任务和正文指令分别怎么走到模型" },

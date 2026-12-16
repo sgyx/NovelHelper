@@ -4,7 +4,7 @@
   "documents": [
     {
       "file": "volume_outline.md",
-      "summary": "开卷排纲指令怎么拼（本书设置、故事线、续写章号、重写说明）、parseOutline 认的章节卡格式、本卷数据存在 chat_metadata 的哪些字段、每次请求注入的「当前章节卡 + 后两章预告」、回退后重排与 mergeCards。",
+      "summary": "开卷排纲指令怎么拼（本书设置、故事线、续写章号（含改写原作保留了前面一段的第一卷）、重写说明；1.21.0 起不再加【原作后文参考】标记）、parseOutline 认的章节卡格式、本卷数据存在 chat_metadata 的哪些字段、每次请求注入的「当前章节卡 + 后两章预告」、回退后重排与 mergeCards。",
       "keywords": [
         "parseOutline",
         "outlineText",

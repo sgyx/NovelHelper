@@ -6,8 +6,8 @@
 txt 怎么解码、章节标题怎么认、一段切多长切在哪、接口说「太长」时怎么切小并按模型记住上限。
 
 这套做法照搬「AI 大纲」扩展（novel-outline-batch，在 NovelReading 仓库）已经在用户预设下跑通的逻辑
-（`chunking.js` 文件头注释写明了出处）。原作加料（`spice.js`）复用 `findChapters` 和 `decode`，
-但不分段补档；整本加料的上限也读这里记下的 `caps`。
+（`chunking.js` 文件头注释写明了出处）。导入大纲（`draft-dialog.js`）也用 `decode` 读 txt。
+1.21.0 之前原作加料也复用 `findChapters`、`decode` 和这里记下的 `caps`，功能已整个删掉。
 
 ## 关键文件
 
@@ -16,7 +16,6 @@ txt 怎么解码、章节标题怎么认、一段切多长切在哪、接口说�
 | `chunking.js` | `decode`、`findChapters`、`makeChunks`、`safeCut`、`tailStart`、`isTooLongError` / `isGenericError` / `isBlockedError`、`limitRatio`、`learnCap`、`chunkCharsForCap` 及常量 |
 | `continuation.js` | 调用方：`modelKey`、`capEntry`、`modelLimit`、`targetSize`、`sizeDefault`、`syncSize`、`resplitFrom`、`runChunk` 里的切小逻辑 |
 | `settings.js` | `DEFAULTS.caps = {}`：`{ 模型名: { cap, ok, learned } }`，存在扩展设置里 |
-| `spice-dialog.js` | `spiceCap`：按「原作加料」路由的模型读同一份 `caps`，只读不写 |
 | `tests/chunking.test.js` | 见文末 |
 
 ## 流程 / 调用链
@@ -177,7 +176,7 @@ entry.learned = true
 
 `modelKey`：路由 `continueChunk` 选了连接配置 → 配置的 `model`，没有 model 时用「配置 <id>」；
 跟随当前连接 → `getChatCompletionModel()`，取不到用「当前连接」。
-`spice-dialog.js` 的 `spiceCap` 用**同一套规则**按 `spice` 路由取键，才能读到补档时记下的上限。
+`caps` 现在只有补档自己读写（1.21.0 之前原作加料按同一套规则另取一次键来读，已随功能删掉）。
 
 ## 数据格式
 
@@ -194,11 +193,10 @@ entry.learned = true
 ## 不变量与易错点
 
 - **`makeChunks` 不丢字、不重复、每段不超过 size**：段与段首尾相接（下一段 start = 上一段 end），覆盖 `[from, len)`。破坏它 = 档案里少一截剧情，且不报错。（`tests/chunking.test.js`「不丢字、不重复、每段不超过上限」）
-- **`findChapters` 的 5 个门槛**同时影响补档切段、`bookInfo`、`tailStart`、`cutAtChapter` / `cutChoices` 和原作加料的 `bookSections`。改门槛或正则，五处一起变。
+- **`findChapters` 的 5 个门槛**同时影响补档切段、`bookInfo`、`tailStart`、`cutAtChapter`、`cutChoices`。改门槛或正则，五处一起变。
 - **章号里的「万」被直接删掉再解析**（`chapter[2].replace(/万/g, '')`），因为 `parseNumber` 不认「万」。汉字写的万位章号解析出的数不准；阿拉伯数字不受影响。
 - **`learnCap` 只往小里记**：一旦被一个错误的报错记小，只有手动清设置里的 `caps` 才能恢复。改闸门数值前想清楚。
 - **`isGenericError` 只看全角冒号之后的部分**：`runTask` 抛的错误若改了拼接格式（比如改用半角冒号），这里会认不出。
-- **`spiceCap` 和 `modelKey` 是两份重复的取键逻辑**：改一边不改另一边，整本加料读不到补档记下的上限，表现为「整本上限一直是 8 万」，不报错。
 - **`TOO_LONG_RE` 里的 `\b413\b` 和 `isGenericError` 里的 413 都会命中**：同一条「413」先走超长分支（会记上限），轮不到通用分支。
 
 ## 相关单测
@@ -218,6 +216,6 @@ entry.learned = true
 
 - 使用手册「续写已有小说 → 每段正文最多多少字」「暂停、可疑段与被拦截」。
 - `continuation.js` 的 `sizeDefault` 提示文案（写着「默认每段 6 万字」）。
-- 改编码规则：导入大纲 `draft-dialog.js`、原作加料 `spice-dialog.js` 都调 `decode`。
-- 改认章节：原作加料的 `bookSections`、`tests/spice.test.js` 也要跑。
+- 改编码规则：导入大纲 `draft-dialog.js` 也调 `decode`。
+- 改认章节：`tests/chapters-repeat.test.js`、`tests/cut-book.test.js`、`tests/parser-edges.test.js` 也要跑。重做原作加料时若再按模型读 `caps`，取键规则要和 `modelKey` 一致。
 - 想和 AI 大纲扩展保持一致时，对照 NovelReading 仓库 `doc/business/ai_outline.md` 的「超长的书：分段总结」。

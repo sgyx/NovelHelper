@@ -4,6 +4,8 @@ import { activeChat } from './world-state.js';
 import { readVolume, writeVolume } from './volume.js';
 import { draftVolumeCheck, splitDraft } from './draft.js';
 import { decode } from './chunking.js';
+import { adaptMessage } from './adapt.js';
+import { firstBlank } from './plan-prompts.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -34,7 +36,46 @@ function guessTitle(text, fileName) {
     return String(fileName ?? '').replace(/\.[^.]+$/, '').trim();
 }
 
-export async function showDraftDialog({ getContext, notice, onImported }) {
+/**
+ * 面板「改写原作」的第一句话：手上有没有原作的大纲。返回 'paste'（有，直接粘贴）、'build'（没有，从原作 txt 建立）或 null（关掉了）。
+ * 只问这一件事：两条路之后的讨论、建书完全一样，区别只是底稿从哪来（见 adapt.js）
+ */
+export async function askAdaptSource(getContext) {
+    const context = getContext();
+    const root = el('div', 'novel-workflow-book-rules');
+    root.append(el('h3', '', '改写原作'));
+    root.append(el('p', 'novel-workflow-hint',
+        '把一本别人写的书改成另一个故事（改结局、改感情线、换个走向……），正文按改后的大纲重新写。'
+        + '先要有一份原作的大纲：存进对话后，在对话里和 AI 定怎么改（从头改，还是保留原作前面一段、从中间改，也在对话里定），再像写自己的书一样一卷一卷写。'));
+    root.append(el('p', '', '你手上有原作的大纲吗？'));
+    let picked = null;
+    const actions = el('div', 'novel-workflow-actions');
+    const choose = (value, label, note) => {
+        const button = el('button', 'menu_button', label);
+        button.type = 'button';
+        button.title = note;
+        button.addEventListener('click', async () => {
+            picked = value;
+            await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        });
+        actions.append(button);
+        return button;
+    };
+    choose('paste', '有，直接粘贴', '在别处（比如能读长文件的模型）做好的原作大纲，粘贴或选文件导入');
+    choose('build', '没有，从原作 txt 建立', '选原作 txt，插件分段读一遍、拼成大纲；书越长请求越多');
+    root.append(actions);
+    root.append(el('p', 'novel-workflow-hint', '没有大纲又嫌整本读一遍太贵的话：把原作 txt 发给一个能读长文件的模型，让它按卷写出人物、世界观和各卷剧情（使用手册「改写原作」一节有现成的提示词），再选「有，直接粘贴」。'));
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
+    const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '取消' });
+    await popup.show();
+    return picked;
+}
+
+/**
+ * adapt：从「改写原作」进来（粘贴原作的大纲）。底稿多存一个 adapt 标记，讨论用改写模板、建书时多问保留不保留原作前面一段；
+ * 导入后把改写的第一条消息填进输入框（onInsert，index.js 的 insertMain）。
+ */
+export async function showDraftDialog({ getContext, notice, onImported, adapt = false, onInsert = null }) {
     const context = getContext();
     const chat = activeChat(context);
     const volume = readVolume(context);
@@ -44,8 +85,13 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
     }
 
     const root = el('div', 'novel-workflow-book-rules novel-workflow-draft');
-    root.append(el('h3', '', '导入已有大纲'));
-    root.append(el('p', 'novel-workflow-hint',
+    root.append(el('h3', '', adapt ? '改写原作：导入原作的大纲' : '导入已有大纲'));
+    if (adapt) {
+        root.append(el('p', 'novel-workflow-hint',
+            '粘贴原作的大纲（人物、世界观、各卷或各段的剧情；最好每段写明对应原作第几章，讨论「保留前面一段」时用得上）。'
+            + '导入后存在这个对话里，讨论时每次请求都会带上；输入框里会填好第一条消息，在【想怎么改】下写你的想法。'
+            + '聊定了点「新建小说世界书」：先把讨论里的修改落到大纲上，再建世界书，之后一卷一卷重新写。'));
+    } else root.append(el('p', 'novel-workflow-hint',
         '已经写好了整份大纲（比如用别的模型写的），想直接拿来建书、在上面改几处时用。导入后底稿原样存在这个对话里，讨论时每次请求都会带上它；'
         + '要改的地方在对话里说，输入框上方「规划提示词」里有导入大纲专用的几步。定下来后点「新建小说世界书」：先把讨论里的修改落到底稿上，'
         + '再按节归位——分卷大纲这些计划原文放进全书总纲（不重写、不压缩），写作规范进本书设置，人物拆成条目，人物戏份整理成故事线。'));
@@ -74,7 +120,7 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
     const area = el('textarea', 'text_pole');
     area.rows = 12;
     area.placeholder = '也可以直接把大纲粘贴到这里。';
-    textRow.append(el('b', '', '大纲原文'), el('span', 'novel-workflow-hint', '导入的就是这里的内容，可以先删掉不想要的部分。'), area);
+    textRow.append(el('b', '', adapt ? '原作大纲' : '大纲原文'), el('span', 'novel-workflow-hint', '导入的就是这里的内容，可以先删掉不想要的部分。'), area);
     const summary = el('p', 'novel-workflow-hint');
     summary.setAttribute('role', 'status');
     const volumeNote = el('p', 'novel-workflow-hint');
@@ -146,12 +192,18 @@ export async function showDraftDialog({ getContext, notice, onImported }) {
             const live = getContext();
             const now = activeChat(live);
             if (now.avatar !== chat.avatar || now.chatId !== chat.chatId) throw new Error('对话已切换，请在要导入的对话里重新打开。');
-            const draft = { title: title.value.trim(), text, source, importedAt: Date.now() };
+            const draft = { title: title.value.trim(), text, source, importedAt: Date.now(), ...(adapt ? { adapt: { title: title.value.trim() } } : {}) };
             // 新建世界书弹窗里按旧底稿生成的中间结果一起清掉（见 newbook-state.js）
             await writeVolume(live, { ...readVolume(live), draft, newBook: null });
-            notice(`已导入${draft.title ? `《${draft.title}》` : '大纲'}。要改的地方在对话里说；不用改的话直接点「新建小说世界书」。`, 'success');
+            notice(adapt
+                ? '原作大纲已存进这个对话。在【想怎么改】下写上你的想法再发送；输入框上方「规划提示词」有改写专用的几步，聊定后点「新建小说世界书」。'
+                : `已导入${draft.title ? `《${draft.title}》` : '大纲'}。要改的地方在对话里说；不用改的话直接点「新建小说世界书」。`, 'success');
             onImported?.();
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+            if (adapt) {
+                const message = adaptMessage(draft.title);
+                await onInsert?.(message, { cursorAt: firstBlank(message) });
+            }
         } catch (error) {
             status.textContent = error.message || '导入失败。';
         } finally {

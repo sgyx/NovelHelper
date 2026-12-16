@@ -48,14 +48,14 @@
     },
     {
       "file": "plan_prompts.md",
-      "summary": "输入框上方「规划提示词」：五套模板（开书 / 规划后续卷 / 导入大纲 / 现成世界书 / 借设定）各阶段要什么、共用片段（ASK、CLICHE、VOLUME_FIELDS、DIGEST_FORMAT）、promptSetFor 怎么选套、firstBlank 光标定位，以及「## 第N卷：卷名」这条硬约定。",
-      "keywords": ["plan-prompts.js", "PLAN_PROMPT_SETS", "promptSetFor", "firstBlank", "VOLUME_FIELDS", "DIGEST_FORMAT", "ASK", "CLICHE", "CAUSAL", "NO_PROSE", "BLANKS", "NEWBOOK", "EXTEND", "DRAFT", "WORLDBOOK", "BORROW", "BORROW_DIGEST", "WB_DIGEST", "setPromptSet", "规划提示词", "定位与卖点", "细化分卷", "自检与定案", "通读挑刺", "分卷", "加料", "改一处", "补齐缺项", "设定改造", "定案汇总", "盘点", "三个方向"],
+      "summary": "输入框上方「规划提示词」：六套模板（开书 / 规划后续卷 / 导入大纲 / 现成世界书 / 借设定 / 改写原作，1.21.0 改写原作替换了改走向）各阶段要什么、共用片段（ASK、CLICHE、VOLUME_FIELDS、DIGEST_FORMAT）、promptSetFor 怎么选套（draft.adapt 要在 draft 之前判）、firstBlank 光标定位，以及「## 第N卷：卷名」这条硬约定。",
+      "keywords": ["plan-prompts.js", "PLAN_PROMPT_SETS", "promptSetFor", "firstBlank", "VOLUME_FIELDS", "DIGEST_FORMAT", "ASK", "CLICHE", "CAUSAL", "NO_PROSE", "BLANKS", "NEWBOOK", "EXTEND", "DRAFT", "WORLDBOOK", "BORROW", "BORROW_DIGEST", "WB_DIGEST", "ADAPT", "ADAPT_BLANKS", "adaptRetell", "adaptIdea", "adaptTriage", "adaptVolumes", "adaptCheck", "改写原作", "复述原作", "想怎么改", "原作逐段过", "新的分卷", "setPromptSet", "规划提示词", "定位与卖点", "细化分卷", "自检与定案", "通读挑刺", "分卷", "加料", "改一处", "补齐缺项", "设定改造", "定案汇总", "盘点", "三个方向"],
       "sections": [
         { "title": "关键文件", "about": "模板文本、选套逻辑、菜单渲染与插入" },
         { "title": "流程 / 调用链", "about": "什么时候设置模板套、点选后怎么插进输入框" },
         { "title": "数据格式", "about": "各套的阶段顺序、promptSetFor 判断顺序、共用片段、各阶段要点、firstBlank" },
-        { "title": "不变量与易错点", "about": "卷标题写法硬约定、空行、【未定】唯一、过时的 desc 文案" },
-        { "title": "相关单测", "about": "book-rules / draft / wb-check 测试里对模板的断言" },
+        { "title": "不变量与易错点", "about": "卷标题写法硬约定、空行、【未定】唯一、过时的 desc 文案、adaptCheck 最后一行与建书 keep 的对应" },
+        { "title": "相关单测", "about": "book-rules / draft / wb-check / adapt / cut-book 测试里对模板的断言" },
         { "title": "改动时要同步", "about": "使用手册、上手指南、index.js 引用的阶段名、建书提示词" }
       ]
     }

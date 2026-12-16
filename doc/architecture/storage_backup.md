@@ -1,9 +1,9 @@
 # 数据存放、快照、撤销记录与整本备份
 
-> 类别：architecture · 更新：2026-12-13 · 状态：已实现
+> 类别：architecture · 更新：2026-12-16 · 状态：已实现
 
 一本书的状态散在酒馆的好几个地方：世界书（设定、剧情状态、总纲……）、各个对话（正文、大纲、进度、撤销记录）、
-全局设置（重写合并记录），续写和加料的原文还在浏览器 IndexedDB 里。改功能时最容易出的事，是把新数据放进了一个
+全局设置（重写合并记录），续写的原文还在浏览器 IndexedDB 里。改功能时最容易出的事，是把新数据放进了一个
 「备份不带、换设备就丢」的地方，或者把撤销记录写坏了让回退静默退错。这篇把存放位置、快照与撤销记录的格式、
 整本备份的包格式写在一起。
 
@@ -33,7 +33,7 @@
 | 消息 `extra.novel_discarded` | `DISCARDED_FLAG` | 不建分支回退时作废的旧章，导出、查原文、攒章定稿都跳过 | 带 |
 | `extension_settings.novelWritingWorkflow.books[书名]` | `bookRegistry` | 重写合并记录 `{ epoch, merges: [{ epoch, from, to, at }] }` | 带（`registry`） |
 | `extension_settings.novelWritingWorkflow` 其余 | `routes`、`limits`、`promptExtras`、`useRegex`、`showChips`、`stateInReply`、`lengthCalibration`、`finalizeEvery`、`autoReview`、`autopilotKeepAlive`、`autopilotNotify`、`autopilotMaxErrors`、`caps`、`usage` | 全局设置、按模型的续写分段上限、用量 | **不带** |
-| 浏览器 IndexedDB（`localforage` 实例 `novel_writing_workflow`） | `cj:` / `ct:` / `cc:`（续写）、`sj:` / `st:`（加料），后接原文哈希 | 原作全文、分段进度、每段结果 | **不带** |
+| 浏览器 IndexedDB（`localforage` 实例 `novel_writing_workflow`） | `cj:` / `ct:` / `cc:`（续写），后接原文哈希；1.21.0 删掉的原作加料用过 `sj:` / `st:`，现在没有代码读写 | 原作全文、分段进度、每段结果 | **不带** |
 
 为什么各放各处（来自代码注释）：
 

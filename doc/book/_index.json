@@ -4,7 +4,7 @@
   "documents": [
     {
       "file": "worldbook_entries.md",
-      "summary": "作品世界书的全部条目：条目名常量、常驻 / 关键词 / 停用三种发送方式、各自的内容格式与读写方，总纲与原作后文参考的 scanDepth、总纲前缀、核心设定的【写作中确立的设定】段、原书条目的【近况】。全知识库地基。",
+      "summary": "作品世界书的全部条目：条目名常量、常驻 / 关键词 / 停用三种发送方式、各自的内容格式与读写方，总纲的 scanDepth、总纲前缀、核心设定的【写作中确立的设定】段、原书条目的【近况】；1.20.0 改走向建的「原作后文参考」1.21.0 起不再是插件条目、旧书里可删。全知识库地基。",
       "keywords": [
         "constants.js",
         "OUTLINE_KEY",
@@ -14,9 +14,6 @@
         "RECAP_TITLE",
         "REVIEW_TITLE_RE",
         "STYLE_TITLE",
-        "FORK_REF_KEY",
-        "FORK_REF_TITLE",
-        "isForkRefEntry",
         "原作后文参考",
         "BUDGET_EXEMPT_TITLES",
         "ignoreBudget",
@@ -71,15 +68,24 @@
     },
     {
       "file": "newbook.md",
-      "summary": "开新书全流程：整理定案 → 生成条目（proposedEntries）→ 创建并绑定（createNovelBook / bindBook）→ 开第一卷；中间结果保存；导入已有大纲的切节、落修改、归位与用原文拼总纲；借设定与现成世界书开书的差异。",
+      "summary": "开新书全流程：整理定案 → 生成条目（proposedEntries）→ 创建并绑定（createNovelBook / bindBook）→ 开第一卷；中间结果保存；导入已有大纲的切节、落修改、归位与用原文拼总纲；改写原作的底稿（draft.adapt：两条说明 ADAPT_REVISE_NOTE / ADAPT_BUILD_NOTE、讨论里定的 keep 多建前情提要和剧情状态、建书后 continuation.kind adapt 从保留的那一章之后开第一卷）；借设定与现成世界书开书的差异。",
       "keywords": [
         "newbook.js",
         "newbook-state.js",
         "book-workflow.js",
         "draft.js",
         "draft-dialog.js",
+        "adapt.js",
         "showNewBookDialog",
         "showDraftDialog",
+        "askAdaptSource",
+        "ADAPT_REVISE_NOTE",
+        "ADAPT_BUILD_NOTE",
+        "parseAdaptKeep",
+        "adaptMessage",
+        "draft.adapt",
+        "keep",
+        "改写原作",
         "proposedEntries",
         "createNovelBook",
         "bindBook",
@@ -139,7 +145,7 @@
         },
         {
           "title": "导入已有大纲（`draft.js`）",
-          "about": "为什么不让模型复述原文、切节三种模式、落修改与再落一次、逐节归位、拼总纲时附录和信息差的位置、分卷检查"
+          "about": "为什么不让模型复述原文、切节三种模式、落修改与再落一次、逐节归位、拼总纲时附录和信息差的位置、分卷检查；改写原作的底稿从哪来、讨论注入、两条说明、keep 与建书后的 continuation"
         },
         {
           "title": "在现成世界书上开书 / 只借设定",
@@ -147,11 +153,11 @@
         },
         {
           "title": "不变量与易错点",
-          "about": "总纲原文不经模型、切节拼回一字不差、防串对话、绑定核对、作废条件"
+          "about": "总纲原文不经模型、切节拼回一字不差、防串对话、绑定核对、作废条件、改写原作的 keep 只认讨论"
         },
         {
           "title": "相关单测",
-          "about": "draft / newbook-state / book-rules / threads 测试覆盖了什么"
+          "about": "draft / newbook-state / adapt / book-rules / threads 测试覆盖了什么"
         },
         {
           "title": "改动时要同步",

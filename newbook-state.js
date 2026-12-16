@@ -35,6 +35,8 @@ export function readNewBook(saved) {
             specs: build.specs.filter(spec => spec && typeof spec === 'object' && typeof spec.title === 'string')
                 .map(spec => ({ ...spec, keys: Array.isArray(spec.keys) ? spec.keys : [], content: String(spec.content ?? '') })),
             map: Array.isArray(build.map) ? build.map.filter(item => Array.isArray(item) && item.length === 2) : null,
+            // 改写原作：讨论里定的「原作保留到哪一章」（adapt.js 的 parseAdaptKeep），null = 从头改写
+            keep: build.keep && typeof build.keep === 'object' && Number.isInteger(build.keep.chapter) ? build.keep : null,
             at: Number(build.at) || 0,
         } : null,
     };

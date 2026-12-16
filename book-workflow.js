@@ -1,7 +1,7 @@
 import { createWorldInfoEntry, METADATA_KEY, worldInfoCache, getSanitizedFilename } from './st-api.js';
 import { activeChat, worldRequest } from './world-state.js';
 
-import { BUDGET_EXEMPT_TITLES, FORK_REF_KEY, FORK_REF_TITLE, OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
+import { BUDGET_EXEMPT_TITLES, OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
 import { chatTitle, isDefaultChatName, uniqueChatName } from './chatname.js';
 import { BOOK_RULES_TITLE, formatRules, hasRules, isRulesTitle } from './book-rules.js';
 import { THREADS_TITLE, formatThreads, isThreadsTitle, mergeThreads } from './threads.js';
@@ -60,7 +60,7 @@ export function proposedEntries(response) {
         const content = item.content.trim();
         // 单字关键词几乎每章都会误触发，和定稿、续写时的条目一样丢掉；一个都不剩时退回用条目名
         const keys = [...new Set(keywordList(item.keywords).map(key => key.trim()).filter(key => [...key].length >= 2))];
-        if (title === '当前剧情状态' || title === '全书总纲' || title === FORK_REF_TITLE || isRulesTitle(title) || isThreadsTitle(title)) {
+        if (title === '当前剧情状态' || title === '全书总纲' || isRulesTitle(title) || isThreadsTitle(title)) {
             throw new Error('生成结果把剧情进度或总纲放进了设定条目，请重新生成。');
         }
         if (title && content) entries.push({ title, content, keys: keys.length ? keys : [title], constant: false });
@@ -154,7 +154,7 @@ export async function createNovelBook(getContext, chat, requestedName, entries, 
             ...(spec.disable ? { disable: true } : {}),
             ...(BUDGET_EXEMPT_TITLES.includes(spec.title) ? { ignoreBudget: true } : {}),
             // 原作后文参考和总纲同理：只看最后一条消息（排纲指令）里有没有标记，写正文时不调出
-            ...(spec.keys.includes(OUTLINE_KEY) || spec.keys.includes(FORK_REF_KEY) ? { scanDepth: 1, preventRecursion: true, excludeRecursion: true } : {}),
+            ...(spec.keys.includes(OUTLINE_KEY) ? { scanDepth: 1, preventRecursion: true, excludeRecursion: true } : {}),
         });
     }
     assertWritingChat(chat, getContext());

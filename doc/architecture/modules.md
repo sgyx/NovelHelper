@@ -1,8 +1,8 @@
 # 模块总表与依赖方向
 
-> 类别：architecture · 更新：2026-12-15 · 状态：已实现
+> 类别：architecture · 更新：2026-12-16 · 状态：已实现
 
-扩展是 74 个平铺在仓库根目录的 ES 模块（无构建、无依赖、无子目录），酒馆按 `manifest.json` 的
+扩展是 73 个平铺在仓库根目录的 ES 模块（以 `node tools/check.mjs` 报的数为准）（无构建、无依赖、无子目录），酒馆按 `manifest.json` 的
 `"js": "index.js"` 加载入口，再顺着 `import` 把其余文件拉进来。文件多、全在一层，第一次看很难找到
 「某个功能在哪」。这篇按功能分组列出**全部** .js 文件，并写清依赖方向和「纯逻辑 / 弹窗层」的拆法 ——
 新增文件时照这个拆法放，单测和静态检查才管得到。
@@ -11,7 +11,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.13.4`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
+| `manifest.json` | 酒馆扩展清单：`display_name` 小说写作助手、`version`（当前 `1.21.0`）、`js: index.js`、`css: style.css`、`loading_order: 50`、`requires: []`、`auto_update: false` |
 | `package.json` | 只给本地和 CI 跑检查用（`npm run check` / `npm test`），酒馆加载时不读；`"type": "module"`，没有任何依赖 |
 | `tools/check.mjs` | 静态检查：每个根目录 .js 语法、扩展内部具名导入是否真的导出、manifest 版本号是 x.y.z、入口文件存在 |
 | `.github/workflows/check.yml` | 每次 push / PR：Node 22 跑 `node tools/check.mjs` 和 `node --test "tests/**/*.test.js"` |
@@ -70,7 +70,7 @@
 | `newbook-state.js` | 新建世界书弹窗的中间结果存取（存在讨论对话的 `volume.newBook`） | ✅ |
 | `discussion.js` | 讨论整理、审稿请求的拼装（纯逻辑） | ✅ |
 | `draft.js` | 导入已有大纲：底稿存取、分节、落修改、底稿注入文本（纯逻辑） | ✅ |
-| `draft-dialog.js` | 「导入已有大纲」弹窗 | |
+| `draft-dialog.js` | 「导入已有大纲」弹窗（`adapt: true` 时是改写原作的「导入原作的大纲」）；`askAdaptSource`：面板「改写原作」先问有没有原作大纲 | |
 | `book-rules.js` | 本书设置（定位 + 排纲 / 正文要求 + 模式）的格式、读写、注入块 | ✅ |
 | `book-rules-dialog.js` | 「本书设置」弹窗 | |
 | `plan-prompts.js` | 开书 / 规划讨论用的分阶段规划提示词模板（`PLAN_PROMPT_SETS`、`promptSetFor`、`firstBlank`） | ✅ |
@@ -117,18 +117,15 @@
 | `rewind.js` | AI 倒推世界书的指令与解析 | ✅ |
 | `rewrite.js` | 「重写本卷」：工作副本、合并 / 放弃 | |
 
-### 续写与加料
+### 续写与改写原作
 
 | 文件 | 职责 | 可单测 |
 |------|------|------|
-| `continuation.js` | 续写已有小说：导入原作 → 补档 → 生成世界书；整理续写方向。进度存 IndexedDB | |
+| `continuation.js` | 续写已有小说：导入原作 → 补档 → 生成世界书 / 提取设定 / 生成原作大纲（改写原作）；整理续写方向。进度存 IndexedDB | |
 | `chunking.js` | 续写补档的纯逻辑：读原文、认章节、切段、滚动档案、按模型记上限 | ✅ |
-| `spice.js` | 原作加料的纯逻辑：找加料点、补丁格式与定位、合成 | ✅ |
-| `spice-pick.js` | 原作加料里「作者自己点位置」那条路的纯逻辑：全书分段、正文窗口、搜索、固定位置的请求与解析 | ✅ |
-| `spice-batch.js` | 原作加料里成批补一类场面的纯逻辑：扫描命中落在原文哪一句、让模型先筛一遍、成批跑时哪种失败停哪种跳过、导出标记与进度换算 | ✅ |
-| `spice-group.js` | 原作加料里「加一条暗线」的纯逻辑：几个人同时出现的地方、排阶段的请求与解析、组里一处的条目、按顺序写的挂起与「前面重写过」、写一处时多带的设定和阶段表 | ✅ |
-| `spice-route.js` | 改编原作第一屏「想怎么改」的纯逻辑：提词的提示词与解析、每个词的命中数、命中按位置并成几处、按分布给建议（一两处 / 散在全书 / 像改走向）、试写两百字的请求 | ✅ |
-| `spice-dialog.js` | 改编原作（原作加料）弹窗，进度存 IndexedDB，不碰对话和世界书；要改走向时经 `onFork` 交给 `index.js` 转到续写弹窗 | |
+| `adapt.js` | 「改写原作」的纯逻辑（1.21.0）：第一条消息、补档各段大纲拼成底稿与超长分组压缩、落修改和建书时加的两条说明、讨论里定的「保留到哪一章」（keep）的解析。和「重写本卷」（`rewrite.js`）无关 | ✅ |
+
+旧的「改编原作 / 原作加料」（spice 开头的 6 个文件）1.21.0 整个删掉，加料待按 `doc/continuation/adapt_redesign.md`「一、加料」重做。
 
 ### 轻量模式与世界书体检
 
@@ -143,7 +140,7 @@
 
 | 文件 | 职责 | 可单测 |
 |------|------|------|
-| `constants.js` | 跨文件共用的条目名与标记（`OUTLINE_KEY`、`STATE_TITLE`、`BUDGET_EXEMPT_TITLES`、改走向的 `FORK_REF_KEY` / `FORK_REF_TITLE` / `isForkRefEntry` 等）。**不引用任何模块** | 间接 |
+| `constants.js` | 跨文件共用的条目名与标记（`OUTLINE_KEY`、`STATE_TITLE`、`BUDGET_EXEMPT_TITLES`、等）。**不引用任何模块** | 间接 |
 | `keepalive.js` | 自动写作期间循环播放无声音频防止页面被冻结 | ✅ |
 | `notify.js` | 自动写作跑完 / 停下时的提示音、震动、标题、系统通知 | ✅ |
 | `backup.js` | 「备份与恢复」弹窗与读写 | |
@@ -167,11 +164,11 @@ index.js（唯一装配点，谁都不 import 它）
 2. **`index.js` 是唯一装配点**：其他文件都不 import 它；弹窗需要的回调（插入输入框、刷新面板）由 index.js 当参数传进去（`notice`、`onInsert`、`insertRevision`、`onSaved`……）。
 3. **`panel.js`、`constants.js` 不引用任何模块**：前者为了能脱离酒馆调样式，后者为了让纯逻辑文件能在 Node 里测。
 4. **纯逻辑文件不 import 弹窗文件**。目前全仓没有循环依赖（逐个 DFS 检查过）。
-5. 固定拆法：一个功能 = 纯逻辑文件 + 弹窗文件，例如 `autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`、`usage-data.js` / `usage.js`、`volume-export.js` / `export-dialog.js`、`spice.js` / `spice-dialog.js`、`light.js` / `light-dialogs.js`、`wb-check.js` / `wb-check-dialog.js`。
+5. 固定拆法：一个功能 = 纯逻辑文件 + 弹窗文件，例如 `autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`、`usage-data.js` / `usage.js`、`volume-export.js` / `export-dialog.js`、`light.js` / `light-dialogs.js`、`wb-check.js` / `wb-check-dialog.js`。
 
 ## 核心设计（为什么这样做）
 
-- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 78 个文件在一层，靠这张表导航。
+- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 73 个文件在一层，靠这张表导航。
 - **纯逻辑能在 Node 里跑**：`st-api.js` 在 Node 里加载时所有内部文件都 import 失败、全部走顶替（不打日志），所以依赖它的纯逻辑文件照样能被 `node --test` 导入。`llm.js` 也能测：上下文是参数，测试传一个只有 `generateRaw` / `extensionSettings` 的假对象（见 `tests/llm-empty.test.js`）。
 - **`st-api.js` 用了顶层 `await`**（`await Promise.all([load(...)])`）：所有直接或间接依赖它的模块都要等这几个内部文件加载完才执行。动态 import 失败返回 `{}`，不会让整个扩展起不来。
 

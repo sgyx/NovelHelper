@@ -224,20 +224,7 @@ export function cutChoices(text, query, { limit = CUT_LIMIT } = {}) {
     return choices.length ? { choices } : { choices, error: '没找到。可以填章号、章名里的字、全书百分比（如 43.5%），或者粘贴一句原文。' };
 }
 
-/**
- * 截在 at 这个位置所在那一章的末尾，和 cutChoices 的一条同样的形状。改走向「分岔在这一段之前」用：
- * 补档的段多半从章节标题处开始，传段首前一个字，截到的就是上一章的末尾，正好是段的边界（不用补读一截）。
- */
-export function cutChoiceAt(text, at) {
-    const source = String(text ?? '');
-    if (!source) return null;
-    const { endAfter, titleAt, percentOf } = locator(source);
-    const pos = Math.max(0, Math.min(at, source.length - 1));
-    const end = endAfter(pos);
-    return { end, at: pos, title: titleAt(Math.min(pos, end - 1)), percent: percentOf(end), how: 'position' };
-}
-
-/** cutChoices 和 cutChoiceAt 共用的定位规则：截在哪（章末 / 段末）、那一处叫什么、在全书百分之几。 */
+/** cutChoices 用的定位规则：截在哪（章末 / 段末）、那一处叫什么、在全书百分之几。 */
 function locator(source) {
     const chapters = findChapters(source);
     const real = chapters.filter(c => c.volume === null);
@@ -285,8 +272,8 @@ export function tailOf(text, length) {
  * 文风样本取倒数第二章的开头一段：最后一章的结尾已经作为「上一卷结尾」单独带着，两者不重复。
  */
 export function bookInfo(fullText, { endingChars = 1200, sampleChars = 1500, end = null } = {}) {
-    // end：改走向的分岔点。章节在整本上认、再只留分岔点之前的：分岔点很靠前时，前面那一截不到 5 个标题，
-    // 单独拿那一截去认会整本认不出章节，续写的章号、最后一章、结尾全空
+    // end：只算到原文的这个位置。章节在整本上认、再只留它之前的：位置很靠前时，前面那一截不到 5 个标题，
+    // 单独拿那一截去认会整本认不出章节，章号、最后一章、结尾全空
     const text = end === null ? fullText : cutAt(fullText, end);
     const all = findChapters(fullText);
     const chapters = end === null ? all : all.filter(c => c.pos < text.length);
@@ -309,7 +296,7 @@ export function bookInfo(fullText, { endingChars = 1200, sampleChars = 1500, end
         lastChapterNumber: numbered.at(-1)?.number ?? (real.length || null),
         lastVolume: volumes.at(-1)?.volume ?? real.findLast(c => c.inVolume !== null)?.inVolume ?? null,
         // 每卷章号重编：续写卷从第 1 章编起（见 continuation.js 创建并绑定时的 lastChapter）
-        // 按整本认：分岔在第一卷里时，分岔点之前还没出现过重编，但新写的一卷照原作的编法也该从 1 起
+        // 按整本认：截在第一卷里时，截点之前还没出现过重编，但新写的一卷照原作的编法也该从 1 起
         renumbered: renumbersByVolume(all),
         ending: tailOf(lastText, endingChars),
         styleSample: [...sampleSource.trim()].slice(0, sampleChars).join(''),
@@ -475,7 +462,7 @@ export function composeChunkBody(title, chunk, total, chunkText, archive) {
 
 /**
  * 方式 B 的起始档案：用户贴的全书大纲。说清楚它不是档案格式，免得模型照抄。
- * until：截过的书（只用到某处、改走向的分岔点）截到的那一章。贴的大纲一般是全书的，不说的话截掉的剧情会进档案，
+ * until：截过的书（只用到某处）截到的那一章。贴的大纲一般是全书的，不说的话截掉的剧情会进档案，
  * 再进世界书的人物和剧情状态，续写时模型就知道了「后来」的事
  */
 export function seedArchive(outline, until = '') {
@@ -538,12 +525,9 @@ export function doubtsOf(split, previousLength) {
 /* ---- 补档完成后：转成世界书 ---- */
 
 /** 生成世界书时给模型的资料：最终档案 + 最近几段的详细大纲（剧情状态要靠它们写准）+ 方式 B 的全书大纲。 */
-export function composeMaterial({ title, archive, parts, outline, lastChapterTitle, fork = false, until = '' }) {
+export function composeMaterial({ title, archive, parts, outline, lastChapterTitle, until = '' }) {
     const recent = parts.slice(-3).map(p => `＝ 第 ${p.idx} 部分（${p.range}）＝\n${p.outline}`).join('\n\n');
-    // 改走向：资料只到分岔点。说明「原作后面还有、但不算」，模型才不会把档案外它自己知道的原作剧情写进人物和状态
-    const head = fork
-        ? `《${title}》已有的整理资料，截至原作的${lastChapterTitle ? `「${lastChapterTitle}」` : '分岔点'}。作者要从这里起改写后面的剧情：把这里当作原作的结尾，后面的原作剧情一律不算。下面不是小说原文。`
-        : `《${title}》已有的整理资料，截至原作最后一章${lastChapterTitle ? `（${lastChapterTitle}）` : ''}。下面不是小说原文。`;
+    const head = `《${title}》已有的整理资料，截至原作最后一章${lastChapterTitle ? `（${lastChapterTitle}）` : ''}。下面不是小说原文。`;
     return [
         head,
         outline ? `━━━━ 全书大纲${until ? `（作者贴的整本大纲，只用到「${until}」为止，之后的内容不算）` : ''} ━━━━\n${outline}` : '',
@@ -689,103 +673,9 @@ export function borrowMessage(title, setting) {
     ].join('\n');
 }
 
-/* ---- 从中间改走向：补档读全书，分岔点之前的做成世界书，之后的整理成讨论用的参考素材 ---- */
-
-// 「原作此后的走向」原样拼起来不超过这么多字就不再压缩；超过了多一次请求压到 FORK_AFTER_TARGET 以内。
-// 它要作为一条消息留在讨论对话里，每一轮讨论都会发出去，太长会把讨论本身挤掉
-export const FORK_AFTER_MAX = 12000;
-export const FORK_AFTER_TARGET = 10000;
-// 填进输入框的素材标题。整理续写方向时靠这几个字认出「这条是参考」，改了要一起改 FORK_PLAN_NOTE 和 plan-prompts.js 的改走向模板
-export const FORK_HEAD = '【原作此后的走向';
-
-/**
- * 按分岔点把补档的各段分成三份：before 整段都在分岔点之前（它们的档案可以直接用）；
- * straddle 是分岔点落在中间的那一段（要补读它开头到分岔点的一截，才有「截至分岔点」的档案）；
- * after 整段都在分岔点之后。parts 要带 start / end（原文偏移）。
- */
-export function forkParts(parts, end) {
-    const list = parts ?? [];
-    return {
-        before: list.filter(p => p.end <= end),
-        straddle: list.find(p => p.start < end && p.end > end) ?? null,
-        after: list.filter(p => p.start >= end),
-    };
-}
-
-/** 分岔点之后各段的大纲拼成一份。跨分岔点的那一段说清楚：它前半已经发生，模型才不会把那几件事当成「可以改」的后文。 */
-export function forkAfterText({ straddle, after }, forkTitle) {
-    const label = p => `＝ 第 ${p.idx} 部分（${p.range}）＝`;
-    return [
-        straddle ? `${label(straddle)}（这一部分到${forkTitle ? `「${forkTitle}」` : '分岔点'}为止的内容在分岔点之前，已经发生，只看后面的）\n${straddle.outline}` : '',
-        ...after.map(p => `${label(p)}\n${p.outline}`),
-    ].filter(Boolean).join('\n\n');
-}
-
-/** 「原作此后的走向」太长时压缩用的说明。只压缩，不评价、不改写：这是讨论时拿来逐项定取舍的底子。 */
-export function forkAfterInstructions(limit = FORK_AFTER_TARGET) {
-    return `下面是一部小说从某一处（分岔点）往后各部分的详细大纲。作者要从分岔点起改写后面的剧情，这份整理是讨论时的参考：原作后面是怎么写的。
-把它压缩到 ${limit} 字以内，按时间顺序分成若干阶段，每个阶段一个小标题，下面写：发生的主要事件和结果；涉及的人物，以及他们的处境、立场、关系、生死怎么变了；回收了哪些伏笔、揭开了哪些设定。
-越往后越概括也可以，但每个阶段的结果都要留下。保留人名、地名、具体的结果，不要评价，不要替作者改写，不要推测大纲里没有的内容。只输出整理结果。`;
-}
-
-/** 填进输入框的改走向素材。光标停在【想怎么改】下面，作者先写要改什么再发。 */
-export function forkMessage(title, forkTitle, after) {
-    return [
-        `${FORK_HEAD}·《${title}》】原作在${forkTitle ? `「${forkTitle}」` : '分岔点'}之后是这样写的。这只是参考素材，不是定案：我要从这里起改写后面的剧情，讨论里逐项确认保留、改造还是删掉，没确认的不算数。世界书里的人物、前情和剧情状态都截至分岔点。`,
-        '',
-        after,
-        '',
-        '【想怎么改】',
-        '',
-        '【必须保留】',
-        '',
-        '【不想要】',
-        '',
-    ].join('\n');
-}
-
-/** 改走向的讨论整理成总纲时，加在 PLAN_INSTRUCTIONS 后面的说明。 */
-export const FORK_PLAN_NOTE = `这是从原作中间改走向的讨论：世界书里的人物、前情、剧情状态截至分岔点，总纲只写分岔点之后的新计划。
-讨论最前面那条「${FORK_HEAD}…】」是原作后面的写法，只是参考：讨论里确认保留或改造过的才写进总纲；保留的也要把事件写出来，不许写「同原作」；讨论里没提到的原作情节不写。`;
-
-/**
- * 建书时存进世界书的「原作后文参考」条目正文。条目只在排纲 / 重排时调出（见 constants.js 的 FORK_REF_KEY），
- * 所以正文开头把用法说全：它不是计划，总纲才是。
- */
-export function forkRefContent(title, forkTitle, after) {
-    const text = String(after ?? '').trim();
-    if (!text) return '';
-    return `《${title}》原作在${forkTitle ? `「${forkTitle}」` : '分岔点'}之后是这样写的。这本书从那里起改写，这里只是参考，不是计划：以全书总纲为准。\n\n${text}`;
-}
-
-/**
- * 排纲 / 重排指令里加的那一行：行首就是条目的关键词，世界书靠它调出原作后文参考。
- * 插在第一个「空行 + 【」之前（作者要填的栏目前面），和本书设置、故事线同一个位置。
- */
-export function withPlanForkRef(text, has) {
-    if (!has) return text;
-    const block = `${FORK_REF_LINE}这本书是从原作中间改走向写的，世界书里附上了原作在分岔点之后的写法（「原作后文参考」）。`
-        + '它只是参考：全书总纲里本卷保留或改造的原作情节，可以照它补细节（过程、人物的反应、结果），文字要重新写；'
-        + '总纲没收的原作情节不要排进来；前面各卷已经写过的部分不要重排；和全书总纲或【本卷主线或调整】冲突时，以它们为准。';
-    const at = text.indexOf('\n\n【');
-    return at >= 0 ? `${text.slice(0, at)}\n\n${block}${text.slice(at)}` : `${text}\n\n${block}`;
-}
-// 和 constants.js 的 FORK_REF_KEY 是同一个字符串：这一行在指令里，世界书按它触发。chunking.js 不引 constants.js，单测里对一遍
-export const FORK_REF_LINE = '【原作后文参考】';
-
-/**
- * 方式 B 的改走向：没有各段大纲，原作此后的走向只能从作者贴的全书大纲里摘。
- * 全书大纲的写法千差万别，本地分不出哪里是分岔点，交给模型摘：一次请求，顺带压到字数以内。
- */
-export function forkOutlineInstructions(forkTitle, limit = FORK_AFTER_TARGET) {
-    return `下面是一部小说的全书大纲。作者要从${forkTitle ? `「${forkTitle}」` : '分岔点'}起改写后面的剧情，需要一份参考：原作在那之后是怎么写的。
-只摘出${forkTitle ? `「${forkTitle}」` : '分岔点'}之后的部分（那一章本身和之前的都不要），整理到 ${limit} 字以内：按时间顺序分成若干阶段，每个阶段一个小标题，下面写发生的主要事件和结果；涉及的人物，以及他们的处境、立场、关系、生死怎么变了；回收了哪些伏笔、揭开了哪些设定。
-大纲里找不到这一章、分不清前后时，第一行写「（没找到分岔点，下面是全书大纲的整理）」，再整理全书。保留人名、地名、具体的结果，不要评价，不要替作者改写，不要推测大纲里没有的内容。只输出整理结果。`;
-}
-
 /**
  * 分卷后章号重编的书（每卷都从第 1 章编起）：新写的一卷也该从第 1 章编，不接着上一章的章号。
- * 认法：卷标题之后出现的章号比卷标题之前最后一章的章号小。只看分岔点（或全书结尾）之前的章节。
+ * 认法：卷标题之后出现的章号比卷标题之前最后一章的章号小。只看截到的地方（或全书结尾）之前的章节。
  */
 export function renumbersByVolume(chapters) {
     let last = null;
@@ -801,22 +691,4 @@ export function renumbersByVolume(chapters) {
         sawVolume = false;
     }
     return false;
-}
-
-/**
- * 在各段大纲里找想改的事：几个词用空格隔开，一段里出现的词越多越靠前，同样多按书里的先后。
- * 每段带出最多 3 行含词的句子。大纲是模型按情节写的，比原文短得多，按人名、事件名搜比搜原文准。
- */
-export function searchOutlines(parts, query, { lines = 3 } = {}) {
-    const words = [...new Set(String(query ?? '').split(/[\s,，、;；]+/).map(w => w.trim()).filter(Boolean))];
-    if (!words.length) return [];
-    const hits = [];
-    for (const part of parts ?? []) {
-        const outline = String(part.outline ?? '');
-        const found = words.filter(word => outline.includes(word));
-        if (!found.length) continue;
-        const picked = outline.split('\n').map(line => line.trim()).filter(line => line && found.some(word => line.includes(word))).slice(0, lines);
-        hits.push({ part, words: found, lines: picked });
-    }
-    return hits.sort((a, b) => b.words.length - a.words.length || a.part.idx - b.part.idx);
 }

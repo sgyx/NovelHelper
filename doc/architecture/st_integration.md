@@ -1,6 +1,6 @@
 # 与酒馆（SillyTavern）的集成
 
-> 类别：architecture · 更新：2026-12-14 · 状态：已实现
+> 类别：architecture · 更新：2026-12-16 · 状态：已实现
 
 扩展完全跑在酒馆前端里，没有自己的后端：世界书、对话、设置都存在酒馆服务器上，模型请求也走酒馆。
 它用到的酒馆能力分三层：稳定的 `getContext()`、酒馆内部模块里的函数、酒馆后端的 HTTP 接口。
@@ -186,7 +186,7 @@ Chat Completion 把 IN_PROMPT 注入挂在 Main Prompt 旁边；预设的提示�
 | 对话 `chat_metadata` | `novel_writing_workflow_autopilot`（`RUN_KEY`） | 自动写本卷的运行记录 |
 | 消息 `extra` | `novel_discarded`（`DISCARDED_FLAG`） | 不建分支回退时作废的旧章 |
 | 世界书 | 主书 / 「〔快照〕书名·…」 / 「书名·重写第N卷」 | 作品设定与剧情状态、快照、重写副本 |
-| 浏览器 IndexedDB（`SillyTavern.libs.localforage`，实例名 `novel_writing_workflow`） | `cj:` `ct:` `cc:` / `sj:` `st:` 前缀 | 续写补档、原作加料的原文与进度 |
+| 浏览器 IndexedDB（`SillyTavern.libs.localforage`，实例名 `novel_writing_workflow`） | `cj:` `ct:` `cc:` 前缀 | 续写补档的原文与进度（1.21.0 删掉的原作加料用过 `sj:` `st:`，现在没有代码读写，旧数据留在浏览器里不清） |
 
 ## 不变量与易错点
 

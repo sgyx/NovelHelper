@@ -340,6 +340,11 @@ export function draftInjection(draft) {
     const note = revision
         ? '这一版已经把作者确认过的修改落上去了（前面讨论里定下的、落修改时已经写进来的，以这一版为准），之后的讨论以这一版为基础'
         : '这个对话里的讨论都以它为基础';
+    // 改写原作（adapt.js）：底稿是原作的写法，讨论是要改它，不能说「以底稿为准」
+    if (draft.adapt) {
+        return `【原作大纲】下面是原作${draft.adapt.title || draft.title ? `《${draft.adapt.title || draft.title}》` : ''}的大纲，作者要把它改写成另一个故事，${note}：原作是怎么写的以它为准，改成什么样按讨论来；讨论没提到的部分不要自作主张定下来，先问作者。
+${text}`;
+    }
     return `【作者导入的大纲底稿】下面是作者自己写好的整份大纲${draft.title ? `《${draft.title}》` : ''}，${note}：作者说要改的地方按讨论来，没提到的部分以底稿为准，不要自作主张改写。
 ${text}`;
 }

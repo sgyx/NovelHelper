@@ -4,8 +4,6 @@ import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
 } from './world-state.js';
 import { OUTLINE_KEY, assertWritingChat, bindBook, nameCurrentChat } from './book-workflow.js';
-import { isForkRefEntry } from './constants.js';
-import { withPlanForkRef } from './chunking.js';
 import { showUsageDialog, watchMainUsage } from './usage.js';
 import { CHIPS_ID, PANEL_ID, buildChipBar, buildPanel } from './panel.js';
 import { switchMainProfile } from './llm.js';
@@ -20,7 +18,6 @@ import { isChapterInstruction, withTailHook } from './archive-tail.js';
 import { showNewBookDialog } from './newbook.js';
 import { showReviewDialog } from './review.js';
 import { showLookupDialog } from './lookup.js';
-import { showSpiceDialog } from './spice-dialog.js';
 import { showOverviewDialog } from './overview.js';
 import { createAutopilot, showAutopilotDialog } from './autopilot.js';
 import { showExportDialog } from './export-dialog.js';
@@ -33,7 +30,7 @@ import { showBookRulesDialog } from './book-rules-dialog.js';
 import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection, readRevision } from './draft.js';
 import { ensureInjections } from './prompt-guard.js';
-import { showDraftDialog } from './draft-dialog.js';
+import { askAdaptSource, showDraftDialog } from './draft-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
 import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
 import { showSourceUpdateDialog, showWorldbookCheckDialog } from './wb-check-dialog.js';
@@ -221,8 +218,8 @@ function describeVolume(context, book, volume) {
         const reused = Number.isInteger(volume.continuation.planFrom);
         return { volume: `规划讨论对话（${reused ? '接着前面的讨论，' : ''}已写到第 ${volume.continuation.lastVolume} 卷，新卷在新对话里写）`, volumeTone: 'muted' };
     }
-    if (volume.role === 'discussion' && volume.continuation?.kind === 'fork') {
-        return { volume: `改走向讨论对话（原作用到${volume.continuation.lastChapterTitle ? `「${volume.continuation.lastChapterTitle}」` : '分岔点'}，之后重新写；各卷在新对话里写）`, volumeTone: 'muted' };
+    if (volume.role === 'discussion' && volume.continuation?.kind === 'adapt') {
+        return { volume: `改写讨论对话（原作保留到「${volume.continuation.lastChapterTitle || `第${volume.continuation.lastChapter}章`}」，之后按改写的大纲写；各卷在新对话里写）`, volumeTone: 'muted' };
     }
     if (volume.role === 'discussion' && volume.continuation) {
         return { volume: `续写讨论对话（原作写到${volume.continuation.lastChapterTitle || '结尾'}，续写各卷在新对话里写）`, volumeTone: 'muted' };
@@ -240,6 +237,9 @@ function describeVolume(context, book, volume) {
     if (volume.draft && volume.role !== 'discussion') {
         const revision = readRevision(volume.draft);
         const size = [...(revision?.text ?? volume.draft.text)].length;
+        if (volume.draft.adapt) {
+            return { volume: `改写《${volume.draft.adapt.title || volume.draft.title || '原作'}》：原作大纲已存进对话（约 ${size} 字${revision ? '，已落过修改' : ''}），讨论时每次都带上。在这里聊怎么改，定了点「新建小说世界书」`, volumeTone: 'muted' };
+        }
         return { volume: `导入了大纲底稿${volume.draft.title ? `《${volume.draft.title}》` : ''}（约 ${size} 字${revision ? '，已落过修改，讨论时带改后的版本' : ''}）：要改的地方在这里讨论，定了点「新建小说世界书」`, volumeTone: 'muted' };
     }
     if (volume.role === 'discussion') return { volume: '开书讨论对话（各卷在新对话里写）', volumeTone: 'muted' };
@@ -297,11 +297,14 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
     if ((!book || onlyCharacterBook) && volume.fromBook) {
         return { label: '新建小说世界书', desc: `原书《${volume.fromBook.source}》的设定已经接上：先在对话里聊这本书讲什么故事（输入框上方「规划提示词」有专门的几步），聊定了点这里，只补总纲、本书设置、故事线和新人物，原书设定原样复制`, icon: 'fa-book-medical', action: openNewBook };
     }
+    if ((!book || onlyCharacterBook) && volume.draft?.adapt) {
+        return { label: '新建小说世界书', desc: '原作大纲已经存进对话：先在这里和 AI 聊想怎么改写（输入框上方「规划提示词」有改写专用的几步，从头改还是保留原作前面一段也在这里定），定了点这里，把修改落到大纲上再建世界书', icon: 'fa-book-medical', action: openNewBook };
+    }
     if ((!book || onlyCharacterBook) && volume.draft) {
         return { label: '新建小说世界书', desc: '大纲已经导入：要改的地方先在对话里说（输入框上方「规划提示词」里有导入大纲专用的几步），定了点这里，按底稿建世界书', icon: 'fa-book-medical', action: openNewBook };
     }
     if (!book || onlyCharacterBook) {
-        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；已经写好了整份大纲用「导入已有大纲」；只为某个爽点写、不要总纲用「轻量开书」；续写别人的书用「续写已有小说」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
+        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；已经写好了整份大纲用「导入已有大纲」；只为某个爽点写、不要总纲用「轻量开书」；续写别人的书用「续写已有小说」，把别人的书改成另一个故事用「改写原作」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
     }
     const blocked = blockedReason(context, book, volume);
     if (blocked) return { label: '这个对话只留作参考', desc: blocked, icon: 'fa-lock' };
@@ -320,12 +323,9 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
         }
         return { label: `开第${next}卷`, desc: '新开一个对话写新卷，沿用同一本世界书，带上上一卷结尾原文', icon: 'fa-book-open', action: openContinuationVolume };
     }
-    // 改走向和续写走同一条路（整理续写方向 → 开续写卷），只是说法不同：接的是分岔点，不是原作结尾
-    if (volume.role === 'discussion' && volume.continuation?.kind === 'fork') {
-        if (!volume.continuation.planned) {
-            return { label: '整理续写方向', desc: '先在这里和 AI 定怎么改（输入框上方「规划提示词」有改走向专用的几步），再点这里把定下的新走向写进全书总纲', icon: 'fa-compass', action: openPlan };
-        }
-        return { label: '开续写卷', desc: `新开一个对话从分岔点接着写（${chapterFrom(volume.continuation)}），带上分岔点处的原文`, icon: 'fa-book-open', action: openContinuationVolume };
+    // 改写原作保留了前面一段原文：总纲建书时已经写好（planned），卷号从 1、章号接着保留的那一章往下编
+    if (volume.role === 'discussion' && volume.continuation?.kind === 'adapt') {
+        return { label: '开第一卷', desc: `新开一个对话写改写部分：原作保留到「${volume.continuation.lastChapterTitle || `第${volume.continuation.lastChapter}章`}」，${chapterFrom(volume.continuation)}`, icon: 'fa-book-open', action: openContinuationVolume };
     }
     if (volume.role === 'discussion' && volume.continuation) {
         if (!volume.continuation.planned) {
@@ -986,30 +986,14 @@ async function openOutline() {
  * 否则模型会从第 1 章排起，和原作的章号对不上，「写本章」也就取不到卡。
  */
 async function outlineTemplate(volume) {
-    const base = withPlanForkRef(outlineBase(volume), await hasForkRef());
+    const base = outlineBase(volume);
     return withChatExtra(withPlanThreads(withPlanRules(base, await planRules()), await planThreads(), volume.volume), getPromptExtra(getContext(), 'outline'));
 }
 
 /** 回退后重排的指令：和开卷排纲一样带上本书设置和故事线 */
 async function replanTemplate(volume, from) {
-    const base = withPlanForkRef(replanPrompt(volume, from), await hasForkRef());
+    const base = replanPrompt(volume, from);
     return withPlanThreads(withPlanRules(base, await planRules()), await planThreads(), volume.volume);
-}
-
-/**
- * 改走向的书有没有「原作后文参考」条目（启用、有内容）：有才在排纲指令里加那一行标记，世界书按标记调出它。
- * 作者在世界书里把它停用了，就当不要参考了，不加标记。读失败只当没有，不挡排纲。
- */
-async function hasForkRef() {
-    const context = getContext();
-    const name = context.chatMetadata?.[METADATA_KEY];
-    if (!name) return false;
-    try {
-        const book = await readBook(context, name);
-        return Object.values(book?.entries ?? {}).some(entry => isForkRefEntry(entry) && !entry.disable && String(entry.content ?? '').trim());
-    } catch {
-        return false;
-    }
 }
 
 /**
@@ -1155,7 +1139,7 @@ function outlineBase(volume) {
 
 let continuationOpen = false;
 
-/** preset：从改编原作转过来时带的书和用途（{ purpose, title, text, charset }）；面板按钮点开时没有 */
+/** preset：面板「改写原作」选了「没有大纲」时带 { purpose: 'adapt' }；面板「续写已有小说」点开时没有 */
 async function openContinuation({ preset = null } = {}) {
     if (continuationOpen) return;
     continuationOpen = true;
@@ -1236,27 +1220,19 @@ async function openLookup() {
     }
 }
 
-let spiceOpen = false;
-
-// 原作加料不碰对话和世界书（结果只导出成 txt），所以哪个对话里都能开，也不用等自动写作停下
-async function openSpice() {
-    if (spiceOpen) return;
-    spiceOpen = true;
-    try {
-        await showSpiceDialog({ getContext, notice, onFork: preset => forkFromSpice(preset) });
-    } catch (error) {
-        notice(error.message || '无法打开原作加料。', 'error');
-    } finally {
-        spiceOpen = false;
-    }
-}
+let adaptOpen = false;
 
 /**
- * 改编原作里那句话是要改后面的走向：转到续写弹窗的「从中间改走向」，带上已经导入的这本书。
- * 改走向会在当前对话里建书、讨论，所以当前对话已经属于某部作品或者聊过天时，先新开一个对话。
+ * 面板「改写原作」：先问手上有没有原作的大纲。有 → 导入大纲弹窗（改写模式）直接粘贴；没有 → 续写弹窗的改写用途，
+ * 补档把原作分段读一遍、拼成大纲。两条路最后都把底稿存进当前对话、在这里讨论，
+ * 所以当前对话已经属于某部作品或者聊过天时，先新开一个对话（不然底稿和那边的数据混在一起，导入时也会被拒）。
  */
-async function forkFromSpice(preset) {
+async function openAdapt() {
+    if (adaptOpen) return;
+    adaptOpen = true;
     try {
+        const source = await askAdaptSource(getContext);
+        if (!source) return;
         const context = getContext();
         activeChat(context);
         let fresh = !context.chat?.some(message => message.is_user);
@@ -1269,11 +1245,18 @@ async function forkFromSpice(preset) {
             await context.saveChat();
             await doNewChat();
         }
+        if (source === 'paste') {
+            await showDraftDialog({ getContext, notice, adapt: true, onImported: () => void refreshStatus(), onInsert: (text, options) => insertMain(text, options) });
+        } else {
+            adaptOpen = false;
+            await openContinuation({ preset: { purpose: 'adapt' } });
+        }
     } catch (error) {
-        notice(`没能新开对话（${error.message || error}）。请自己新开一个对话，点面板上的「续写已有小说」，用途选「从中间改走向」。`, 'error');
-        return;
+        notice(error.message || '无法打开改写原作。', 'error');
+    } finally {
+        adaptOpen = false;
+        void refreshStatus();
     }
-    await openContinuation({ preset: { ...preset, purpose: 'fork' } });
 }
 
 let closingOpen = false;
@@ -1368,6 +1351,8 @@ function openNextVolume() {
 
 /** 从讨论对话开第一卷：卷号 1，没有上一卷结尾，也不提醒收卷。 */
 function openFirstVolume() {
+    // 改写原作保留了原作前面一段：卷号从 1、章号接着保留的那一章往下编，走续写卷的开法（新建世界书弹窗里的「开第一卷」也走这里）
+    if (readVolume(getContext()).continuation?.kind === 'adapt') return openContinuationVolume();
     return openVolumeChat({ first: true });
 }
 
@@ -1441,7 +1426,7 @@ async function openVolumeChat({ first, continuation = false, light = false }) {
             notice(`已开第 ${volumeNumber} 段，接着第 ${carried} 章往下写。下一步：排一批。`, 'success');
             return;
         }
-        notice(`已开${origin?.kind === 'plan' ? `第${volumeNumber}卷` : origin ? '续写卷' : first ? '第一卷' : '新卷'}并沿用「${target.name}」。可点「开卷排纲」开始。`, 'success');
+        notice(`已开${origin?.kind === 'plan' ? `第${volumeNumber}卷` : origin?.kind === 'adapt' ? `第一卷（接着原作第 ${carried} 章往下写）` : origin ? '续写卷' : first ? '第一卷' : '新卷'}并沿用「${target.name}」。可点「开卷排纲」开始。`, 'success');
     } catch (error) {
         notice(opened ? `新对话已创建。${error.message}` : error.message || '无法打开新卷对话。', 'error');
     } finally {
@@ -1689,7 +1674,6 @@ function mount() {
             bookRules: openBookRules,
             threads: openThreads,
             importDraft: openImportDraft,
-            spiceBook: openSpice,
             lightBook: openLightBook,
             fromWorldbook: openFromWorldbook,
             checkBook: openCheckBook,
@@ -1698,7 +1682,8 @@ function mount() {
             arrangeBatch,
             tidy: openTidy,
             nextSegment: openNextSegment,
-            continueBook: openContinuation,
+            continueBook: () => openContinuation(),
+            adaptBook: openAdapt,
             '写本章': writeChapter,
             '独立审稿': openReview,
             autopilot: openAutopilot,

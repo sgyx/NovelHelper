@@ -1,6 +1,6 @@
 # 定稿归档
 
-> 类别：volume · 更新：2026-12-13 · 状态：已实现
+> 类别：volume · 更新：2026-12-16 · 状态：已实现
 
 一章（或攒的几章）写定后，把它的后果写进世界书：常驻的「当前剧情状态」整段换新、本章涉及的人物/设定条目改写或新建，
 同时在本卷数据里记摘要、进度和撤销记录，再把旧章节从上下文里隐藏。之后写作模型靠剧情状态和条目记住前文，不再需要看旧章原文。
@@ -150,7 +150,7 @@ user：`{ 定稿章节, 本章涉及的现有条目（findCandidates，最多 MA
 - `takeEnd(text)`：取最后一个【完】，它后面去掉 `` ` ``、空白、`。.*#>` 后 ≤ `TAIL_SLACK = 12` 字才算 `complete`；无论完整与否，所有【完】都从正文里去掉。
 - `findMark(text, mark, { last })`：优先找行首（前面只有空白、`#*>`）的标记，一个都没有才退回任意位置。防止内容里顺带提到标记名时从句子中间切开。
 - `lastSection(text, marks)`：几个标记谁在最后（截断只伤最后一段）。
-- 模型偶尔漏写，所以**只提醒不拦**：定稿在状态栏提醒；收卷（`closing.js`）把最后一段取消勾选；续写补档（`continuation.js`）停下来让作者看。其他用到的：`light-dialogs.js`、`spice.js`、`world-state.js`、`discussion.js`、`recall.js`、`light.js`、`volume-close.js`。
+- 模型偶尔漏写，所以**只提醒不拦**：定稿在状态栏提醒；收卷（`closing.js`）把最后一段取消勾选；续写补档（`continuation.js`）停下来让作者看。其他用到的：`light-dialogs.js`、`world-state.js`、`discussion.js`、`recall.js`、`light.js`、`volume-close.js`。
 
 ## 不变量与易错点
 

@@ -10,7 +10,7 @@ describe('新建世界书弹窗的中间结果', () => {
 
     test('条目里坏掉的项丢掉，缺的字段补上', () => {
         const state = readNewBook({ build: { source: '资料', specs: [null, { title: '沈知微', content: 5 }, { content: '没标题' }], map: [[1, { to: ['outline'] }], 'x'], at: 9 } });
-        assert.deepEqual(state.build, { source: '资料', specs: [{ title: '沈知微', keys: [], content: '5' }], map: [[1, { to: ['outline'] }]], at: 9 });
+        assert.deepEqual(state.build, { source: '资料', specs: [{ title: '沈知微', keys: [], content: '5' }], map: [[1, { to: ['outline'] }]], keep: null, at: 9 });
     });
 
     test('只有资料没变时才恢复条目', () => {

@@ -1,6 +1,6 @@
 # 查原文：从本卷对话里找章节原文、按问题查证
 
-> 类别：continuation · 更新：2026-12-13 · 状态：已实现
+> 类别：continuation · 更新：2026-12-16 · 状态：已实现
 
 定稿后旧章节会被隐藏，写作模型只看得到摘要和剧情状态。摘要丢掉的细节（某件道具长什么样、
 某句台词原话怎么说）就再也找不回来，写到后面容易前后对不上。「查原文」按作者的问题，
@@ -135,7 +135,7 @@
 - **隐藏 ≠ 不要**：`chapterSources` 区分「定稿隐藏（要）」「系统旁白（不要）」「回退作废（不要）」靠的是 `extra.type` 和 `isDiscarded`，不是 `is_system`。改成只看 `is_system` 会把查原文最需要的旧章节全丢掉。（`tests/recall.test.js` 两条用例守着）
 - **`leadingChapter` 是多处共用的**：定稿、审稿、导出本卷 txt、收卷等都靠它认正文（调用方见文末）。为查原文改它会牵动这些地方。
 - **`LOOKUP_WARN_CHARS` 同时是提醒阈值和关键词预选预算**，使用手册写的是「约 6 万字」。
-- **`normalizeForMatch` / `quoteFound` 在 `evidence.js`，定稿依据核对和原作加料定位也用**。
+- **`normalizeForMatch` / `quoteFound` 在 `evidence.js`，定稿依据核对、审稿摘句核对和自动写本卷（`autopilot-logic.js`）也用**。
 
 ## 相关单测
 

@@ -5,7 +5,8 @@ import {
 import { BORROW_DIGEST_NOTE, DIGEST_INSTRUCTIONS, discussionTranscript, splitDigest } from './discussion.js';
 import { attachmentNote, loadAttachments } from './attachments.js';
 import { leakedNames } from './chunking.js';
-import { OUTLINE_KEY, STYLE_TITLE } from './constants.js';
+import { OUTLINE_KEY, RECAP_TITLE, STATE_TITLE, STYLE_TITLE } from './constants.js';
+import { ADAPT_BUILD_NOTE, ADAPT_REVISE_NOTE, parseAdaptKeep } from './adapt.js';
 import { BOOK_RULES_TITLE, PACES, formatRules, parseRules } from './book-rules.js';
 import { loadWorldInfo } from './st-api.js';
 import {
@@ -385,8 +386,10 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             const { from, earlier } = reviseRange(readRevision(readVolume(context).draft), through);
             const current = transcriptOf(context, { from });
             if (earlier && !current.count) throw new Error('上次落修改之后讨论里还没有新消息，底稿已经是最新的。有新的修改先在对话里说，再点这里。');
+            // 改写原作的底稿：原作那几节不用改写，见 adapt.js
+            const revise = draft.adapt ? `${DRAFT_REVISE_INSTRUCTIONS}\n${ADAPT_REVISE_NOTE}` : DRAFT_REVISE_INSTRUCTIONS;
             const result = await runTask(context, 'buildBook', { promptId: 'digest',
-                system: earlier ? `${DRAFT_REVISE_INSTRUCTIONS}\n${DRAFT_REVISE_AGAIN_NOTE}` : DRAFT_REVISE_INSTRUCTIONS,
+                system: earlier ? `${revise}\n${DRAFT_REVISE_AGAIN_NOTE}` : revise,
                 user: JSON.stringify(earlier
                     ? { 底稿: draftForModel(sections), 早先的讨论: transcriptOf(context, { to: from }).text, 讨论记录: current.text }
                     : { 底稿: draftForModel(sections), 讨论记录: current.text }),
@@ -424,11 +427,12 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         assertWritingChat(chat, context);
         status.textContent = `正在用${routeLabel(context, 'buildBook')}按节归位、生成条目…`;
         const { sections } = splitDraft(source);
+        const adapt = Boolean(draft.adapt);
         const generated = await runTask(context, 'buildBook', {
-            system: DRAFT_BUILD_INSTRUCTIONS,
+            system: adapt ? `${DRAFT_BUILD_INSTRUCTIONS}\n${ADAPT_BUILD_NOTE}` : DRAFT_BUILD_INSTRUCTIONS,
             user: JSON.stringify({ 书名: requestedName, 大纲: draftForModel(sections) }),
             json: true,
-            format: '只输出一个 JSON 对象：{"map":[…],"settings":{…},"foundation":"","lore":[…],"threads":[…],"secrets":[…]}，不要任何其他文字。',
+            format: `只输出一个 JSON 对象：{"map":[…],"settings":{…},"foundation":"","lore":[…],"threads":[…],"secrets":[…]${adapt ? ',"keep":null' : ''}}，不要任何其他文字。`,
         });
         assertWritingChat(chat, getContext());
         const data = readJson(generated);
@@ -442,12 +446,22 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             threads: data.threads,
         }));
         if (specs.skipped) status.dataset.skipped = specs.skipped;
+        // 改写原作、讨论里定了保留原作前面一段：建前情提要和剧情状态，建书后「开第一卷」从保留部分之后接着写（见 adapt.js）
+        lastKeep = adapt ? parseAdaptKeep(data.keep) : null;
+        if (lastKeep) {
+            specs.push(
+                { title: RECAP_TITLE, content: lastKeep.recap, keys: [], constant: true },
+                { title: STATE_TITLE, content: lastKeep.state ? `${STATE_TITLE}｜截至原作${lastKeep.through}\n${lastKeep.state}` : '', keys: [], constant: true },
+            );
+        }
         renderMap(sections, map);
         lastMap = [...map.entries()];
         return specs;
     }
     // 导入底稿时的逐节去处，跟条目一起存，重开弹窗时还能看到每一节放到了哪里
     let lastMap = null;
+    // 改写原作：讨论里定的「原作保留到哪一章」，跟条目一起存；null = 从头改写
+    let lastKeep = null;
 
     build.addEventListener('click', async () => {
         const requestedName = name.value.trim();
@@ -472,7 +486,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             delete status.dataset.dropped;
             delete status.dataset.skipped;
             status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}${skipped ? `有 ${skipped} 条人物或设定缺标题或正文，已跳过，需要的话重新生成或在世界书里补。` : ''}`;
-            await saveState({ build: { source, specs: currentSpecs(), map: lastMap, at: Date.now() } });
+            await saveState({ build: { source, specs: currentSpecs(), map: lastMap, keep: lastKeep, at: Date.now() } });
         } catch (error) {
             status.textContent = error.message || '世界书生成失败，请重试。';
         } finally {
@@ -683,7 +697,15 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             saveTimer = null;
             const done = readVolume(getContext());
             const { revised: _revised, ...original } = done.draft ?? {};
-            await writeVolume(getContext(), { ...done, role: 'discussion', newBook: null, fromBook: null, draft: done.draft ? original : null });
+            // 改写原作保留了前面一段：记成续写的接续点，「下一步」变成从保留部分之后开第一卷（openVolumeChat 按 continuation 编卷号章号）。
+            // 卷号从 1 起：改写部分的分卷在讨论里从第一卷编（规划提示词里写明了）
+            const keep = draft?.adapt && lastKeep ? {
+                continuation: {
+                    kind: 'adapt', title: draft.adapt.title || draft.title || '', lastVolume: 0, lastChapter: lastKeep.chapter,
+                    lastChapterTitle: lastKeep.through, ending: '', planned: true,
+                },
+            } : {};
+            await writeVolume(getContext(), { ...done, role: 'discussion', newBook: null, fromBook: null, draft: done.draft ? original : null, ...keep });
             const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'discussion' });
             notice(`已创建「${savedName}」并绑定当前对话。${renameNote}`, renameNote ? 'warning' : 'success');
             status.textContent = '已创建并绑定。点「开第一卷」新开第一卷的写作对话；也可以关闭弹窗留在这里继续讨论。';
@@ -713,6 +735,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         renderRows(restored.specs);
         if (draft && restored.map) renderMap(splitDraft(restored.source).sections, new Map(restored.map));
         lastMap = restored.map;
+        lastKeep = restored.keep ?? null;
         if (fromBook && saved.split?.source === restored.source.trim()) {
             splitItems = saved.split.items;
             splitTried = new Set(saved.split.tried);

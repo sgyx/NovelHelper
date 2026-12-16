@@ -15,7 +15,7 @@ export function isDefaultChatName(name) {
 
 /**
  * kind：volume 卷对话 / plan 规划讨论 / rewrite 重写对话 / branch 回退后的分支 /
- * discussion 开书讨论 / continuation 续写讨论 / fork 改走向讨论（从原作中间改写后面）/ segment 轻量模式的一段（light.js：没有卷，一个对话写满就换下一段）。
+ * discussion 开书讨论 / continuation 续写讨论 / segment 轻量模式的一段（light.js：没有卷，一个对话写满就换下一段）。
  */
 export function chatTitle({ book, kind, volume = null, chapter = null }) {
     const name = String(book ?? '').trim();
@@ -26,7 +26,6 @@ export function chatTitle({ book, kind, volume = null, chapter = null }) {
         case 'branch': return `${name} ${vol ? `${vol} ` : ''}第${chapter}章起重写`;
         case 'discussion': return `${name} 开书讨论`;
         case 'continuation': return `${name} 续写讨论`;
-        case 'fork': return `${name} 改走向讨论`;
         case 'segment': return `${name} 第${Number.isInteger(volume) && volume > 0 ? volume : 1}段`;
         default: return `${name} ${vol || '新卷'}`;
     }

@@ -1,6 +1,6 @@
 # 开新书：新建小说世界书与导入已有大纲
 
-> 类别：book · 更新：2026-12-13 · 状态：已实现
+> 类别：book · 更新：2026-12-16 · 状态：已实现（1.21.0 导入大纲多了「改写原作」的底稿）
 
 开新书 = 在一个「还不属于任何作品」的讨论对话里聊定方案，然后点「新建小说世界书」，
 让模型把讨论整理成一本作品世界书（条目组成见 `doc/book/worldbook_entries.md`），绑定到这个对话，再「开第一卷」。
@@ -13,6 +13,7 @@
 | `volume.borrowed` | 只借设定开新书 | 同上，system 末尾加 `BORROW_DIGEST_NOTE` | 同上，加 `BORROW_BUILD_NOTE`，查原作人物名 |
 | `volume.fromBook` | 在现成世界书上开书 | 同上，加 `WB_DIGEST_NOTE` | 只补缺的（`WB_BUILD_NOTE`），在原书副本上建；可「拆分秘密」 |
 | `volume.draft` | 导入已有大纲 | 「把讨论里的修改落到底稿上」 | 「归位并生成条目」：总纲由插件用原文拼 |
+| `volume.draft.adapt` | 改写原作（导入大纲的一种） | 同上，加 `ADAPT_REVISE_NOTE` | 同上，加 `ADAPT_BUILD_NOTE`，多解析 `keep` |
 
 ## 关键文件
 
@@ -22,7 +23,8 @@
 | `newbook-state.js` | 中间结果（`volume.newBook`）的读取、作废判断、重开时的说明文字 |
 | `book-workflow.js` | 建书的提示词与规则常量、`proposedEntries`（模型 JSON → 条目 spec）、`createNovelBook`、`bindBook`、`nameCurrentChat`、`assertWritingChat` |
 | `draft.js` | 导入大纲的纯逻辑：切节、合并修改、归位、拼总纲、分卷检查、讨论注入 |
-| `draft-dialog.js` | 「导入已有大纲」弹窗：选文件 / 粘贴、看分节、存进对话 |
+| `draft-dialog.js` | 「导入已有大纲」弹窗：选文件 / 粘贴、看分节、存进对话；`showDraftDialog({ adapt: true, onInsert })` 是改写原作的粘贴入口；`askAdaptSource` 是面板「改写原作」的第一句话（有没有原作大纲） |
+| `adapt.js` | 改写原作的纯逻辑（1.21.0）：`adaptMessage` / `ADAPT_BLANKS`（第一条消息）、`ADAPT_REVISE_NOTE`、`ADAPT_BUILD_NOTE`、`parseAdaptKeep`；从原作 txt 拼底稿的几个函数见 `doc/continuation/continuation.md` |
 | `discussion.js` | `DIGEST_INSTRUCTIONS`、`splitDigest`、`discussionTranscript`（整理定案用，归讨论类文档） |
 | `wb-check.js` | 在现成世界书上开书时的 `buildCopy`、`SECRET_SPLIT_INSTRUCTIONS`、`applySecretSplits`、`insertSecrets` |
 
@@ -41,12 +43,15 @@
   │    普通：buildFromMaterial → runTask('buildBook', BUILD_BOOK_INSTRUCTIONS, json) → proposedEntries
   │          现成世界书再过 supplementSpecs；借设定勾了文风再加一条 STYLE_TITLE 常驻条目
   │    导入：buildFromDraft → runTask(DRAFT_BUILD_INSTRUCTIONS) → parseDraftMap → assembleOutline → proposedEntries
+  │          改写原作再加 ADAPT_BUILD_NOTE → parseAdaptKeep(data.keep) → 有 keep 多两条：前情提要、当前剧情状态
   │    → renderRows（每条一个可编辑框，清空 = 跳过）→ saveState({ build })
   ├─ 「创建并绑定」
   │    rows 里非空的 → (现成世界书：sourceCopy + applySecretSplits + insertSecrets)
   │    → createNovelBook → bindBook → writeVolume({ role:'discussion', newBook:null, fromBook:null, draft 去掉 revised })
+  │       （改写原作有 keep 时再写 continuation: { kind:'adapt', … }）
   │    → nameCurrentChat({ kind:'discussion' })
   └─ 「开第一卷」 → popup.complete → index.js openFirstVolume → openVolumeChat({ first:true })
+                    （continuation.kind === 'adapt' 时转 openContinuationVolume，章号接着保留的那一章）
 ```
 
 两步共用路由 `buildBook`（设置里叫「生成作品世界书」，`maxTokens: 8192`）。第一步的附加要求取 `promptId: 'digest'`
@@ -110,7 +115,7 @@
 newBook = {
   name, material,            // 书名、定案资料（导入大纲的对话 material 存空串，大纲在 draft.revised）
   open, count,               // 没定论的事项、整理时讨论有几条消息
-  build: { source, specs, map, at },   // 第二步结果：按哪份资料生成、条目（含手改）、导入大纲的逐节去处
+  build: { source, specs, map, keep, at },   // 第二步结果：按哪份资料生成、条目（含手改）、导入大纲的逐节去处、改写原作的 keep（1.21.0，没有是 null）
   split: { source, items, tried, remaining }  // 现成世界书的秘密拆分
 }
 ```
@@ -118,7 +123,8 @@ newBook = {
 - 条目只对生成它的资料有效：`buildFor(state, source)` 要求 `build.source.trim() === 现在框里的.trim()`；资料一改就不恢复，保存时顺手丢掉。
 - 框里手改条目时 800ms 防抖保存（`scheduleSave`），关弹窗时补存。
 - 「创建并绑定」成功后整份删掉；重新导入或移除底稿时也清掉（`draft-dialog.js` 写 `newBook: null`）。
-- `readNewBook` 对坏数据宽容：spec 缺 `title` 丢掉、`keys` 补数组、`content` 转字符串；老数据 `split` 没有 `tried` 时按拆出来的条目算。
+- `readNewBook` 对坏数据宽容：spec 缺 `title` 丢掉、`keys` 补数组、`content` 转字符串；老数据 `split` 没有 `tried` 时按拆出来的条目算；
+  `keep` 不是对象或 `chapter` 不是整数就当 `null`（从头改写）。
 
 ## 导入已有大纲（`draft.js`）
 
@@ -147,7 +153,34 @@ newBook = {
    提醒改写法；一卷都没有的提醒先用规划提示词「分卷」。导入时就说，是因为等到收卷才发现总纲切不开就晚了。
 
 `draft-dialog.js` 只允许在「不属于任何作品」的对话里导入：已绑书、有卷号、有章节卡、是续写或借设定对话的都拒绝。存的是
-`volume.draft = { title, text, source, importedAt }`；文件读取用 `chunking.js` 的 `decode`（和续写共用，认 GBK、UTF-16）。
+`volume.draft = { title, text, source, importedAt }`（改写原作多一个 `adapt: { title }`）；文件读取用 `chunking.js` 的 `decode`（和续写共用，认 GBK、UTF-16）。
+
+### 改写原作的底稿（`draft.adapt`，1.21.0）
+
+改写原作 = 导入已有大纲，只是底稿换成原作的大纲、讨论从「原作是这样，我想改成那样」开始。讨论、落修改、按节归位、建书、开卷全是现成的，
+所以不另起一套流程，只在几处按 `draft.adapt` 换说法、加说明（方案见 `doc/continuation/adapt_redesign.md`「二、改写」）。
+
+- **底稿从哪来**：面板「改写原作」→ `index.js` 的 `openAdapt` → `askAdaptSource` 问有没有原作大纲。
+  「有」→ `showDraftDialog({ adapt: true, onInsert })`，粘贴或选文件，存成带 `adapt` 的 `volume.draft`；
+  「没有」→ 续写弹窗的 `adapt` 用途，补档后 `assembleAdaptDraft` 拼成底稿再「存进对话」（`doc/continuation/continuation.md`）。
+  两条路最后都把 `adaptMessage(title)` 填进输入框，光标在【想怎么改】下。当前对话已经属于作品（`assertFreshChat` 不过）或者有用户发过的消息时，`openAdapt` 先 `doNewChat`：
+  底稿会和那边的数据混在一起，导入时也会被拒。
+- **讨论**：`draftInjection` 对 `draft.adapt` 换成【原作大纲】开头，说「原作是怎么写的以它为准，改成什么样按讨论来」，
+  不说普通导入大纲的「没提到的部分以底稿为准」：那句话会让模型拦着作者改。规划提示词用 `adapt` 那一套（`doc/planning/plan_prompts.md`）。
+- **落修改**：`DRAFT_REVISE_INSTRUCTIONS` 后面加 `ADAPT_REVISE_NOTE`：标题以「原作」开头的节只作参考、不改写（建书时它们不进总纲，改了白花输出，还容易把原作事实改乱）；
+  讨论定下的改写后分卷照常加在最后，保留的原作情节也要写出来，不写「同原作」；改了的人物设定改在「原作人物与世界观」那一节。
+- **归位**：`DRAFT_BUILD_INSTRUCTIONS` 后面加 `ADAPT_BUILD_NOTE`，`format` 里多一个 `"keep":null`：
+  - 「原作 …」那几节 map 标 `skip`：原作写法放进总纲，每次排纲都会带上，模型会照原作排；只有讨论里明确要保留、分卷里却没写到的原作内容才标 `outline`。
+  - 人物条目只写身份、性格、能力和初登场时的关系，不写原作后来的结局：写作模型每章都可能看到条目。
+  - `keep`：讨论里定了保留原作前面一段原文时，返回 `{ through, chapter, recap, state }`；从头改写或没定返回 `null`。
+- **`parseAdaptKeep`**：`chapter` 要能解析成正整数，`recap` / `state` 至少有一样，否则当从头改写；`through` 空时用「第N章」兜底。
+  「从中间改」不做成选项，是作者定的（`doc/continuation/adapt_redesign.md` 待决问题 3）：讨论里由 AI 问清楚，建书时模型按讨论结果给 keep。
+- **keep 有值时多两条条目**：`前情提要`（= recap）、`当前剧情状态`（= `当前剧情状态｜截至原作<through>\n` + state，state 空就是空条目、建书时跳过），都常驻，可以在预览里改。
+  keep 跟着条目存进 `newBook.build.keep`，重开弹窗恢复。
+- **建书后**：有 keep 时 `writeVolume` 另写 `continuation = { kind: 'adapt', title, lastVolume: 0, lastChapter: keep.chapter, lastChapterTitle: keep.through, ending: '', planned: true }`。
+  复用续写的开卷路：「下一步」是「开第一卷」（`openContinuationVolume`），卷号 0 + 1 = 1、章号接着保留的那一章；`planned: true` 是因为总纲建书时已经写好。
+  `openFirstVolume`（新建世界书弹窗里的「开第一卷」也走它）遇到 `kind === 'adapt'` 同样转过去。没有 keep 就是普通的「开第一卷」，从第 1 章写。
+  建书后讨论对话有了 `continuation`，`promptSetFor` 给 `extend`（规划后续卷）那套。
 
 ## 在现成世界书上开书 / 只借设定
 
@@ -165,12 +198,16 @@ newBook = {
 3. **每次请求前后都 `assertWritingChat`**：请求期间切了对话，结果不能写进别的对话。
 4. **`bindBook` 读回核对不能省**，`nameCurrentChat` 必须最后调用。
 5. **中间结果的作废条件靠 `source` 字符串相等**：给 `build` 加新字段时，记得 `readNewBook` 也要放行它，否则重开弹窗就丢。
-6. **导入底稿时要清 `newBook`**：否则旧底稿生成的条目会套到新底稿上。
+6. **导入底稿时要清 `newBook`**：否则旧底稿生成的条目会套到新底稿上。改写原作的「存进对话」也清。
+7. **改写原作的 keep 只认讨论里说定的**：模型没给或给坏了就当从头改写，不报错。作者要保留前面一段却没出前情提要和剧情状态时，只能回对话说清楚再生成一次（手册「建书和开写」写了这一点）。
+8. **`continuation.lastChapter` 取自 keep，不取自预览框**：作者在预览里改前情提要、剧情状态不影响章号；要改章号只能重新生成。
 
 ## 相关单测
 
 - `tests/draft.test.js`：切节三种模式与一字不差、`mergeDraft` 的替换 / 新增 / 删除 / 变短提醒、`parseDraftMap`、`assembleOutline` 附录挪动与信息差位置、
   提示词复用建书规则、`draftInjection`、`draftVolumeCheck` 三种结果、`readRevision` / `reviseRange` / `revisionStatus`。
+- `tests/adapt.test.js`：`parseAdaptKeep`（从中间改、从头改写和坏值当没有、`through` 兜底）、建书说明要求返回 keep、`adaptMessage` 光标、
+  `promptSetFor` 的 `adapt` / 建书后 `extend`、`draftInjection` 的【原作大纲】、`readNewBook` 留着 keep。`newbook.js` 里加说明、建条目、写 `continuation` 那几步没有单测。
 - `tests/newbook-state.test.js`：`readNewBook` 容错、`buildFor` 只在资料没变时恢复、`digestStatus`。
 - `tests/book-rules.test.js`：`proposedEntries` 带出本书设置、keywords 字符串拆分、坏条目跳过计数、尾逗号。
 - `tests/threads.test.js`：`proposedEntries` 带出停用故事线条目、进度先写「还没开始」。
@@ -178,7 +215,8 @@ newBook = {
 
 ## 改动时要同步
 
-- 按钮名（「新建小说世界书」「从整段讨论整理定案」「生成条目」「创建并绑定」「开第一卷」「导入已有大纲」「把讨论里的修改落到底稿上」「归位并生成条目」）：
-  `docs/使用手册.md`「开新书」一章、`dialogs.js` 的 `showGuideDialog`、`index.js` 里下一步提示的 `desc` 文字、`panel.js` 按钮标签。
+- 按钮名（「新建小说世界书」「从整段讨论整理定案」「生成条目」「创建并绑定」「开第一卷」「导入已有大纲」「改写原作」「把讨论里的修改落到底稿上」「归位并生成条目」）：
+  `docs/使用手册.md`「开新书」一章和「改写原作」一章、`dialogs.js` 的 `showGuideDialog`、`index.js` 里下一步提示的 `desc` 文字、`panel.js` 按钮标签。
+- 改 `ADAPT_BUILD_NOTE` 的 keep 字段：`parseAdaptKeep`、`newbook-state.js` 的 `readNewBook`、`newbook.js` 写 `continuation` 那段、`plan-prompts.js` 的 `adaptCheck`（最后一行要写清保留到第几章）一起看。
 - 改建书规则常量：`SETTINGS_RULE` 等同时影响普通开书与导入大纲；`light.js` 的升级提示词有自己一份类似规则，不共用。
 - 改 `createNovelBook` 的条目字段：它还被 `continuation.js`（续写建书）和 `light-dialogs.js`（轻量开书）调用，三条建书路径一起看。

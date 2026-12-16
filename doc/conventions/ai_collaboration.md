@@ -1,6 +1,6 @@
 # AI 协作约定
 
-> 类别：conventions · 更新：2026-12-13 · 状态：现行约定
+> 类别：conventions · 更新：2026-12-16 · 状态：现行约定
 
 给在这个仓库里干活的 AI 看的：先读什么、改了什么要同步什么、拿不准时怎么办。
 
@@ -37,7 +37,8 @@
 | 改回退、重写本卷 | `doc/lifecycle/rollback_rewrite.md` |
 | 改总览、导出 txt | `doc/lifecycle/overview_export.md` |
 | 改续写已有小说、分段 | `doc/continuation/continuation.md`、`doc/continuation/chunking.md` |
-| 改原作加料 | `doc/continuation/spice.md` |
+| 改改写原作（面板「改写原作」、原作大纲底稿、keep） | `doc/book/newbook.md`「改写原作的底稿」、`doc/continuation/continuation.md`「改写原作：从原作建立大纲」、`doc/continuation/adapt_redesign.md` |
+| 重做原作加料（旧版 1.21.0 已整个删掉） | `doc/continuation/adapt_redesign.md`「一、加料」、`doc/continuation/adapt_review.md`（需求原话） |
 | 改查原文 | `doc/continuation/lookup_recall.md` |
 | 改轻量模式、世界书体检 | `doc/light/` 下对应篇 |
 | 发版、跑检查、在真酒馆里验证 | `doc/conventions/release_and_testing.md` |

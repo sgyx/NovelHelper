@@ -2,7 +2,7 @@
 //
 // 关键约束：只把「本章正文里提到的条目」发给模型，而不是整本世界书。
 // 写到第五、六卷时世界书会有一两百条，全发既贵又会让模型乱改不相干的条目。
-import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE, isForkRefEntry } from './constants.js';
+import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { evidenceList } from './evidence.js';
 import { RECENT_MARK, importedUids, splitRecent, withRecent } from './wb-check.js';
 import { readJson } from './json-repair.js';
@@ -60,8 +60,6 @@ export function isLoreEntry(entry) {
     // 卷回顾和前情提要是收卷流程管的，不让每章的条目更新去动它们。
     if (title === STATE_TITLE || title === OUTLINE_TITLE || title === RECAP_TITLE || REVIEW_TITLE_RE.test(title)) return false;
     if (Array.isArray(entry.key) && entry.key.includes(OUTLINE_KEY)) return false;
-    // 改走向的原作后文参考：和总纲一样是插件的资料，不是人物，不能送去定稿更新或退役
-    if (isForkRefEntry(entry)) return false;
     return true;
 }
 

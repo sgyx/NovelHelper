@@ -11,8 +11,8 @@ import { LORE_INSTRUCTIONS } from './lore.js';
 import { closeInstructions, RETIRE_INSTRUCTIONS } from './volume-close.js';
 import { LOOKUP_INSTRUCTIONS } from './recall.js';
 import { planExtendInstructions } from './planning.js';
-import { CHUNK_INSTRUCTIONS, FORK_PLAN_NOTE, PLAN_INSTRUCTIONS, borrowInstructions, continueBuildInstructions, forkAfterInstructions, forkOutlineInstructions } from './chunking.js';
-import { ROUTE_WORDS_INSTRUCTIONS } from './spice-route.js';
+import { CHUNK_INSTRUCTIONS, PLAN_INSTRUCTIONS, borrowInstructions, continueBuildInstructions } from './chunking.js';
+import { adaptCompressInstructions } from './adapt.js';
 import { recapInstructions, rewindInstructions } from './rewind.js';
 import { CLOSE_THREADS_INSTRUCTIONS, EXTRACT_THREADS_INSTRUCTIONS } from './threads.js';
 
@@ -43,10 +43,9 @@ function defaultText(context, id) {
         plan: () => `（以已写完 2 卷为例）\n${planExtendInstructions(2, { earlier: true, patch: true })}`,
         continueChunk: () => CHUNK_INSTRUCTIONS,
         continueBuild: () => continueBuildInstructions(limit('recapLimit'), limit('stateLimit')),
-        continuePlan: () => `${PLAN_INSTRUCTIONS}\n\n（改走向的讨论另外加上）\n${FORK_PLAN_NOTE}`,
+        continuePlan: () => PLAN_INSTRUCTIONS,
         borrowBuild: () => borrowInstructions(),
-        forkAfter: () => `（方式 A：各段大纲太长时压缩）\n${forkAfterInstructions()}\n\n（方式 B：从贴的全书大纲里摘，以分岔在「第12章」为例）\n${forkOutlineInstructions('第12章')}`,
-        spiceRoute: () => ROUTE_WORDS_INSTRUCTIONS,
+        adaptDraft: () => adaptCompressInstructions(3000),
         rewind: () => rewindInstructions(limit('stateLimit'), limit('recapLimit'), true),
         recap: () => recapInstructions(limit('recapLimit')),
     };
