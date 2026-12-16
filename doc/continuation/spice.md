@@ -51,8 +51,8 @@
 ```
 面板「改编原作」→ index.js openSpice → showSpiceDialog({ onFork: forkFromSpice })
   ── 第一屏：想怎么改（导入后显示）──
-  「让模型挑要搜的词」→ runTask('spice', promptId 'spiceRoute', ROUTE_WORDS_INSTRUCTIONS) → parseRouteWords → 填进词框 → runRoute
-  「在书里找」runRoute：wordCounts（每个词几处）→ 去掉 0 次的词 → searchBook(几个词) → 凑不到一起时退回最少见的那个词
+  「帮我找」findRoute：词框空 → runTask('spice', promptId 'spiceRoute', ROUTE_WORDS_INSTRUCTIONS) → parseRouteWords → 填进词框；然后 runRoute
+  runRoute：wordCounts（每个词几处）→ 去掉 0 次的词 → searchBook(几个词) → 凑不到一起时退回最少见的那个词
        → routeAdvice({ sentence, hits, total, textLength })
           reroute：提示 +「去改走向」goFork；here：每处「就在这里改」hereAt（openReader + 选中那一段 + 要求填那句话）；
           spread：「每一处的同一类场面都补上」goScan /「在这些地方推进一条暗线」goGroup（填好人物和那句话）+ 只改其中一处的列表；none：提示换叫法

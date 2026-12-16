@@ -1250,3 +1250,153 @@
 .novel-workflow-follow summary {
     cursor: pointer;
 }
+
+/* ---- 改编原作 · 第一屏「想怎么改」 ---- */
+
+/* 没有内容的分区（「保存的进度」列表清空后）不留一个空框 */
+.novel-workflow-section:empty {
+    display: none;
+}
+
+/* 主按钮：一屏里只有它是「往下走」的那一个，描边用强调色和旁边的普通按钮分开 */
+.novel-workflow-archive .menu_button.novel-workflow-primary {
+    border-color: var(--SmartThemeQuoteColor);
+    font-weight: 600;
+}
+
+.novel-workflow-archive .novel-workflow-find span.novel-workflow-grow {
+    flex: 1 1 10rem;
+}
+
+/* 建议的结果：和上下的输入、按钮隔开，一眼看出「这是找到的」 */
+.novel-workflow-route-result {
+    display: grid;
+    gap: 0.45rem;
+    padding: 0.5rem 0.6rem;
+    border-radius: 5px;
+    background-color: var(--black30a);
+}
+
+.novel-workflow-route-result[hidden] {
+    display: none;
+}
+
+.novel-workflow-archive .novel-workflow-route-result p {
+    margin: 0;
+}
+
+/* 像改走向的提示：左边一道强调色，按钮跟在文字后面 */
+.novel-workflow-callout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.6rem;
+    padding: 0.35rem 0.6rem;
+    border-inline-start: 3px solid var(--SmartThemeQuoteColor);
+}
+
+.novel-workflow-callout > span {
+    flex: 1 1 16rem;
+}
+
+/* 找到的一处：章名和摘句在左，「就在这里改」在右；窄屏换到下面 */
+.novel-workflow-route-hit {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.6rem;
+    padding: 0.35rem 0;
+    border-top: 1px dashed var(--SmartThemeBorderColor);
+}
+
+.novel-workflow-route-hit-text {
+    display: grid;
+    gap: 0.1rem;
+    flex: 1 1 16rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* 四种做法：等宽的格子，手机上两列，不会一行一个把整屏占满 */
+.novel-workflow-route-ways {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+    gap: 0.4rem;
+}
+
+.novel-workflow-route-ways > .novel-workflow-hint {
+    grid-column: 1 / -1;
+}
+
+.novel-workflow-archive .novel-workflow-route-ways > .menu_button {
+    /* 酒馆的 menu_button 是 fit-content 宽，格子里要撑满才对得齐 */
+    width: auto;
+    justify-self: stretch;
+    margin: 0;
+    justify-content: center;
+    text-align: center;
+}
+
+/* 保存的进度列表：书名在左，按钮在右；放不下时按钮一起换到下一行，不会一个在上一个在下 */
+.novel-workflow-saved > summary {
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.novel-workflow-saved-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0.3rem 0.4rem;
+    padding: 0.3rem 0;
+    border-top: 1px dashed var(--SmartThemeBorderColor);
+}
+
+.novel-workflow-saved-row > span {
+    overflow-wrap: anywhere;
+}
+
+/* 「这次要」三个用途：手机上一行一个，不会第三个孤零零挂到下一行 */
+@media (max-width: 600px) {
+    .novel-workflow-archive .novel-workflow-purpose {
+        display: grid;
+        gap: 0.25rem;
+    }
+}
+
+.novel-workflow-saved-row > .menu_button {
+    margin: 0;
+}
+
+/* 改走向在各段大纲里搜到的段：一段一张卡，段里的章、整段大纲折在里面 */
+.novel-workflow-fork-hits {
+    display: grid;
+    gap: 0.4rem;
+}
+
+.novel-workflow-fork-hits:empty {
+    display: none;
+}
+
+.novel-workflow-archive .novel-workflow-fork-hit {
+    display: grid;
+    gap: 0.35rem;
+    padding: 0.4rem 0.55rem;
+    border-radius: 5px;
+    background-color: var(--black30a);
+}
+
+.novel-workflow-fork-hit > summary {
+    font-weight: 600;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.novel-workflow-archive .novel-workflow-fork-hit p {
+    margin: 0;
+}
+
+.novel-workflow-fork-hit details > summary {
+    cursor: pointer;
+    opacity: 0.85;
+}

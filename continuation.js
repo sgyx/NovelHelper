@@ -110,16 +110,16 @@ export function fillOutlineEntry(entry, content) {
     });
 }
 
-const CUT_HINT = '只想接着前面某处写、后面的原文完全不用时填：章号、章名里的字、全书百分比（如 43.5%），或者粘贴一句原文。截在那一章的末尾，之后的原文当作没有，补档到这里为止。想参考原作后面的剧情来改，用上面的「从中间改走向」。不填就是全书';
+const CUT_HINT = '不填就是全书。只想接着前面某处写、后面的原文完全不用时填：章号、章名里的字、全书百分比（如 43.5%）或一句原文，截在那一章末尾。想参考后面的剧情来改，用上面的「从中间改走向」';
 // 改走向 + 方式 B：没有各段大纲可搜，分岔点要在补档之前定，「只用到哪里」这一栏就是分岔点
 // 搜到的一段里列出来的章数上限：一段 6 万字一般二三十章，再多就在输入框里填
 const FORK_CHAPTER_LIST = 60;
-const FORK_CUT_HINT = '方式 B 先定分岔点，只补它之前的几章：填章号、章名里的字、全书百分比（如 43.5%），或者粘贴一句原文，截在那一章的末尾。之后的原作走向从你贴的大纲里摘。必填';
+const FORK_CUT_HINT = '必填。方式 B 先定分岔点、只补它之前的几章：填章号、章名里的字、全书百分比（如 43.5%）或一句原文，截在那一章末尾';
 
 const INTRO = {
-    continue: '把原作补档成「写到这里」的状态：作品世界书的设定和人物条目、前情提要、截至原作结尾的剧情状态、原作文风样本和结尾原文。补完后这个对话就是续写讨论对话：和 AI 定好续写方向，点「整理续写方向」写进总纲，再「开续写卷」，之后和正常写作完全一样。',
-    fork: '从原作中间某处起改走向（改结局、某件大事换个结果、后面另起炉灶）：先补档再定分岔点（方式 A 读全书，补完后能在各段大纲里搜想改的事；方式 B 先定分岔点、只补它之前的几章，便宜）。世界书里的人物、前情、剧情状态都写到分岔点为止；原作在分岔点之后怎么写的，整理成参考素材填进输入框，在这个对话里逐项定保留、改造还是删掉（输入框上方「规划提示词」有专用的几步），再「整理续写方向」写进总纲、「开续写卷」从分岔点接着写。分岔点之后全部重新写，照原作保留的部分情节跟着原作，文字不会一样。',
-    borrow: '只借原作的世界设定写一本新书：补档后提取设定，填进输入框。提取出来的只是素材，在这个对话里按你的新题材改造、重新设计人物和主线（输入框上方「规划提示词」第一项就是「设定改造」），定下来后走「新建小说世界书」，和开新书一样从第一卷第一章写起，不带原作的人物、前情和结尾。',
+    continue: '把原作补档成「写到这里」的状态（设定、人物、前情、剧情状态、文风样本），这个对话就成了续写讨论：和 AI 定好方向，点「整理续写方向」，再「开续写卷」接着写。',
+    fork: '从原作中间某处起改写后面（改结局、某件大事换个结果、另起炉灶）。世界书只写到分岔点；原作后面怎么写的整理成参考，在这个对话里逐项定留不留，再「整理续写方向」「开续写卷」从分岔点接着写。',
+    borrow: '只借原作的世界设定写一本新书：补档后提取设定填进输入框，按新题材改造、重新设计人物和主线，再「新建小说世界书」从第一卷写起，不带原作的人物和剧情。',
 };
 
 /**
@@ -135,15 +135,15 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         <div data-resume></div>
         <div class="novel-workflow-section">
             <h4>第一步：导入原作</h4>
-            <div class="novel-workflow-route-row">这次要：
+            <div class="novel-workflow-route-row novel-workflow-purpose">这次要：
                 <label><input type="radio" name="nww-purpose" value="continue" checked> 续写原作</label>
                 <label><input type="radio" name="nww-purpose" value="fork"> 从中间改走向</label>
                 <label><input type="radio" name="nww-purpose" value="borrow"> 只借设定开新书</label>
             </div>
             <label>书名<input data-title class="text_pole"></label>
             <div class="novel-workflow-route-row">原作 txt<button data-pick-file type="button" class="menu_button">选择 txt 文件…</button><input data-file type="file" accept=".txt,text/plain" hidden></div>
-            <label data-cut-row class="novel-workflow-route-row"><span data-cut-lead>只用到</span><input data-cut class="text_pole novel-workflow-grow" placeholder="全书">为止
-                <span data-cut-hint class="novel-workflow-hint">${CUT_HINT}</span></label>
+            <label data-cut-row><span data-cut-lead>只用到哪里为止</span> <span data-cut-hint class="novel-workflow-hint">${CUT_HINT}</span>
+                <input data-cut class="text_pole" placeholder="全书"></label>
             <div data-cut-list class="novel-workflow-actions" hidden></div>
             <span data-info class="novel-workflow-hint"></span>
         </div>
@@ -155,12 +155,12 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
                 <b>方式 B：现成大纲 + 补最后几章</b><span class="novel-workflow-hint">便宜。贴一份全书大纲（比如 AI 大纲的结果），只把最后几章逐段补准。</span></label>
             <div data-b-box hidden>
                 <label>全书大纲<textarea data-outline class="text_pole" rows="6" placeholder="把这本书的全书大纲贴进来"></textarea></label>
-                <label class="novel-workflow-route-row">补最后几章<input data-tail class="text_pole" type="number" min="1" step="1" value="10"></label>
+                <label>补最后几章 <span class="novel-workflow-hint">只把这几章逐段补准，前面靠贴的大纲</span><input data-tail class="text_pole" type="number" min="1" step="1" value="10"></label>
             </div>
             <span data-fork-mode-hint class="novel-workflow-hint" hidden>改走向用方式 A：读全书，补完后在第三步定分岔点（可以在各段大纲里搜想改的事），原作此后的走向从各段大纲整理。用方式 B：先在第一步填分岔点，只补它之前的几章，便宜得多；原作此后的走向从你贴的大纲里摘，换分岔点要另补一份。</span>
             <span data-borrow-mode-hint class="novel-workflow-hint" hidden>只借设定时方式 B 一般够用：现成大纲里通常已经有设定，最后几章补准就行。方式 A 要把全书读一遍。</span>
-            <label class="novel-workflow-route-row">每段正文最多<input data-size class="text_pole" type="number" min="${MIN_CHUNK}" step="5000">字
-                <span data-size-hint class="novel-workflow-hint"></span></label>
+            <label>每段正文最多多少字 <span data-size-hint class="novel-workflow-hint"></span>
+                <input data-size class="text_pole" type="number" min="${MIN_CHUNK}" step="5000"></label>
             <div class="novel-workflow-actions">
                 <button data-start type="button" class="menu_button">开始补档</button>
                 <button data-pause type="button" class="menu_button" hidden>暂停</button>
@@ -174,13 +174,14 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         <div class="novel-workflow-section">
             <h4 data-step3>第三步：生成作品世界书</h4>
             <div data-fork-box hidden>
-                <p data-fork-lead class="novel-workflow-hint">先定分岔点：原作用到哪里为止，之后的全部重新写。记不清想改的事在哪发生，先在各段大纲里搜人名、事件。</p>
-                <div data-fork-search-row class="novel-workflow-route-row">在各段大纲里搜<input data-fork-search class="text_pole novel-workflow-grow" placeholder="人名、事件，几个词用空格隔开"><button data-fork-find type="button" class="menu_button">搜</button></div>
-                <div data-fork-hits></div>
-                <label data-fork-pick-row class="novel-workflow-route-row">分岔点：原作用到<input data-fork class="text_pole novel-workflow-grow" placeholder="章号、章名里的字、百分比或一句原文">为止</label>
+                <p data-fork-lead class="novel-workflow-hint">先定分岔点：原作用到哪里为止，之后的全部重新写。记不清想改的事在哪，先搜各段大纲。</p>
+                <div data-fork-search-row class="novel-workflow-find"><input data-fork-search class="text_pole novel-workflow-grow" placeholder="在各段大纲里搜：人名、事件，空格隔开"><button data-fork-find type="button" class="menu_button">搜</button></div>
+                <div data-fork-hits class="novel-workflow-fork-hits"></div>
+                <label data-fork-pick-row>分岔点：原作用到哪里为止 <span class="novel-workflow-hint">章号、章名里的字、全书百分比或一句原文，截在那一章末尾</span>
+                    <input data-fork class="text_pole" placeholder="例：120　／　夜雨　／　43.5%"></label>
                 <div data-fork-list class="novel-workflow-actions" hidden></div>
                 <span data-fork-info class="novel-workflow-hint"></span>
-                <label data-fork-after-box hidden>原作此后的走向 <span class="novel-workflow-hint">「生成条目」时一起整理，可以先在这里删改。「创建并绑定」后填进输入框当讨论素材，也存进世界书的「原作后文参考」：以后每卷排纲时调出来参考，写正文时不发</span>
+                <label data-fork-after-box hidden>原作此后的走向 <span class="novel-workflow-hint">可以先在这里删改。建书后填进输入框当讨论素材，也存成世界书「原作后文参考」，以后排纲时调出来参考</span>
                     <textarea data-fork-after class="text_pole" rows="8"></textarea></label>
             </div>
             <div data-continue-box>
@@ -377,7 +378,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         // 方式 B 没有各段大纲可搜，分岔点只能在补档之前定：这一栏改叫分岔点，补档补的是它之前的几章
         $('[data-cut-row]').hidden = fork && !forkB;
         if (fork && !forkB) $('[data-cut-list]').hidden = true;
-        $('[data-cut-lead]').textContent = forkB ? '分岔点：原作用到' : '只用到';
+        $('[data-cut-lead]').textContent = forkB ? '分岔点：原作用到哪里为止' : '只用到哪里为止';
         $('[data-cut-hint]').textContent = forkB ? FORK_CUT_HINT : CUT_HINT;
         $('[data-fork-box]').hidden = !fork;
         $('[data-fork-mode-hint]').hidden = !fork || hasJob;
@@ -729,6 +730,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
     /** 按「只用到哪里」截好原文，再看这份原文有没有存过的补档（截法不同 = 指纹不同 = 各自一份进度）。 */
     async function useText({ keepPurpose = purpose() !== 'continue' } = {}) {
         if (!fullText) return;
+        const saved = $('[data-resume] details');
+        if (saved) saved.open = false;
         // 改走向读整本：「只用到哪里」不算数（输入框藏起来了，填过的内容留着，切回续写时还在）
         const query = forking() && mode() !== 'B' ? '' : cutInput.value.trim();
         text = fullText;
@@ -1444,9 +1447,13 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
     if (pending.length) {
         const box = $('[data-resume]');
         box.className = 'novel-workflow-section';
-        box.append(el('h4', '', '保存的补档'));
+        // 收在折叠块里：选了文件以后这一串就用不上了，摊开着会把第一步顶到一屏以外（手机上尤其）
+        const fold = el('details', 'novel-workflow-saved');
+        fold.open = true;
+        fold.append(el('summary', '', `保存的补档（${pending.length} 份）`));
+        box.append(fold);
         for (const saved of pending) {
-            const row = el('div', 'novel-workflow-history-row');
+            const row = el('div', 'novel-workflow-saved-row');
             const done = saved.chunks.filter(c => c.status === 'done').length;
             // 借设定、改走向生成完不清进度（想重新提取、换个分岔点不用再补一遍档），所以这里也会有补完的
             const finished = done === saved.chunks.length;
@@ -1463,7 +1470,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
             });
             resumeRows.push({ hash: saved.hash, drop });
             row.append(el('span', '', `《${saved.title}》方式 ${saved.mode} · ${finished ? '已补完' : `${done}/${saved.chunks.length} 段`}${{ borrow: ' · 借设定', fork: ' · 改走向' }[saved.purpose] ?? ''}`), resume, drop);
-            box.append(row);
+            fold.append(row);
         }
     }
 

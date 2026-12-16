@@ -74,7 +74,7 @@
 | `archive` | side | 8192 | 定稿：剧情状态与本章摘要 |
 | `lore` | side | 8192 | 定稿：人物与设定条目 |
 | `continueChunk` | side | 16384 | 续写补档逐段整理 |
-| `spice` | side | 12288 | 原作加料；改编原作第一屏的「让模型挑要搜的词」（promptId `spiceRoute`）和「试写两百字」（promptId 沿用 `spice`，带同样的附加要求才像正式写） |
+| `spice` | side | 12288 | 原作加料；改编原作第一屏「帮我找」没填词时的提词（promptId `spiceRoute`）和「试写两百字」（promptId 沿用 `spice`，带同样的附加要求才像正式写） |
 | `review` | side | 8192 | 独立审稿 |
 | `lookup` | side | 4096 | 查原文 |
 | `closeVolume` | side | 12288 | 收卷：卷回顾、前情提要、总纲修订 |
