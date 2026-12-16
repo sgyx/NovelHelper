@@ -21,6 +21,7 @@ const SHORT_LABELS = {
     buildBook: '整理与生成',
     plan: '整理进总纲',
     rewind: 'AI 倒推',
+    spice: '原作加料',
 };
 
 const MODE_HINTS = {

@@ -31,6 +31,7 @@ import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection, readRevision } from './draft.js';
 import { ensureInjections } from './prompt-guard.js';
 import { askAdaptSource, showDraftDialog } from './draft-dialog.js';
+import { showSpiceDialog } from './spice-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
 import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
 import { showSourceUpdateDialog, showWorldbookCheckDialog } from './wb-check-dialog.js';
@@ -1220,6 +1221,21 @@ async function openLookup() {
     }
 }
 
+let spiceOpen = false;
+
+// 原作加料不碰对话和世界书（结果只导出成 txt），所以哪个对话里都能开，也不用等自动写作停下
+async function openSpice() {
+    if (spiceOpen) return;
+    spiceOpen = true;
+    try {
+        await showSpiceDialog({ getContext, notice });
+    } catch (error) {
+        notice(error.message || '无法打开原作加料。', 'error');
+    } finally {
+        spiceOpen = false;
+    }
+}
+
 let adaptOpen = false;
 
 /**
@@ -1684,6 +1700,7 @@ function mount() {
             nextSegment: openNextSegment,
             continueBook: () => openContinuation(),
             adaptBook: openAdapt,
+            spiceBook: openSpice,
             '写本章': writeChapter,
             '独立审稿': openReview,
             autopilot: openAutopilot,

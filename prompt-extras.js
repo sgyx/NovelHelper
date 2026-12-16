@@ -49,6 +49,7 @@ export const PROMPT_GROUPS = [
             { id: 'continueBuild', label: '生成续写世界书', where: '续写已有小说：用整理好的档案生成续写用的世界书。', placeholder: '' },
             { id: 'continuePlan', label: '整理续写讨论', where: '续写讨论对话里，把关于续写方向的讨论整理成续写计划。', placeholder: '' },
             { id: 'borrowBuild', label: '借设定开新书', where: '只借另一部小说的设定开新书时，从原作档案里取设定素材。', placeholder: '' },
+            { id: 'spice', label: '原作加料', where: '原作加料：整段加料、按意见重写、自己再加一处都带上。', placeholder: '例：对白多一些；心理描写写细。' },
             { id: 'adaptDraft', label: '压缩原作大纲（改写原作）', where: '改写原作「从原作建立大纲」：补档出来的各段大纲加起来太长时，相邻几段合并压缩成一节。', placeholder: '' },
             { id: 'rewind', label: 'AI 倒推世界书', where: '回退到第 N 章、重写本卷时，用 AI 把剧情状态和条目倒推回去。', placeholder: '' },
             { id: 'recap', label: '重写前情提要', where: '合并重写的卷时重新生成前情提要。', placeholder: '' },

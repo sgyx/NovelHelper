@@ -1105,3 +1105,50 @@
     margin: 0;
 }
 
+
+/* ---- 原作加料（1.22.0 重做）：结果一条一张卡，新写的内容和前后原文分开显示 ---- */
+.novel-workflow-spice-item {
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    padding: 0.4rem 0.5rem;
+    margin: 0.4rem 0;
+}
+
+.novel-workflow-spice-item[data-tone="warn"] {
+    border-left: 3px solid #d9a441;
+}
+
+.novel-workflow-spice-item[data-tone="error"] {
+    border-left: 3px solid #c25b5b;
+}
+
+/* 前后原文只是认位置用：调淡；新内容保留换行，手机上也能通读 */
+.novel-workflow-spice-peek {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 18rem;
+    overflow-y: auto;
+    margin: 0.3rem 0;
+    font-size: 0.95em;
+}
+
+.novel-workflow-spice-around {
+    opacity: 0.55;
+}
+
+.novel-workflow-spice-new {
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 18%, transparent);
+}
+
+/* 一行里放意见框和几个按钮；窄屏时按钮换到下面，输入框占满一行 */
+.novel-workflow-spice .novel-workflow-find {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    align-items: center;
+}
+
+.novel-workflow-spice .novel-workflow-grow {
+    flex: 1 1 12rem;
+    min-width: 0;
+}

@@ -7,7 +7,7 @@ txt 怎么解码、章节标题怎么认、一段切多长切在哪、接口说�
 
 这套做法照搬「AI 大纲」扩展（novel-outline-batch，在 NovelReading 仓库）已经在用户预设下跑通的逻辑
 （`chunking.js` 文件头注释写明了出处）。导入大纲（`draft-dialog.js`）也用 `decode` 读 txt。
-1.21.0 之前原作加料也复用 `findChapters`、`decode` 和这里记下的 `caps`，功能已整个删掉。
+原作加料（1.22.0 重做，见 `doc/continuation/spice.md`）也复用 `findChapters`（经 `bookSections`）、`decode`、`cutChoices`，并只读这里记下的 `caps` 算一次能发多少字。
 
 ## 关键文件
 
@@ -176,7 +176,7 @@ entry.learned = true
 
 `modelKey`：路由 `continueChunk` 选了连接配置 → 配置的 `model`，没有 model 时用「配置 <id>」；
 跟随当前连接 → `getChatCompletionModel()`，取不到用「当前连接」。
-`caps` 现在只有补档自己读写（1.21.0 之前原作加料按同一套规则另取一次键来读，已随功能删掉）。
+`caps` 只有补档写入；原作加料（`spice-dialog.js` 的 `spiceCap`）按同一套规则、对 `spice` 路由的模型另取一次键来读，从不写入。
 
 ## 数据格式
 
@@ -217,5 +217,5 @@ entry.learned = true
 - 使用手册「续写已有小说 → 每段正文最多多少字」「暂停、可疑段与被拦截」。
 - `continuation.js` 的 `sizeDefault` 提示文案（写着「默认每段 6 万字」）。
 - 改编码规则：导入大纲 `draft-dialog.js` 也调 `decode`。
-- 改认章节：`tests/chapters-repeat.test.js`、`tests/cut-book.test.js`、`tests/parser-edges.test.js` 也要跑。重做原作加料时若再按模型读 `caps`，取键规则要和 `modelKey` 一致。
+- 改认章节：`tests/chapters-repeat.test.js`、`tests/cut-book.test.js`、`tests/parser-edges.test.js` 也要跑。改 `modelKey` 的取键规则时，`spice-dialog.js` 的 `spiceCap` 要一起改，否则加料读不到补档记下的上限。
 - 想和 AI 大纲扩展保持一致时，对照 NovelReading 仓库 `doc/business/ai_outline.md` 的「超长的书：分段总结」。

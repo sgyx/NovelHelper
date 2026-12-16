@@ -38,7 +38,7 @@
 | 改总览、导出 txt | `doc/lifecycle/overview_export.md` |
 | 改续写已有小说、分段 | `doc/continuation/continuation.md`、`doc/continuation/chunking.md` |
 | 改改写原作（面板「改写原作」、原作大纲底稿、keep） | `doc/book/newbook.md`「改写原作的底稿」、`doc/continuation/continuation.md`「改写原作：从原作建立大纲」、`doc/continuation/adapt_redesign.md` |
-| 重做原作加料（旧版 1.21.0 已整个删掉） | `doc/continuation/adapt_redesign.md`「一、加料」、`doc/continuation/adapt_review.md`（需求原话） |
+| 改原作加料（1.22.0 重做：范围、补丁解析与定位、按意见重写、导出、加料进度） | `doc/continuation/spice.md`；方案与需求原话见 `doc/continuation/adapt_redesign.md`「一、加料」、`doc/continuation/adapt_review.md` |
 | 改查原文 | `doc/continuation/lookup_recall.md` |
 | 改轻量模式、世界书体检 | `doc/light/` 下对应篇 |
 | 发版、跑检查、在真酒馆里验证 | `doc/conventions/release_and_testing.md` |

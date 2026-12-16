@@ -13,6 +13,7 @@ import { LOOKUP_INSTRUCTIONS } from './recall.js';
 import { planExtendInstructions } from './planning.js';
 import { CHUNK_INSTRUCTIONS, PLAN_INSTRUCTIONS, borrowInstructions, continueBuildInstructions } from './chunking.js';
 import { adaptCompressInstructions } from './adapt.js';
+import { SPICE_INSTRUCTIONS, SPOT_INSTRUCTIONS } from './spice.js';
 import { recapInstructions, rewindInstructions } from './rewind.js';
 import { CLOSE_THREADS_INSTRUCTIONS, EXTRACT_THREADS_INSTRUCTIONS } from './threads.js';
 
@@ -46,6 +47,7 @@ function defaultText(context, id) {
         continuePlan: () => PLAN_INSTRUCTIONS,
         borrowBuild: () => borrowInstructions(),
         adaptDraft: () => adaptCompressInstructions(3000),
+        spice: () => `（整段加料）\n${SPICE_INSTRUCTIONS}\n\n（按意见重写、自己再加一处）\n${SPOT_INSTRUCTIONS}`,
         rewind: () => rewindInstructions(limit('stateLimit'), limit('recapLimit'), true),
         recap: () => recapInstructions(limit('recapLimit')),
     };

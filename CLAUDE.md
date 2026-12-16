@@ -22,7 +22,7 @@
 | 改总纲按卷切分 / 合并 | `doc/planning/outline_patch.md` |
 | 改排纲、写章、审稿、定稿 | `doc/volume/*.md` |
 | 改收卷、自动写本卷、回退、重写 | `doc/lifecycle/*.md` |
-| 改续写已有小说、改写原作、查原文 | `doc/continuation/*.md` |
+| 改续写已有小说、改写原作、原作加料、查原文 | `doc/continuation/*.md` |
 | 改轻量模式、世界书体检 | `doc/light/*.md` |
 | 跑检查、发版、真酒馆验证 | `doc/conventions/release_and_testing.md` |
 | 出过什么事 | `doc/conventions/pitfalls.md` |
@@ -48,10 +48,10 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | 规划 | `outline-patch.js`、`planning.js`、`plan-dialog.js`、`plan-import.js`、`plan-prompts.js` | ✅ 纯逻辑部分 |
 | 每卷流程 | `volume.js`、`wordcount.js`、`length-calibration.js`、`archive-tail.js`、`discussion.js`、`review.js`、`evidence.js`、`finalize.js` | ✅ 纯逻辑部分 |
 | 收卷回退 | `closing.js`、`volume-close.js`、`autopilot.js` + `autopilot-logic.js`、`rollback.js`、`rewrite.js`、`history.js`、`snapshot.js` | ✅ `*-logic` / 纯函数 |
-| 续写改写 | `continuation.js`、`chunking.js`、`adapt.js`、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
+| 续写改写加料 | `continuation.js`、`chunking.js`、`adapt.js`、`spice.js` + `spice-dialog.js`（原作加料）、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
 | 轻量与体检 | `light.js`、`wb-check.js` 及各自的 `*-dialog.js` | ✅ 纯逻辑部分 |
 
-全部 73 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
+全部 75 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
 
 ## 最高频硬约束
 
@@ -88,6 +88,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `rollback.js` / `rewrite.js` | 写入顺序、作废标记、epoch 一错，旧对话就能继续定稿把旧剧情写回新书 |
 | `backup-data.js` 的 `relatedBookNames` | 前缀里的「·」不能省；新持久数据放到 `books` 以外或 IndexedDB，整本备份不带，换电脑静默丢失 |
 | `chunking.js` 的 `findChapters` / `makeChunks` | 章节识别五处共用；切段必须首尾相接不丢字 |
+| `spice.js` 的 `resolvePatches`、`spice-dialog.js` 的 `JOB_VERSION` | 整段加料传进去的是范围那一段，必须传 `offset: range.start`，漏了改动落到全书开头附近，不报错；`JOB_VERSION` 加字段不要升，读到版本不对的进度会当没有，作者花钱生成的结果就找不回来 |
 | `book-rules.js` 的 `parseRules`、`threads.js` 的 `statusOf` | 解析规则防误吞；状态判成「已了结」的线不再发给模型，否定词靠 `NOT_YET_RE` 先去掉 |
 | 字数校准（`length-calibration.js` + `volume.js` 的 `withLengthSamples`） | 可选功能，总开关 `lengthCalibrationOn` 默认关，用到折扣的地方都要过它（`activeFactor`）；只改告诉写作模型的字数；审稿、面板、定稿、改稿必须用真实目标。推进进度的每条路都要记样本，漏一处那条路上折扣不动；样本只认写本章指令写出来的版本（`draftChapterTexts`），认成审稿改稿或压缩稿会拉偏；超长看最近 3 章平均、一次最多动 10 个点（1.13.0 单章一步到位来回跳过）；写短重写只在自动调整开着、正打折扣时触发，自动写本卷每章只重写一次（`lengthRewrites`） |
 | `wb-check.js` 的 `PLUGIN_TITLES` / `IMPORTED_FIELD` | 漏登记的插件条目会被体检停用或删掉；原书条目必须靠条目上的标记识别 |
@@ -97,6 +98,6 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 - ✅ 当前版本 1.13.4（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份
 - ✅ 续写已有小说、改写原作、查原文、轻量模式、世界书体检
-- ⚠️ 原作加料：旧的「改编原作」1.21.0 整个删掉，待按 `doc/continuation/adapt_redesign.md`「一、加料」重做
+- ✅ 原作加料：1.22.0 重做成圈一段原文加料（整段返回补丁、逐条勾选、按意见重写、导出），见 `doc/continuation/spice.md`；只用假模型在本地走过，没用真模型
 - ✅ 开发知识库 doc/（2026-12-13 建立，31 篇）；疑点 29 条待作者确认，见 `doc/QA_PENDING.md`
 - ⚠️ 弹窗层和请求层没有单测，只能靠真酒馆手动验证；用户在云酒馆上用真实预设，本地没走过的要说明

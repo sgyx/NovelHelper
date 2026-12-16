@@ -74,6 +74,7 @@
 | `archive` | side | 8192 | 定稿：剧情状态与本章摘要 |
 | `lore` | side | 8192 | 定稿：人物与设定条目 |
 | `continueChunk` | side | 16384 | 续写补档逐段整理 |
+| `spice` | side | 12288 | 原作加料：整段加料、按意见重写、自己再加一处（1.22.0 重做时沿用 1.20 以前的 id，用过旧版的人选好的模型接着用） |
 | `review` | side | 8192 | 独立审稿 |
 | `lookup` | side | 4096 | 查原文 |
 | `closeVolume` | side | 12288 | 收卷：卷回顾、前情提要、总纲修订 |
@@ -123,8 +124,8 @@
 
 - 后台任务：`withSystemExtra` 接在系统说明末尾，前缀「【作者的附加要求】……和上面冲突时以这里为准；但输出格式仍严格按上面的要求……」。
 - 聊天指令：`withChatExtra` 插在第一个 `\n\n【` 之前（作者要填的栏目前面），找不到就接在最后。
-- `promptId` 默认等于路由 id；同一路由下有几种请求时各传各的（`buildBook` 路由下有 `digest`、`buildBook`、`continueBuild`、`borrowBuild`、`adaptDraft`……），要求才不会串。`adaptDraft`（1.21.0，替换 1.20.0 改走向的 `forkAfter`）是改写原作「从原作建立大纲」时把太长的各段大纲分组压缩，路由仍是 `buildBook`（设置里「生成作品世界书」那一项的模型）。
-- 存在 `promptExtras[id]`，空串即删除。可加要求的 id 全列在 `PROMPT_GROUPS`（写作 3 条：`writeChapter`、`revise`、`outline`；开书 2 条；每章与每卷 7 条；规划、续写与改写 8 条；原作加料的 `spice` / `spiceRoute` / `spiceWhole` 三条 1.21.0 随功能删掉）。
+- `promptId` 默认等于路由 id；同一路由下有几种请求时各传各的（`buildBook` 路由下有 `digest`、`buildBook`、`continueBuild`、`borrowBuild`、`adaptDraft`……），要求才不会串。`adaptDraft`（1.21.0，替换 1.20.0 改走向的 `forkAfter`）是改写原作「从原作建立大纲」时把太长的各段大纲分组压缩，路由仍是 `buildBook`（设置里「生成作品世界书」那一项的模型）。原作加料（1.22.0）的整段、重写、自己加三种请求都走路由 `spice`、不传 `promptId`，共用附加要求 `spice`。
+- 存在 `promptExtras[id]`，空串即删除。可加要求的 id 全列在 `PROMPT_GROUPS`（写作 3 条：`writeChapter`、`revise`、`outline`；开书 2 条；每章与每卷 7 条；规划、续写与改写 9 条，其中 `spice` 是 1.22.0 重做的原作加料加回的；旧加料的 `spiceRoute` / `spiceWhole` 两条 1.21.0 随功能删掉，没有再加回，用过旧版的人设置里还留着这两条的旧值，没有代码读）。
 
 ### 清理管线（`textfilter.js` + `clean.js`）
 

@@ -48,6 +48,14 @@ export const TASKS = [
         maxTokens: 16384,
     },
     {
+        // 1.22.0 重做的原作加料沿用 1.20 以前的路由 id：用过旧版的人选好的模型接着用
+        id: 'spice',
+        kind: 'side',
+        label: '原作加料',
+        hint: '整段一次，按意见重写、自己再加一处时只发那一处附近。要写正文，用写正文的强模型，预设要能破限。',
+        maxTokens: 12288,
+    },
+    {
         id: 'review',
         kind: 'side',
         label: '独立审稿',

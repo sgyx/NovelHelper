@@ -328,7 +328,7 @@ content = `OUTLINE_PREFIX` + 整理结果；`comment = 全书总纲`、`key = ['
 
 - **`CHUNK_INSTRUCTIONS` 第四栏标题必须含「伏笔」二字**：`doubtsOf` 靠它判断档案有没有被截断。改栏名会让每一段都被判可疑。（`tests/chunking.test.js`「三条可疑检查」）
 - **`MARK_OUTLINE` / `MARK_ARCHIVE` 同时出现在提示词、`format`、`markers` 和 `splitReply` 里**：`markers` 传给 `runTask` 是为了让文本清理在标记被正则吃掉时退回基础清理结果（`textfilter.js` 的 `filterOutput`）。改标记要四处一起改。
-- **IndexedDB 键前缀**：`unfinishedJobs` 按 `cj:` 扫、`clearChunks` 按 `cc:<hash>:` 删。1.21.0 删掉的原作加料在同一个 localforage 实例里用过 `sj:` / `st:`，旧数据可能还留在浏览器里，新增前缀不能和这几个撞。
+- **IndexedDB 键前缀**：`unfinishedJobs` 按 `cj:` 扫、`clearChunks` 按 `cc:<hash>:` 删。原作加料（1.22.0 重做，`spice-dialog.js`）在同一个 localforage 实例里用 `pj:` / `pt:`；1.14–1.20 的旧加料用过 `sj:` / `st:`，旧数据可能还留在浏览器里。新增前缀不能和这几个撞。
 - **改 job 结构要兼容旧进度**：`JOB_VERSION` 一加，旧进度在列表里直接消失（不删）。加字段时像 `target` 那样在读的地方兜底。
 - **正在用的进度不能丢**：列表里的「丢弃」在 `job.hash` 相同时禁用。丢了以后内存里的进度还在，下一段会走 `archiveForChunk` 抛错。
 - **`assertWritingChat(chat, …)` 在请求前后各查一次**：生成条目期间作者切了对话，结果不能落到别的对话上。

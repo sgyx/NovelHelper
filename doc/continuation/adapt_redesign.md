@@ -1,8 +1,12 @@
 # 原作改编重构方案：拆成「加料」和「改写」两个功能
 
-> 类别：continuation · 更新：2026-12-16 · 状态：第四版方案。「二、改写」已在 1.21.0 实现（面板「改写原作」入口、两种大纲来源、改写规划提示词、对话里定保留到哪一章 → 建书时的 keep）；旧的「改编原作 / 原作加料」弹窗和代码（spice 开头的 6 个 .js 文件、5 个单测文件、面板按钮、`spice` 路由和三条附加要求）已在 1.21.0 整个删掉，现在没有加料功能，「一、加料」待重做
+> 类别：continuation · 更新：2026-12-16 · 状态：第四版方案。「二、改写」已在 1.21.0 实现（面板「改写原作」入口、两种大纲来源、改写规划提示词、对话里定保留到哪一章 → 建书时的 keep）；旧的「改编原作 / 原作加料」弹窗和代码（spice 开头的 6 个 .js 文件、5 个单测文件、面板按钮、`spice` 路由和三条附加要求）已在 1.21.0 整个删掉；「一、加料」已在 1.22.0 按简化做法重做（`spice.js` + `spice-dialog.js`，面板「原作加料」），和下文方案的出入：
+> - 「到正文里点位置」「我自己再加一处」没做阅读器（不翻正文、不点段落），改成贴一句原文定位（`locateIn`）；找不到位置的那条贴一句原文就放过去，不再请求模型；
+> - 「按意见重写」不转成旧的逐处条目，多版本只留上一稿（可「换回上一稿」），没有「接着往下写」；
+> - 1.14–1.20 的旧进度不再接回：新进度换了键前缀 `pj:` / `pt:`，不读旧的 `sj:` / `st:`；
+> - 范围的「从」「到」几处对得上时不列出来挑，用第一处并提示填更具体的章名或原句；没有搜索。
 >
-> 已实现部分的实际做法以 `doc/book/newbook.md`「改写原作的底稿」、`doc/continuation/continuation.md`「改写原作：从原作建立大纲」、`doc/planning/plan_prompts.md` 为准，和本文有出入时以那几篇为准。
+> 已实现部分的实际做法以 `doc/book/newbook.md`「改写原作的底稿」、`doc/continuation/continuation.md`「改写原作：从原作建立大纲」、`doc/planning/plan_prompts.md`、`doc/continuation/spice.md`（加料）为准，和本文有出入时以那几篇为准。
 > 「四、待作者决定」作者已经定了，结论见那张表的最后一列。
 >
 > 需求与现状对照见 `doc/continuation/adapt_review.md`。前三版都想用一条流程同时管加料和改写，作者都觉得太麻烦，
@@ -14,6 +18,8 @@
 
 ## 一、加料：给一段原文加料
 
+> 1.22.0 注：加料已重做，实际做法见 `doc/continuation/spice.md`；整段那条路的提示词叫 `SPICE_INSTRUCTIONS`、请求叫 `rangeRequest`，没有 `wholeInstructions` / `wholeRequest` / `pickedSpot` / `atRequest`。
+>
 > 1.21.0 注：下文写「复用」「现有」的函数和做法（`wholeLimit`、`nameExcerpts`、`wholeInstructions`、`parsePatches`、`resolvePatches`、`wholeRequest`、`pickedSpot`、`atRequest`、多版本、接着往下写、作者自己点位置、进度存浏览器）都在 1.21.0 删掉的旧加料文件里（spice.js、spice-pick.js、spice-dialog.js 等），现在仓库里没有。重做时从 1.20.2（提交 29c3dbe）的代码里取回需要的部分，或照这里的规则重写；`cutChoices` 在 `chunking.js`，还在。
 
 ### 定位
@@ -161,8 +167,8 @@
 | 序 | 内容 | 说明 |
 |---|---|---|
 | 1 | 改写·有大纲 | 面板入口 + 改写提示词 + 复用导入已有大纲。几乎全是现成的，最快能用 |
-| 2 | 加料重做 | 一屏四块、范围、整段加料、逐处重写、自己点、导出。旧界面和代码已在 1.21.0 整个删掉，待做 |
+| 2 | 加料重做 | 一屏四块、范围、整段加料、逐处重写、自己点、导出。旧界面和代码已在 1.21.0 整个删掉；1.22.0 已按简化做法做完（自己点改成贴一句原文，见状态行） |
 | 3 | 改写·从原作建立 | 续写弹窗的改写用途、拼底稿、压缩、人物表说明 |
-| 4 | 收尾 | 上手指南、使用手册、CHANGELOG、版本号、doc（加料的文档要新写，旧的 spice.md 1.21.0 已删；`doc/continuation/continuation.md`、`doc/book/newbook.md`、`doc/planning/plan_prompts.md`） |
+| 4 | 收尾 | 上手指南、使用手册、CHANGELOG、版本号、doc（加料的文档 `doc/continuation/spice.md` 1.22.0 已新写；`doc/continuation/continuation.md`、`doc/book/newbook.md`、`doc/planning/plan_prompts.md`） |
 
 每步做完都要用真模型在酒馆里走一遍。弹窗层没有单测。
