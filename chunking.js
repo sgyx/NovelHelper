@@ -64,22 +64,80 @@ const NON_STORY_RE = /^(?:后记|番外|外传|完本感言|完结感言|作者�
 
 const toHalf = text => text.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
 
+/**
+ * 同一章的标题去掉章号、空白和「【第一更！】」这类括号注，剩下的章名。比较「是不是又写了一遍同一章的标题」用。
+ * 只有章号没有章名（「第三章」）时返回空串。
+ */
+function chapterName(title) {
+    return toHalf(title)
+        .replace(/^(?:第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[卷集部篇][ \t\u3000]*)?第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[章回节]/, '')
+        .replace(/[【（(\[][^】）)\]]*[】）)\]]/g, '')
+        // 只留文字和数字：重写的那行标点常对不上（「再见小医仙.」「底牌，三色火莲！」和「底牌 三色火莲」）
+        .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+// 一章标题里「第几章」那一截，比较夹在中间的行用
+const NUMBER_PART_RE = /第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[章回节]/;
+
+// 夹在中间的重写行去掉章号和章名后最多还剩几个字（书名、「vip」这类）；正文里提到「第三章」的句子剩下的远比这多
+const TITLE_LINE_REST = 8;
+
+/**
+ * 夹在章节标题和它的重写行之间的那几行，是不是也只是在重写这一章的标题（「斗破苍穹  第三百零三章  加老的实力」这种带书名的）：
+ * 最多三行，每行写着同一个章号或同一个章名，去掉它们以后只剩几个字。有一行是正文就不算重复。
+ */
+function onlyTitleLines(gap, prev) {
+    const name = chapterName(prev.title);
+    const number = toHalf(prev.title).match(NUMBER_PART_RE)?.[0].replace(/\s+/g, '') ?? '';
+    const lines = gap.split('\n').map(line => line.trim()).filter(Boolean);
+    return lines.length <= 3 && lines.every(line => {
+        let plain = toHalf(line).replace(/[^\p{L}\p{N}]/gu, '');
+        const numberPlain = number.replace(/[^\p{L}\p{N}]/gu, '');
+        if (!(numberPlain && plain.includes(numberPlain)) && !(name && plain.includes(name))) return false;
+        if (numberPlain) plain = plain.replace(numberPlain, '');
+        if (name) plain = plain.replace(name, '');
+        return [...plain].length <= TITLE_LINE_REST;
+    });
+}
+
+/**
+ * 紧跟在上一个章节标题后面（中间只有空白）、说的又是同一章的那一行：网上下载的 txt 常在正文开头把章名再写一两遍
+ * （「第八百章 换丹集会【第一更！】」下面缩进着「第八百章 换丹集会」），不去掉的话一本 1600 多章的书认出 4000 多章，
+ * 按章号截、「最后几章」、切段的边界都跟着错（截到「第120章」会只截到它标题那一行）。
+ * 同一章：章号相同，或者章名相同（重写的那行章号偶尔写错，比如「第一千五百六十八章 搜寻」下面跟着「第一千五百章搜寻」）。
+ * 中间只能是空白，或者同样在重写这一章标题的短行（`onlyTitleLines`）；中间有正文、或者上一个是卷标题的都不算
+ * （「第一卷 xx」下面紧跟「第一章 xx」是正常的）。
+ */
+function repeatsPrevious(text, prev, chapter) {
+    if (!prev || prev.volume !== null || chapter.volume !== null) return false;
+    if (!onlyTitleLines(text.slice(prev.end, chapter.pos), prev)) return false;
+    if (chapter.number !== null && chapter.number === prev.number) return true;
+    const name = chapterName(chapter.title);
+    return Boolean(name) && name === chapterName(prev.title);
+}
+
 /** 章节标题的位置。认出来的不到 5 个就当作没有章节（免得把正文里偶然一句「第三章」当成分界）。 */
 export function findChapters(text) {
     const out = [];
+    // 上一个认出来的标题（含被当成重复跳过的那行）：连着重复两遍时，第三行要和第二行比空白
+    let prev = null;
     for (const m of text.matchAll(CHAPTER_RE)) {
         const title = m[1].trim();
         // 「第一卷 第三章 标题」一行既写卷又写章：算一章（卷号记在 inVolume），只有卷名的行才算卷标题。
         // 以前先认行首的「第N卷」，这种书整本一章都认不出来
         const chapter = toHalf(title).match(/^(?:第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[卷集部篇][ \t\u3000]*)?第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[章回节]/);
         const volume = chapter ? null : toHalf(title).match(/^第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[卷集部篇]/);
-        out.push({
+        const found = {
             pos: m.index,
             title,
             number: chapter ? parseNumber(chapter[2].replace(/万/g, '')) : null,
             volume: volume ? parseNumber(volume[1]) : null,
             inVolume: chapter?.[1] ? parseNumber(chapter[1]) : null,
-        });
+        };
+        const repeated = repeatsPrevious(text, prev, found);
+        // 跳过的那行也记成「上一个」（但比章号章名时仍用真正那一章的）：标题写三遍时第三行才能接着认出来
+        prev = repeated ? { ...prev, end: m.index + m[0].length } : { ...found, end: m.index + m[0].length };
+        if (!repeated) out.push(found);
     }
     return out.length >= 5 ? out : [];
 }
