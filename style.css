@@ -265,6 +265,14 @@
     display: block;
 }
 
+/* 勾选框和文字放一行：酒馆把复选框设成 display: grid（块级），上面那条 block 又压掉了酒馆 .checkbox_label 的 flex，
+   结果勾选框单独占一行、文字掉到下一行 */
+.novel-workflow-archive label.checkbox_label {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+}
+
 /* 只拉宽文本类输入框；复选框也套这条会变成整行的白条，单选框会被撑成一整行、圆点孤零零居中在选项上面。 */
 .novel-workflow-archive input:not([type="checkbox"]):not([type="radio"]),
 .novel-workflow-archive textarea {
