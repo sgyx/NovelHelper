@@ -18,8 +18,8 @@
     },
     {
       "file": "st_integration.md",
-      "summary": "st-api.js 兼容层（动态 import、缺失顶替、compatibilityProblems 自检）、支持的酒馆版本与老酒馆 /api/worldinfo/list 404 兜底、世界书直接读写后端后怎么刷新缓存、对话绑定、事件钩子、四个 setExtensionPrompt 注入键与 prompt-guard 兜底、跨 await 必须复核对话。",
-      "keywords": ["st-api.js", "compatibilityProblems", "missing", "METADATA_KEY", "worldRequest", "listBooksFromSettings", "readBook", "saveBookData", "worldInfoCache", "reloadWorldInfoEditor", "WORLDINFO_UPDATED", "bindBook", "activeBook", "assertSameChat", "assertWritingChat", "nameCurrentChat", "doNewChat", "hideChatMessageRange", "branchChat", "setExtensionPrompt", "INJECT_KEY", "PLAN_INJECT_KEY", "DRAFT_INJECT_KEY", "WB_INJECT_KEY", "ensureInjections", "CHAT_COMPLETION_PROMPT_READY", "mount", "refreshStatus", "1.13.2", "1.15.0", "1.19", "本卷世界书", "TauriTavern", "hostName", "listCharacterChats", "needsMetadataFallback"],
+      "summary": "st-api.js 兼容层（动态 import、缺失顶替、compatibilityProblems 自检）、支持的酒馆版本与老酒馆 /api/worldinfo/list 404 兜底、世界书直接读写后端后怎么刷新缓存、对话绑定、事件钩子、五个 setExtensionPrompt 注入键（含只给世界书扫描、不发给模型的 SCAN_INJECT_KEY）与 prompt-guard 兜底、跨 await 必须复核对话。",
+      "keywords": ["st-api.js", "compatibilityProblems", "missing", "METADATA_KEY", "worldRequest", "listBooksFromSettings", "readBook", "saveBookData", "worldInfoCache", "reloadWorldInfoEditor", "WORLDINFO_UPDATED", "bindBook", "activeBook", "assertSameChat", "assertWritingChat", "nameCurrentChat", "doNewChat", "hideChatMessageRange", "branchChat", "setExtensionPrompt", "INJECT_KEY", "PLAN_INJECT_KEY", "DRAFT_INJECT_KEY", "WB_INJECT_KEY", "SCAN_INJECT_KEY", "scanText", "世界书扫描", "ensureInjections", "CHAT_COMPLETION_PROMPT_READY", "mount", "refreshStatus", "1.13.2", "1.15.0", "1.19", "本卷世界书", "TauriTavern", "hostName", "listCharacterChats", "needsMetadataFallback"],
       "sections": [
         { "title": "关键文件", "about": "哪些文件负责和酒馆打交道" },
         { "title": "流程 / 调用链", "about": "启动挂载顺序、注册了哪些酒馆事件、各自做什么" },

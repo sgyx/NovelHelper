@@ -4,7 +4,7 @@
   "documents": [
     {
       "file": "volume_outline.md",
-      "summary": "开卷排纲指令怎么拼（本书设置、故事线、续写章号（含改写原作保留了前面一段的第一卷）、重写说明；1.21.0 起不再加【原作后文参考】标记）、parseOutline 认的章节卡格式、本卷数据存在 chat_metadata 的哪些字段、每次请求注入的「当前章节卡 + 后两章预告」、回退后重排与 mergeCards。",
+      "summary": "开卷排纲指令怎么拼（本书设置、故事线、续写章号（含改写原作保留了前面一段的第一卷）、重写说明；1.21.0 起不再加【原作后文参考】标记）、parseOutline 认的章节卡格式、本卷数据存在 chat_metadata 的哪些字段、每次请求注入的「当前章节卡 + 后两章预告」、只给世界书扫描的当前章节卡（scanText，1.22.2）、回退后重排与 mergeCards。",
       "keywords": [
         "parseOutline",
         "outlineText",
@@ -21,6 +21,8 @@
         "unfinalized",
         "VOLUME_KEY",
         "INJECT_KEY",
+        "SCAN_INJECT_KEY",
+        "scanText",
         "FIELDS",
         "HEAD_RE",
         "isCardHead",
@@ -52,7 +54,7 @@
         },
         {
           "title": "数据格式",
-          "about": "排纲回复里 parseOutline 认的确切写法（字段顺序、卡头误判防护、空行结束续写）；本卷数据 chat_metadata[VOLUME_KEY] 各字段；注入的位置、内容顺序与带什么不带什么；重排时 replanPrompt / mergeCards 的规则"
+          "about": "排纲回复里 parseOutline 认的确切写法（字段顺序、卡头误判防护、空行结束续写）；本卷数据 chat_metadata[VOLUME_KEY] 各字段；注入的位置、内容顺序与带什么不带什么；交给世界书扫描的那一份带什么不带什么；重排时 replanPrompt / mergeCards 的规则"
         },
         {
           "title": "不变量与易错点",

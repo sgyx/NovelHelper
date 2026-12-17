@@ -75,6 +75,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `book-workflow.js` 的 `createNovelBook` 给总纲设的字段 | `scanDepth: 1`、非常驻。改掉任何一项，写正文就会带上后续计划，模型提前写剧情 |
 | `outline-patch.js` 的 `headingNumber` / `HEAD_RE` / `META_RE` / `volumeLevel` | 认错一行卷标题，就切出假卷，之后按卷替换会把不该换的一起换掉，不报错。和卷标题同级、卷号后带空格的小节仍会被当成卷标题。改规则先拿真实总纲前后对比切分结果 |
 | `outline-patch.js` 的 `mergeOutline` / `mergePlanOutline` | 「已写完的卷一律不动」的唯一保证；末卷尾段（【暗线】【结局】，连同「第N卷之后：待定」）靠 `trailingBlockStart` 识别，漏认就静默丢 |
+| `volume.js` 的 `scanText` 和本卷注入的 `scan` 参数 | 本卷注入的 `scan` 必须是 `false`，要参与世界书扫描的只放 `scanText`（当前章节卡）。参与扫描的注入不受条目 `scanDepth` 限制：带出「【全书总纲】」就把后续计划发给写作模型；把故事线、正文要求放进去，里面提到的条目等于变成常驻 |
 | `volume.js` 的 `leadingChapter` | 拒绝规则防止「聊天被当成正文」。放宽后定稿会藏掉真正的正文；审稿、定稿、导出、查原文、隐藏都靠它认章 |
 | `volume.js` 的 `parseOutline` / `outlineText` | 必须能互相往返；字段顺序（重场在字数前）错了会静默串到别的卡 |
 | `volume.js` 的 `mergeCards` | `through` 必须传 `progressThrough`，只按已定稿算会丢掉写完没定稿的卡 |
@@ -95,7 +96,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 ## 当前进度
 
-- ✅ 当前版本 1.22.1（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 当前版本 1.22.2（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份
 - ✅ 续写已有小说、改写原作、查原文、轻量模式、世界书体检
 - ✅ 原作加料：1.22.0 重做成圈一段原文加料（整段返回补丁、逐条勾选、按意见重写、导出），见 `doc/continuation/spice.md`；只用假模型在本地走过，没用真模型

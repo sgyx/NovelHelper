@@ -2,7 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     parseNumber, chapterNumberIn, volumeNumberIn, leadingChapter, withChapterHeading, chapterReplyText, parseOutline, emptyVolume, readVolume, nextCard,
-    chapterLabel, formatCard, outlineText, injectionText, mergeCards, replanPrompt, VOLUME_KEY,
+    chapterLabel, formatCard, outlineText, injectionText, scanText, applyInjection, mergeCards, replanPrompt, VOLUME_KEY, INJECT_KEY, SCAN_INJECT_KEY,
 } from '../volume.js';
 
 // 照「开卷排纲」模板、带常见走样（Markdown 标题、加粗、全角冒号、加长字段名、旧模板的「重场与目标字数」）的排纲回复
@@ -341,6 +341,72 @@ describe('nextCard / chapterLabel / formatCard / outlineText', () => {
 
     test('没有目标时不输出目标行', () => {
         assert.ok(outlineText({ ...volume, goal: '' }).startsWith('第13章｜'));
+    });
+});
+
+describe('scanText：交给世界书扫描的只有当前章节卡', () => {
+    const base = { ...emptyVolume(), volume: 2, goal: '进入内门，苏晴登场', style: '多写赵乾', cards: [
+        { number: 1, title: '入门', carry: '无', must: '拜入青云宗', scene: '山门考核', words: 4000, end: '成为外门弟子', thread: '宗门线' },
+        { number: 2, title: '结怨', carry: '入门后', must: '与赵乾结怨', scene: '', words: null, end: '赵乾记恨' },
+    ] };
+
+    test('当前章的标题和各栏都在，后面的章、本卷目标、本卷写法不在', () => {
+        const text = scanText(base);
+        for (const part of ['入门', '拜入青云宗', '山门考核', '成为外门弟子', '宗门线']) assert.ok(text.includes(part), part);
+        for (const part of ['赵乾', '苏晴']) assert.ok(!text.includes(part), part);
+    });
+
+    test('不带「第N卷」：那是卷回顾条目的关键词', () => {
+        assert.ok(!scanText(base).includes('第2卷'));
+    });
+
+    test('进度往前走，换成下一张卡', () => {
+        const text = scanText({ ...base, archivedThrough: 1 });
+        assert.ok(text.includes('与赵乾结怨'));
+        assert.ok(!text.includes('拜入青云宗'));
+    });
+
+    test('写完没定稿的章也算走过了', () => {
+        assert.ok(scanText({ ...base, writtenThrough: 1 }).includes('与赵乾结怨'));
+    });
+
+    test('没有大纲、或大纲写完了：空', () => {
+        assert.equal(scanText(emptyVolume()), '');
+        assert.equal(scanText({ ...base, archivedThrough: 2 }), '');
+    });
+
+    test('卡里写了总纲的关键词也不带出去，免得把后续计划调给写作模型', () => {
+        const text = scanText({ ...base, cards: [{ ...base.cards[0], carry: '按【全书总纲】第二卷' }] });
+        assert.ok(!text.includes('【全书总纲】'));
+        assert.ok(text.includes('第二卷'));
+    });
+});
+
+describe('applyInjection：本卷注入和扫描用的那一份同进同退', () => {
+    const fakeContext = () => {
+        const calls = {};
+        return { calls, extensionSettings: {}, chatMetadata: {}, setExtensionPrompt: (key, ...rest) => { calls[key] = rest; } };
+    };
+    const volume = { ...emptyVolume(), volume: 2, cards: [
+        { number: 1, title: '入门', carry: '无', must: '拜入青云宗', scene: '', words: null, end: '成为外门弟子' },
+    ] };
+
+    test('有章节卡：本卷注入发给模型、不参与扫描；扫描那份不发给模型（位置 -1）、参与扫描', () => {
+        const context = fakeContext();
+        applyInjection(context, volume);
+        const [text, position, depth, scan] = context.calls[INJECT_KEY];
+        assert.ok(text.includes('拜入青云宗'));
+        assert.deepEqual([position, depth, scan], [1, 1, false]);
+        const [scanned, scanPosition, , scanFlag] = context.calls[SCAN_INJECT_KEY];
+        assert.equal(scanned, scanText(volume));
+        assert.equal(scanPosition, -1);
+        assert.equal(scanFlag, true);
+    });
+
+    test('大纲写完了：扫描那份清空', () => {
+        const context = fakeContext();
+        applyInjection(context, { ...volume, archivedThrough: 1 });
+        assert.equal(context.calls[SCAN_INJECT_KEY][0], '');
     });
 });
 

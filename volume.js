@@ -11,6 +11,8 @@ import { writeThreadsBlock } from './threads.js';
 
 export const VOLUME_KEY = 'novel_writing_workflow';
 export const INJECT_KEY = 'novel-writing-workflow-outline';
+// 只交给酒馆世界书扫描、不发给模型的那一份注入，见 scanText
+export const SCAN_INJECT_KEY = 'novel-writing-workflow-scan';
 const FIELDS = [
     ['承接', 'carry'],
     ['必达', 'must'],
@@ -583,6 +585,25 @@ export function setThreads(list) {
     threads = Array.isArray(list) ? list : [];
 }
 
+/**
+ * 交给酒馆世界书扫描的文字：只有当前这一章的章节卡。
+ *
+ * 为什么要单独一份：本卷注入（INJECT_KEY）不参与世界书扫描，酒馆只拿聊天里最近几条消息（上一章正文）去对关键词，
+ * 这一章才进场、上一章没出现的人就调不出人物条目，称呼、职务、关系全靠模型猜。
+ * 为什么不直接让本卷注入参与扫描：那一份里还有后两章预告、故事线和本书正文要求。预告里的人这一章不出场；
+ * 故事线和正文要求每章都一样，里面提到的条目会变成事实上的常驻，世界书越大每章带的无关条目越多。
+ *
+ * 总纲的关键词必须去掉：酒馆把参与扫描的注入拼给每一条条目去对，不看条目自己的 scanDepth，
+ * 章节卡里万一写了「【全书总纲】」，整份总纲（后面各卷的计划）就会发给写作模型。
+ * 章号那一行也不带：「第N卷第M章」里的「第N卷」是卷回顾条目的关键词，重写本卷时工作副本里留着本卷旧版的回顾，
+ * 带上就每章都把旧版剧情调出来。卡上别的栏写到「第7卷」是作者自己要提那一卷，照常让它触发。
+ */
+export function scanText(volume) {
+    const card = volume?.cards?.length ? nextCard(volume) : null;
+    if (!card) return '';
+    return [card.title, ...cardFields(card)].filter(Boolean).join('\n').split(OUTLINE_KEY).join('');
+}
+
 export function applyInjection(context, volume) {
     // getContext() 没有暴露这两个枚举，只能写数值：IN_CHAT = 1，SYSTEM = 0（见酒馆 script.js）。
     // 放在聊天记录倒数第 1 条之前（深度 1），离生成点近、模型最看得见；文本为空时等于撤掉注入。
@@ -593,6 +614,9 @@ export function applyInjection(context, volume) {
         getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '',
     ].filter(Boolean).join('\n\n');
     context.setExtensionPrompt(INJECT_KEY, injectionText(volume, extra, activeFactor(volume, lengthCalibrationOn(context))), 1, 1, false, 0);
+    // 位置 NONE = -1：酒馆按位置取注入拼请求时取不到它，所以不会发给模型；scan = true 让它参与世界书扫描。
+    // 和本卷注入放在同一处设：两份必须同进同退，否则换了对话还拿上一卷的章节卡调条目
+    context.setExtensionPrompt(SCAN_INJECT_KEY, scanText(volume), -1, 0, true, 0);
 }
 
 /**

@@ -1,6 +1,6 @@
 # 与酒馆（SillyTavern）的集成
 
-> 类别：architecture · 更新：2026-12-16 · 状态：已实现
+> 类别：architecture · 更新：2026-12-17 · 状态：已实现
 
 扩展完全跑在酒馆前端里，没有自己的后端：世界书、对话、设置都存在酒馆服务器上，模型请求也走酒馆。
 它用到的酒馆能力分三层：稳定的 `getContext()`、酒馆内部模块里的函数、酒馆后端的 HTTP 接口。
@@ -16,7 +16,7 @@
 | `snapshot.js` | 整本写回 `saveBookData`（写后端 + 塞缓存 + 刷编辑器 + 发 `WORLDINFO_UPDATED`）、新建书 `writeNewBook` |
 | `book-workflow.js` | 绑书 `bindBook`（写 `chat_metadata` 并回读确认）、建书 `createNovelBook`、对话改名 `nameCurrentChat` |
 | `volume.js` | 卷数据存 `chat_metadata[VOLUME_KEY]`；本卷注入 `applyInjection` |
-| `index.js` | 事件注册（`mount`）、四个扩展注入键的设置与撤销 |
+| `index.js` | 事件注册（`mount`）、五个扩展注入键的设置与撤销 |
 | `prompt-guard.js` | 预设缺 Main Prompt 时把 IN_PROMPT 注入补回请求 |
 | `usage.js` | 监听正文生成事件记用量（`watchMainUsage`） |
 
@@ -162,6 +162,22 @@ POST `/api/settings/get`，取 `world_names` 拼成和 `/list` 一样的形状 `
 | `PLAN_INJECT_KEY`（`index.js`） | `novel-writing-workflow-plan` | IN_CHAT，深度 1 | 规划讨论用的全书总纲与退役名单 |
 | `DRAFT_INJECT_KEY`（`index.js`） | `novel-writing-workflow-draft` | IN_PROMPT | 导入大纲的底稿（建书前才带） |
 | `WB_INJECT_KEY`（`index.js`） | `novel-writing-workflow-worldbook` | IN_PROMPT | 用现成世界书开书时按讨论挑的原书设定（建书前才带） |
+| `SCAN_INJECT_KEY`（`volume.js`，1.22.2） | `novel-writing-workflow-scan` | NONE（-1），`scan = true` | 当前章节卡（`scanText`）。**不发给模型，只给世界书扫描用** |
+
+前四个键的第五个参数 `scan` 都是 `false`：不参与世界书扫描。只有 `SCAN_INJECT_KEY` 是 `true`。
+
+#### 只给世界书扫描的那一份（`SCAN_INJECT_KEY`）
+
+酒馆扫世界书时（酒馆自己的世界书脚本里的 `checkWorldInfo`）把所有 `scan` 为真的注入取出来（`getExtensionPromptByName`，不看位置），
+拼在扫描文本后面（`WorldInfoBuffer.get` 里的 `#injectBuffer`）；拼请求时按位置取注入（`getExtensionPrompt` 的 `x.position == position`，
+聊天补全另认 IN_PROMPT / BEFORE_PROMPT），位置 NONE（-1）哪一路都取不到。所以「位置 -1 + scan 为真」= 只参与扫描、不进请求。
+对照过 1.13.2、1.14.0、1.19.0 三版源码，写法一样；2026-12-17 在本地 1.19.0 里用 `checkWorldInfo` 干跑和 `generate` 干跑实测过。
+
+- 为什么要有：本卷注入不参与扫描，酒馆只扫聊天里最近几条消息（上一章正文），这一章才进场的人调不出条目。
+- 为什么不把本卷注入的 `scan` 直接改成真：那一份里有后两章预告、故事线、本书正文要求。后两样每章都一样，参与扫描等于把里面提到的条目变成常驻。
+- **扫描文本拼给每一条条目，不看条目自己的 `scanDepth`**：总纲靠 `scanDepth: 1` 只在排纲指令里被调出，这道闸对参与扫描的注入不起作用，
+  所以 `scanText` 要去掉 `OUTLINE_KEY`；也不带章号行里的「第N卷」（卷回顾的关键词）。
+- 后台任务走 `generateRaw` / 连接配置，不扫世界书，不受这一份影响。
 
 文本为空即撤掉注入。底稿和原书设定放 IN_PROMPT 而不是 IN_CHAT：它们是背景资料；IN_CHAT 会变成聊天记录的一条，讨论长了按预算从最早的消息裁，最先被裁的就是它。
 

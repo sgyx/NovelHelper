@@ -22,6 +22,9 @@
 
 10. `volume-close.js` 的 `applyClose` 新建「前情提要」「核心设定」时没设 `ignoreBudget`，和 `constants.js` 注释「建的时候都设成不受预算限制」不一致。老书目前只能靠体检的 `protectKeyEntries` 补。
 11. `createNovelBook` 建的人物条目不设 `preventRecursion`，定稿时新建的会设。
+    补充（2026-12-17）：核心设定也不设。酒馆开着递归扫描时，核心设定 → 建书时的人物条目 → 再下一层，实测一本 503 条的书每章带约 150 条、5 万字；
+    1.22.2 之前这条递归链碰巧兜住了「这一章才进场的人调不出条目」。1.22.2 让当前章节卡参与扫描后，是否该把核心设定和建书时的人物条目也设成 `preventRecursion`（新书）、
+    体检里给老书补上，等作者在真书上试过再定。
 12. `discussion.js` 的 `futurePlan` 去前缀用 `.replace(OUTLINE_PREFIX, '')`，而 `stripOutlinePrefix` 只认开头，两处口径不同。
 13. 轻量审稿换成了 `LIGHT_REVIEW_INSTRUCTIONS`，但 `runTask` 的 `format` 仍是剧情模式那句（「必查项在前」）。
 14. `parseOutline` 认【暂留】但不保存，保存大纲后这一栏就丢了（注释说只是防止它被拼进第 1 章）。
@@ -39,8 +42,10 @@
 
 ## 没核实的酒馆行为
 
-26. `scanDepth: 1` 是不是「只扫最新一条消息」：按字段含义和代码注释写的，没对照酒馆源码。
-27. `setExtensionPrompt` 各注入键的位置和深度参数在酒馆里的具体含义。
+37. 1.22.2 的扫描注入（位置 -1 + `scan`）没在 TauriTavern 里跑过；也没在作者的云酒馆和真实世界书上验证「关掉递归后人物条目带得全不全」。
+
+26. （已核实，2026-12-17）`scanDepth: 1` 是「只扫最新一条消息」：对照 1.13.2 / 1.14.0 / 1.19.0 的 `WorldInfoBuffer.get`。但 `scan` 为真的扩展注入和递归内容不受它限制，见 `doc/architecture/st_integration.md`。
+27. `setExtensionPrompt` 各注入键的位置和深度参数在酒馆里的具体含义。（位置 NONE = -1 不进请求、`scan` 参数的含义已核实，同上；IN_CHAT 的深度没逐行核对。）
 28. TauriTavern（2.5.1）：1.13.3 的对话元数据补读按源码核对过、有单测；2026-12-14 在本地 1.19.0 酒馆里改写 fetch 剥掉列表元数据模拟过（整本备份、总览读各卷、两个角色 63 个对话的元数据与原版逐项一致），但没在真的 TauriTavern 里做过「整本备份 → 恢复」；`copyInUse` 只核对了输入一致，没造残留副本实跑。
 29. TauriTavern 手机端：生成请求由原生层托管，但自动写本卷两次请求之间的等待在 WebView 里；`keepalive.js` 的无声音频是按 Chrome 调的，在安卓 WebView / iOS WKWebView 里能不能防冻结没验证。
 

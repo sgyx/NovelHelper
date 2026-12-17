@@ -1,6 +1,6 @@
 # 开卷排纲与本卷大纲
 
-> 类别：volume · 更新：2026-12-16 · 状态：已实现
+> 类别：volume · 更新：2026-12-17 · 状态：已实现
 
 一卷 = 一个酒馆对话。开卷时插件往输入框插一条「开卷排纲」指令，模型在聊天里按固定格式排出本卷目标、写法、安排和逐章的章节卡；
 作者点「本卷大纲」保存后，插件把章节卡解析成结构化数据存进**这个卷对话自己的 `chat_metadata`**，之后每次请求都自动注入
@@ -13,7 +13,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `volume.js` | 本卷数据的读写（`readVolume` / `writeVolume` / `emptyVolume`）、排纲回复解析（`parseOutline`）、章节卡格式化（`formatCard` / `outlineText`）、注入（`injectionText` / `applyInjection`）、重排（`replanPrompt` / `mergeCards`） |
+| `volume.js` | 本卷数据的读写（`readVolume` / `writeVolume` / `emptyVolume`）、排纲回复解析（`parseOutline`）、章节卡格式化（`formatCard` / `outlineText`）、注入（`injectionText` / `applyInjection`）、交给世界书扫描的章节卡（`scanText`）、重排（`replanPrompt` / `mergeCards`） |
 | `index.js` | 「开卷排纲」模板 `templates['开卷排纲']`、`outlineBase`、`outlineTemplate`（拼本书设置和故事线）、`replanTemplate`、`computeNext`（「下一步」按钮） |
 | `dialogs.js` | `showOutlineDialog`（「本卷大纲」弹窗）、`findOutlineReply` / `findReplanReply`、`mergedOutline` |
 | `book-rules.js` | `withPlanRules`（【本书定位】【本书排纲要求】插进排纲指令）、`writeRulesBlock`（写正文注入的【本书正文要求】） |
@@ -132,6 +132,20 @@
 
 本书正文要求和故事线存在世界书里、读要异步，而注入要在切对话那一刻同步设好，所以由面板刷新读到后存进模块变量（`setWriteRules` / `setThreads`），换书先清空。
 
+### 世界书扫描：`scanText`（1.22.2）
+
+`applyInjection` 同时设第二个键 `setExtensionPrompt(SCAN_INJECT_KEY, scanText(volume), -1, 0, true, 0)`：位置 NONE（-1）不发给模型，`scan = true` 让酒馆扫世界书时带上它。
+机制和酒馆源码依据见 `doc/architecture/st_integration.md`「只给世界书扫描的那一份」。
+
+`scanText(volume)` = 当前章节卡（`nextCard`）的章名 + `cardFields`（承接、必达、重场、字数、收章、线索），没有卡或卡写完了返回空串。和注入的卡不同的地方：
+
+- 不带章号行：`chapterLabel` 的「第N卷」是卷回顾条目的关键词，重写本卷时工作副本里留着本卷旧版的回顾，带上就每章调出旧版剧情。
+- 去掉 `OUTLINE_KEY`：参与扫描的注入不受条目 `scanDepth` 限制，卡里写了「【全书总纲】」会把整份总纲发给写作模型。
+- 不带本卷目标、本卷写法、后两章预告、故事线、本书正文要求：这些每章都一样或属于后面的章，参与扫描会把无关条目变成常驻。
+- 字数用卡上的原数，不打校准折扣（只用来对关键词，数字无所谓）。
+
+两个键必须同进同退：`index.js` 的 `refreshStatus` 在没有写作对话时两个一起清空。
+
 ### 重排
 
 `replanPrompt(volume, from)`：带 `OUTLINE_KEY`（让总纲条目被调出），列本卷 `startedThrough < 章号 < from` 的已定稿摘要（没摘要用必达），附原本卷目标、原本卷安排，
@@ -143,13 +157,14 @@
 - `FIELDS` 顺序（重场在字数前）、`isCardHead` 的前看、空行结束续写，改了都会静默把字段串到别的卡上。守护：`tests/volume.test.js` 的 `parseOutline` 与「本卷写法与本卷安排」组。
 - `outlineText` 和 `parseOutline` 必须能往返（弹窗是「格式化 → 作者改 → 再解析」）。改格式要两边一起改。守护：「outlineText 写回排纲格式，parseOutline 能原样读回」「往返不丢写法和安排」。
 - 本卷安排不注入正文。守护：「本卷写法每章都注入，本卷安排不注入」。
+- 本卷注入（`INJECT_KEY`）的 `scan` 必须是 `false`，要参与世界书扫描的内容只放进 `scanText`；`scanText` 不能带出 `OUTLINE_KEY` 和「第N卷」。守护：`scanText` 组和「applyInjection：本卷注入和扫描用的那一份同进同退」。
 - 上一卷结尾按 `startedThrough` 比，不是按 0。守护：「上一卷结尾只在本卷还没定稿时注入（续写卷按开卷进度算）」。
 - 排纲模板里的字段名（承接、必达、重场、字数、收章、线索）、栏名（【本卷目标】【本卷写法】【本卷安排】【暂留】）、填写栏（【卷号】【本卷章数】【本卷主线或调整】）被解析器、`outlineBase` 的字符串替换（`'\n【本卷主线或调整】\n'`、`'【卷号】'`）共同依赖，改名要全局 grep。
 - 排纲回复的开头也可能是「第N章」：`latestChapterReply`、`chapterTexts` 都先用 `parseOutline(text).cards.length` 排除排纲回复；`leadingChapter` 排除「第N章｜」开头的卡头行。
 
 ## 相关单测
 
-- `tests/volume.test.js`：`parseNumber`、`chapterNumberIn` / `volumeNumberIn`、`parseOutline`（Markdown、加长字段名、旧模板、空行、无必达、重复章号、中文章号、逐条重场）、`readVolume` 容错、`formatCard` / `outlineText`、`injectionText`、`mergeCards`、`replanPrompt`、本卷写法与安排。
+- `tests/volume.test.js`：`parseNumber`、`chapterNumberIn` / `volumeNumberIn`、`parseOutline`（Markdown、加长字段名、旧模板、空行、无必达、重复章号、中文章号、逐条重场）、`readVolume` 容错、`formatCard` / `outlineText`、`injectionText`、`scanText`、`applyInjection`（两个注入键的位置和 scan）、`mergeCards`、`replanPrompt`、本卷写法与安排。
 - `tests/finalize-batch.test.js`：`progressThrough` / `nextCard` / `unfinalized` 与注入里的「写完没定稿」说明。
 - `tests/book-rules.test.js`：`withPlanRules` 插入位置、`writeRulesBlock`。
 - `tests/threads.test.js`：故事线的排纲块与写正文块。

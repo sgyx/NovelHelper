@@ -40,7 +40,7 @@ import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    DISCARDED_FLAG, INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withChapterHeading, withLengthSamples, writeVolume,
+    DISCARDED_FLAG, INJECT_KEY, SCAN_INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withChapterHeading, withLengthSamples, writeVolume,
 } from './volume.js';
 import { activeFactor, needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
@@ -537,6 +537,7 @@ async function refreshStatusOnce({ readState }) {
         lightBook = '';
         setBookMode();
         getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
+        getContext().setExtensionPrompt(SCAN_INJECT_KEY, '', -1, 0);
         getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
         planInjectChat = '';
         getContext().setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);

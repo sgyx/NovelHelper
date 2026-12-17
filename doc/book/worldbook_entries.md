@@ -1,6 +1,6 @@
 # 作品世界书的条目组成
 
-> 类别：book · 更新：2026-12-16 · 状态：已实现
+> 类别：book · 更新：2026-12-17 · 状态：已实现
 
 插件把一本小说的全部「长期记忆」放在酒馆的一本世界书（作品世界书）里，靠条目名（`comment`）、
 关键词（`key`）、是否常驻（`constant`）、是否停用（`disable`）四个字段区分条目的用途。
@@ -68,6 +68,8 @@
   `scanDepth: 1, preventRecursion: true, excludeRecursion: true`（`createNovelBook`；续写那边是 `continuation.js` 的 `fillOutlineEntry`，字段一致且显式带 `ignoreBudget`）。
 - `scanDepth: 1` 让酒馆只扫最新一条消息：开卷排纲模板（`index.js` 的 `'开卷排纲'`）、回退重排（`volume.js` 的 `replanPrompt`）
   都以 `OUTLINE_KEY` 开头，总纲只在这几次被调出。写正文时不调出 —— 总纲是未来计划，写正文的模型看到会提前写。
+  （对照酒馆源码：`WorldInfoBuffer.get` 用 `entry.scanDepth` 取最近几条消息，1 就是最新一条。但 `scan` 为真的扩展注入和递归内容另外拼在后面，
+  不受 `scanDepth` 限制 —— 所以总纲还设了 `excludeRecursion`，`volume.js` 的 `scanText` 要去掉 `OUTLINE_KEY`。）
 - 正文固定以 `OUTLINE_PREFIX` 开头：
   `【未来剧情规划】以下为作者确认的大纲，涉及的后续剧情按计划处理。\n`，提醒模型这是计划不是事实。
   插件读总纲给模型改写之前先 `stripOutlinePrefix` 去掉（只认开头），写回时再加上（`applyClose`、`proposedEntries`）。
@@ -105,6 +107,9 @@
   关键词写成字符串时按 `、,，;；/` 和空白拆开（`keywordList`）。字段 `constant: false, position: 1, addMemo: true, matchWholeWords: false`。
 - 定稿新建（`applyLoreChanges`）额外设 `preventRecursion: true`：人物条目里常提到别的人名，开递归会连锁触发一串条目。
   建书时 `createNovelBook` 不设这一项。
+- 写正文时怎么被调出：酒馆扫聊天里最近几条消息（上一章正文、写本章指令）；1.22.2 起还扫当前章节卡（`volume.js` 的 `scanText`，
+  见 `doc/volume/volume_outline.md`「世界书扫描」）。核心设定常驻且没设 `preventRecursion`，酒馆开着递归扫描时，它提到的名字会连带调出一批条目，
+  建书时的人物条目再往下调一层（一本五百条的真实世界书实测每章约 150 条、5 万字）。
 - 内容约定（`LORE_RULE` / `LORE_INSTRUCTIONS`）：只写登场时就成立、会持续一段时间的设定，`ENTRY_LIMIT = 300` 字以内；
   称呼单写一行，例：`称呼：对某人，人前叫『师尊』，私下叫名字，亲密时叫『夫君』`，旧叫法删掉。
   人物之后会经历什么不进条目、进总纲对应的卷：条目写正文时会被调出，写进去模型会提前暗示。
