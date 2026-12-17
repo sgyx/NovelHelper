@@ -1,7 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    parseNumber, chapterNumberIn, volumeNumberIn, leadingChapter, parseOutline, emptyVolume, readVolume, nextCard,
+    parseNumber, chapterNumberIn, volumeNumberIn, leadingChapter, withChapterHeading, chapterReplyText, parseOutline, emptyVolume, readVolume, nextCard,
     chapterLabel, formatCard, outlineText, injectionText, mergeCards, replanPrompt, VOLUME_KEY,
 } from '../volume.js';
 
@@ -97,6 +97,105 @@ describe('leadingChapter', () => {
         assert.equal(leadingChapter('## 第七章：你是谁？\n正文'), 7);
         assert.equal(leadingChapter('第7章 来了！\n正文'), 7);
         assert.equal(leadingChapter('第7章中秋\n正文'), 7);
+    });
+
+    test('空行和分隔线不算进前三行', () => {
+        assert.equal(leadingChapter('好的，下面是正文：\n\n---\n\n第1章 初见\n正文'), 1);
+        assert.equal(leadingChapter('一\n***\n二\n\n===\n第5章 初战'), 5);
+        assert.equal(leadingChapter('一\n---\n二\n三\n第5章 初战'), null);
+    });
+
+    test('括号包着的标题', () => {
+        assert.equal(leadingChapter('【第1章】初见\n正文'), 1);
+        assert.equal(leadingChapter('【第一章 初见】\n正文'), 1);
+        assert.equal(leadingChapter('「第3章」\n正文'), 3);
+        assert.equal(leadingChapter('**《第二卷第7章 归来》**\n正文'), 7);
+        assert.equal(leadingChapter('【第7章】你是谁？\n正文'), 7);
+    });
+
+    test('括号后面照样拦聊天和章节卡', () => {
+        assert.equal(leadingChapter('【第7章】的节奏有点赶'), null);
+        assert.equal(leadingChapter('【第13章】｜大比开幕\n承接｜…'), null);
+        assert.equal(leadingChapter('【第13章｜大比开幕】'), null);
+    });
+});
+
+describe('leadingChapter：预设前缀', () => {
+    test('只有标签的行、代码块里的状态栏不算行', () => {
+        assert.equal(leadingChapter('<status>\n</status>\n<br>\n第2章 夜雨\n正文'), 2);
+        assert.equal(leadingChapter('```\n时间：子时\n地点：客栈\n心情：低落\n```\n第2章 夜雨\n正文'), 2);
+    });
+
+    test('前缀里的文字还是算行：严格规则下照旧只看前三行', () => {
+        assert.equal(leadingChapter('时间：子时\n地点：客栈\n心情：低落\n第2章 夜雨'), null);
+        assert.equal(leadingChapter('<系统提示>\n一\n二\n第2章 夜雨'), null);
+    });
+});
+
+describe('chapterReplyText：写正文指令的回复放宽着认', () => {
+    const ask = '按【本卷大纲·写作进度】里的当前章节卡写第7章 夜探。按因果顺序完成必达事件。第一行写章号与章名作为标题，之后只输出正文。';
+    const hooked = ask.replace('之后只输出正文。', '之后输出正文；正文全部写完后，再按【定稿资料】的要求附在最后。');
+    const body = '　　夜色很深，林远翻过院墙。'.repeat(20);
+    const statusBar = '时间：子时\n地点：客栈后院\n天气：小雨\n心情：紧张\nHP：100';
+
+    test('标题前的预设前缀去掉，第一行就是标题', () => {
+        const fixed = chapterReplyText(`${statusBar}\n\n第7章 夜探\n${body}`, ask);
+        assert.equal(fixed, `第7章 夜探\n${body}`);
+        assert.equal(leadingChapter(fixed), 7);
+        assert.equal(leadingChapter(chapterReplyText(`${statusBar}\n\n第7章 夜探\n${body}`, hooked)), 7);
+    });
+
+    test('标题规则放宽：带句号、和第一句写在一行也认', () => {
+        const fixed = chapterReplyText(`${statusBar}\n第七章 夜探。他翻过院墙，雨落在瓦上！\n${body}`, ask);
+        assert.equal(leadingChapter(fixed), 7);
+        assert.match(fixed, /^第7章\n\n第七章 夜探。/);
+    });
+
+    test('没写标题、正文够长：按指令里的章号补；太短（拒绝、报错）不补', () => {
+        assert.equal(chapterReplyText(`\n${body}`, ask), `第7章\n\n${body}`);
+        assert.equal(chapterReplyText(body, ask.replace('第7章 夜探', '第2卷第7章 夜探')).split('\n')[0], '第2卷第7章');
+        assert.equal(chapterReplyText('抱歉，这个请求我无法完成。', ask), '抱歉，这个请求我无法完成。');
+    });
+
+    test('按意见修改只说「本章」：用指令之前那一章的章号', () => {
+        const revise = '按下面的审稿意见修改本章。和第5章的设定对不上的地方改掉。第一行写章号与章名作为标题，之后只输出修改后的完整正文。';
+        assert.equal(chapterReplyText(body, revise, () => 7).split('\n')[0], '第7章');
+        assert.equal(chapterReplyText(body, revise, null), body);
+    });
+
+    test('压缩、扩写指令第一句写着章号', () => {
+        const compress = '把上面的第7章 夜探压缩到约3000字（2700～3300字，现在约4000字）。删减顺序……第一行写章号与章名作为标题，之后只输出压缩后的完整正文。';
+        assert.equal(chapterReplyText(body, compress).split('\n')[0], '第7章');
+    });
+
+    test('不是写正文指令的回复不动：聊天和审稿照旧严格认', () => {
+        const chat = `${statusBar}\n第7章 节奏偏快，打斗拆开\n${body}`;
+        assert.equal(chapterReplyText(chat, '第7章写得怎么样？'), chat);
+        assert.equal(chapterReplyText(body, null), body);
+    });
+
+    test('前缀比正文还长就不当前缀；第一个像标题的行在聊这一章就不往下找', () => {
+        const long = `${'很长的一段话。\n'.repeat(10)}第7章 夜探\n短`;
+        assert.equal(leadingChapter(chapterReplyText(long, ask)), null);
+        const talk = `第7章的节奏我调了一下：\n${body}`;
+        assert.equal(chapterReplyText(talk, ask).split('\n')[0], '第7章');
+    });
+});
+
+describe('withChapterHeading', () => {
+    test('没有标题就加在最前面，只去开头空行、保留全角缩进', () => {
+        const fixed = withChapterHeading('\n\n　　夜色很深。\n他走了。', '第1章 初见');
+        assert.equal(fixed, '第1章 初见\n\n　　夜色很深。\n他走了。');
+        assert.equal(leadingChapter(fixed), 1);
+    });
+
+    test('开场白在前也能认出', () => {
+        assert.equal(leadingChapter(withChapterHeading('好的，这就开始写。\n\n夜色很深。', '第1章')), 1);
+    });
+
+    test('章号写错的标题换掉，不留两行标题', () => {
+        assert.equal(withChapterHeading('第2章 初见\n\n正文', '第1章 初见'), '第1章 初见\n\n正文');
+        assert.equal(withChapterHeading('<状态栏>\n\n## 第2章 初见\n正文', '第1章 初见'), '<状态栏>\n\n第1章 初见\n正文');
     });
 });
 

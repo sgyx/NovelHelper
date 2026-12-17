@@ -4,12 +4,12 @@
   "documents": [
     {
       "file": "light_mode.md",
-      "summary": "轻量模式的书级 / 对话级两个标记、轻量开书建哪些条目、lightStage 的「下一步」状态机、排一批与整理并排下一批（剧情状态四栏 + 看点记录）、〔看点〕条目格式、换段、升级成剧情模式。",
-      "keywords": ["light.js", "light-dialogs.js", "LOOKS_TITLE", "〔看点〕", "PERSONA_TITLE", "人设", "LIGHT_MODE", "BATCH_SIZE", "SEGMENT_CHAPTERS", "lightStage", "lightBookEntries", "batchPrompt", "tidyInstructions", "parseTidy", "markWants", "parseLooks", "formatLooks", "applyLooks", "wantsFromText", "batchChapters", "stateContent", "LIGHT_REVIEW_INSTRUCTIONS", "UPGRADE_INSTRUCTIONS", "showLightBookDialog", "showTidyDialog", "showLooksDialog", "showUpgradeDialog", "assertFreshChat", "isLightChat", "isLight", "lightNext", "markDone", "arrangeBatch", "openNextSegment", "tidiedThrough", "startedThrough", "replanFrom", "轻量开书", "排一批", "保存这批章节卡", "整理并排下一批", "跳过，直接排下一批", "开新对话接着写", "看点", "升级成剧情模式", "第N段", "已用的花样", "人物现状"],
+      "summary": "轻量模式的书级 / 对话级两个标记、轻量开书建哪些条目、lightStage 的「下一步」状态机、认不出章号时的手动记为写完、排一批与整理并排下一批（剧情状态四栏 + 看点记录）、〔看点〕条目格式、换段、升级成剧情模式。",
+      "keywords": ["light.js", "light-dialogs.js", "LOOKS_TITLE", "〔看点〕", "PERSONA_TITLE", "人设", "LIGHT_MODE", "BATCH_SIZE", "SEGMENT_CHAPTERS", "lightStage", "lightBookEntries", "batchPrompt", "tidyInstructions", "parseTidy", "markWants", "parseLooks", "formatLooks", "applyLooks", "wantsFromText", "batchChapters", "markDoneTarget", "showMarkDoneDialog", "markDoneManual", "addChapterHeading", "withChapterHeading", "记为写完", "stateContent", "LIGHT_REVIEW_INSTRUCTIONS", "UPGRADE_INSTRUCTIONS", "showLightBookDialog", "showTidyDialog", "showLooksDialog", "showUpgradeDialog", "assertFreshChat", "isLightChat", "isLight", "lightNext", "markDone", "arrangeBatch", "openNextSegment", "tidiedThrough", "startedThrough", "replanFrom", "轻量开书", "排一批", "保存这批章节卡", "整理并排下一批", "跳过，直接排下一批", "开新对话接着写", "看点", "升级成剧情模式", "第N段", "已用的花样", "人物现状"],
       "sections": [
         { "title": "关键文件", "about": "轻量模式涉及的逻辑、弹窗和接线文件" },
         { "title": "两个「轻量」标记：书级和对话级", "about": "本书设置【模式】轻量与 volume.light 各管什么" },
-        { "title": "流程 / 调用链", "about": "轻量开书、lightStage 状态机、整理并排下一批、换段、升级成剧情模式的完整调用" },
+        { "title": "流程 / 调用链", "about": "轻量开书、lightStage 状态机、手动记为写完、整理并排下一批、换段、升级成剧情模式的完整调用" },
         { "title": "数据格式", "about": "〔看点〕条目格式、人物现状与用过的花样存在哪、整理回复解析、markWants、排一批指令格式" },
         { "title": "核心设计（为什么这样做）", "about": "批大小与换段章数的取舍、轻量审稿、自动写作、面板按钮显示" },
         { "title": "不变量与易错点", "about": "进度靠 markDone、跳过也前移 tidiedThrough、看点必须停用、宽匹配、升级只改当前对话" },

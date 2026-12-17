@@ -12,7 +12,7 @@
 // 所以世界书里多两样：常驻的「人设」条目（每章都带），和停用的「〔看点〕」条目（想看的清单 + 已经用过的花样，排每一批时带上）。
 //
 // 纯逻辑，不碰酒馆接口，方便单独测试。
-import { nextCard } from './volume.js';
+import { isDiscarded, leadingChapter, nextCard, parseOutline } from './volume.js';
 import { STATE_TITLE } from './constants.js';
 import { findMark } from './endmark.js';
 
@@ -228,6 +228,26 @@ export function batchChapters(chat, from, to, chapterOf, textOf) {
         if (number !== null && number >= from && number <= to) chapters.set(number, text);
     }
     return [...chapters.entries()].sort((a, b) => a[0] - b[0]).map(([number, text]) => ({ number, text }));
+}
+
+/**
+ * 手动「记为写完」时认哪条回复是第 number 章：{ index, text, found, matches }，聊天里没有 AI 回复返回 null。
+ * - 有开头认得出是第 number 章的回复，就是它（matches: true，不用改消息）；
+ * - 否则取最近一条 AI 回复（found 是它开头认出的章号或 null），由作者确认后补上章号标题。
+ * 排卡回复、隐藏（is_system）和回退作废的消息都跳过：它们不会是刚写的正文。
+ */
+export function markDoneTarget(chat, number, textOf) {
+    let latest = null;
+    for (let index = (chat ?? []).length - 1; index >= 0; index--) {
+        const message = chat[index];
+        if (message.is_user || message.is_system || isDiscarded(message)) continue;
+        const text = String(textOf(message) ?? '');
+        if (!text.trim() || parseOutline(text).cards.length) continue;
+        const found = leadingChapter(text);
+        if (found === number) return { index, text, found, matches: true };
+        latest ??= { index, text, found, matches: false };
+    }
+    return latest;
 }
 
 /** 轻量模式的审稿：不查因果和泄露（没有总纲），查看点写没写足、和已用花样重不重复、人设崩没崩 */

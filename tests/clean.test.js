@@ -107,4 +107,28 @@ describe('textfilter（没有正则引擎）', () => {
         assert.equal(latestChapterReply(context(chat), 9), null);
         assert.equal(latestChapterReply(context([])), null);
     });
+
+    test('回写正文指令的回复：标题前的预设前缀、没写标题都能认，聊天回复不受影响', () => {
+        const ask = '按【本卷大纲·写作进度】里的当前章节卡写第3章 雨夜。第一行写章号与章名作为标题，之后只输出正文。';
+        const body = '　　雨下了一整夜。'.repeat(30);
+        const chat = [
+            { mes: `第2章 旧事\n${body}` },
+            { is_user: true, mes: ask },
+            { mes: `<span>时间：子时</span>\n<span>地点：客栈</span>\n<span>天气：雨</span>\n<span>好感：60</span>\n\n第3章 雨夜\n${body}` },
+        ];
+        assert.equal(messageText(context(chat), chat[2]), `第3章 雨夜\n${body}`);
+        assert.equal(latestChapterReply(context(chat)).number, 3);
+        chat[2] = { mes: body };
+        assert.equal(latestChapterReply(context(chat)).number, 3);
+        // 指令和回复都被定稿隐藏了也照样认
+        chat[1] = { ...chat[1], is_system: true };
+        assert.equal(latestChapterReply(context(chat)).number, 3);
+        // 之后聊一句，回复不是正文：不认，最近一章还是第 3 章
+        chat.push({ is_user: true, mes: '第3章写得怎么样？' }, { mes: '第3章写得不错，建议把雨夜那段写细。' });
+        assert.equal(latestChapterReply(context(chat)).index, 2);
+        // 按意见修改：指令只说「本章」，按指令之前那一章算
+        chat.push({ is_user: true, mes: '按下面的审稿意见修改本章。第一行写章号与章名作为标题，之后只输出修改后的完整正文。' }, { mes: body });
+        assert.equal(latestChapterReply(context(chat)).index, 6);
+        assert.equal(latestChapterReply(context(chat)).number, 3);
+    });
 });

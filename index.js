@@ -32,15 +32,15 @@ import { draftInjection, readRevision } from './draft.js';
 import { ensureInjections } from './prompt-guard.js';
 import { askAdaptSource, showDraftDialog } from './draft-dialog.js';
 import { showSpiceDialog } from './spice-dialog.js';
-import { BATCH_SIZE, batchPrompt, lightStage, readLooks } from './light.js';
-import { assertFreshChat, showLightBookDialog, showLooksDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
+import { BATCH_SIZE, batchPrompt, lightStage, markDoneTarget, readLooks } from './light.js';
+import { assertFreshChat, showLightBookDialog, showLooksDialog, showMarkDoneDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
 import { showSourceUpdateDialog, showWorldbookCheckDialog } from './wb-check-dialog.js';
 import { applyInPlace, applySourceUpdate, discussionContext, protectKeyEntries, readFromBook } from './wb-check.js';
 import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    DISCARDED_FLAG, INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withLengthSamples, writeVolume,
+    DISCARDED_FLAG, INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withChapterHeading, withLengthSamples, writeVolume,
 } from './volume.js';
 import { activeFactor, needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
@@ -462,7 +462,7 @@ function lightNext(context, volume) {
     const card = nextCard(volume);
     switch (stage) {
         case 'write':
-            return { label: `写第${card.number}章`, desc: '插入写本章的指令，确认后发送', icon: 'fa-feather-pointed', action: writeChapter };
+            return { label: `写第${card.number}章`, desc: '插入写本章的指令，确认后发送；已经写好了按钮还没变（回复开头认不出章号），点面板里的「记为写完」', icon: 'fa-feather-pointed', action: writeChapter };
         case 'markAndWrite': {
             const following = volume.cards.find(item => item.number > card.number);
             return { label: `写第${following.number}章`, desc: `第 ${card.number} 章写好了：记为写完，插入下一章的指令。想改这一章就先改，改好再点`, icon: 'fa-feather-pointed', action: () => markAndWrite(card.number) };
@@ -844,6 +844,64 @@ async function markDone(number) {
         await writeVolume(context, next);
         applyInjection(context, next);
     }
+}
+
+/**
+ * 面板「记为写完」：回复开头认不出章号时「下一步」一直停在「写第N章」，进度推不动，这里让作者手动推。
+ * 认不出时顺手补上章号标题：整理、导出、查原文都靠正文开头认章，只推进度的话这一章的正文还是找不到。
+ */
+async function markDoneManual() {
+    if (autopilotBusy()) return;
+    try {
+        if (!isLightChat()) {
+            notice('「记为写完」只在轻量模式里用；剧情模式写完一章点「定稿归档」。', 'info');
+            return;
+        }
+        const context = getContext();
+        const chat = activeChat(context);
+        const volume = readVolume(context);
+        const card = nextCard(volume);
+        if (!card) {
+            notice(volume.cards.length ? '这一批的章节卡都记为写完了：点「整理并排下一批」。' : '还没有章节卡：先「排一批」。', 'info');
+            return;
+        }
+        const target = markDoneTarget(context.chat, card.number, message => messageText(context, message));
+        if (!target) {
+            notice(`聊天里还没有 AI 写的回复，先写第 ${card.number} 章。`, 'warning');
+            return;
+        }
+        const label = chapterLabel(volume, card);
+        if (!target.matches) {
+            const original = { message: context.chat[target.index], mes: context.chat[target.index]?.mes };
+            const answer = await showMarkDoneDialog({ getContext, label, target });
+            if (!answer) return;
+            const live = getContext();
+            assertWritingChat(chat, live);
+            if (answer.addHeading) await addChapterHeading(live, target.index, original, label, card.number);
+        }
+        await markDone(card.number);
+        notice(`已把第 ${card.number} 章记为写完。`, 'success');
+    } catch (error) {
+        notice(error.message || '无法记为写完。', 'error');
+    } finally {
+        void refreshStatus({ readState: false });
+    }
+}
+
+/** 在第 index 条消息开头补上章号标题并存盘。补完先按「页面上看到的正文」再认一遍，认不出就不改（多半是正则把开头改掉了） */
+async function addChapterHeading(context, index, original, heading, number) {
+    const message = context.chat[index];
+    // 弹窗开着时删过、滑过、改过消息，同一个下标可能已经是别的回复或别的版本了
+    if (!message || message !== original.message || message.mes !== original.mes) throw new Error('那条回复变了（可能被删了或换了位置），没有改动，请重试。');
+    const mes = withChapterHeading(message.mes, heading);
+    if (leadingChapter(messageText(context, { ...message, mes })) !== number) {
+        throw new Error(`补上标题后还是认不出章号（可能被正则或预设的格式改掉了），没有改动。请手动编辑这条回复，把「${heading}」单独放在第一行。`);
+    }
+    message.mes = mes;
+    // 有多个滑动版本时当前显示的那版也要改，不然左右滑一下又变回没标题的
+    if (Array.isArray(message.swipes) && Number.isInteger(message.swipe_id) && message.swipe_id < message.swipes.length) message.swipes[message.swipe_id] = mes;
+    context.updateMessageBlock?.(index, message);
+    await context.saveChat();
 }
 
 async function markAndWrite(number) {
@@ -1702,6 +1760,7 @@ function mount() {
             adaptBook: openAdapt,
             spiceBook: openSpice,
             '写本章': writeChapter,
+            markDone: markDoneManual,
             '独立审稿': openReview,
             autopilot: openAutopilot,
             exportVolume: openExport,

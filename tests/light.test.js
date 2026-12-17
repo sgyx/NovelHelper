@@ -1,10 +1,10 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    LOOKS_TITLE, PERSONA_TITLE, applyLooks, batchChapters, batchPrompt, findLooksEntry, formatLooks, lightBookEntries, lightStage, markWants,
+    LOOKS_TITLE, PERSONA_TITLE, applyLooks, batchChapters, batchPrompt, findLooksEntry, formatLooks, lightBookEntries, lightStage, markDoneTarget, markWants,
     parseLooks, parseTidy, readLooks, stateContent, tidyInstructions, wantsFromText, wantsText, LIGHT_REVIEW_INSTRUCTIONS, UPGRADE_INSTRUCTIONS, upgradedVolume,
 } from '../light.js';
-import { emptyVolume, chapterLabel, injectionText, leadingChapter } from '../volume.js';
+import { emptyVolume, chapterLabel, injectionText, leadingChapter, withChapterHeading } from '../volume.js';
 import { formatRules, isLight, parseRules } from '../book-rules.js';
 import { chatTitle } from '../chatname.js';
 import { buildReviewRequest } from '../discussion.js';
@@ -159,5 +159,34 @@ describe('升级成剧情模式后的卷号', () => {
         assert.equal(upgraded.startedThrough, 60);
         assert.equal(upgraded.archivedThrough, 75);
         assert.match(UPGRADE_INSTRUCTIONS, /## 第1卷/);
+    });
+});
+
+describe('手动记为写完', () => {
+    const ai = mes => ({ mes });
+    const textOf = message => message.mes;
+
+    test('有认得出是这一章的回复就用它，后面的聊天不影响', () => {
+        const chat = [ai('第1章 初见\n正文'), { is_user: true, mes: '写得不错' }, ai('谢谢，还要调整吗？')];
+        assert.deepEqual(markDoneTarget(chat, 1, textOf), { index: 0, text: '第1章 初见\n正文', found: 1, matches: true });
+    });
+
+    test('认不出时取最近一条 AI 回复，补上标题后进度和整理都认得', () => {
+        const chat = [ai('第1章｜初见\n承接｜\n必达｜相遇'), ai('好的，下面开始写。\n\n他推开门。\n\n雨很大。\n\n她站在门口。')];
+        const target = markDoneTarget(chat, 1, textOf);
+        assert.equal(target.index, 1);
+        assert.equal(target.matches, false);
+        assert.equal(target.found, null);
+        const fixed = withChapterHeading(chat[1].mes, '第1章 初见');
+        assert.equal(leadingChapter(fixed), 1);
+        assert.equal(lightStage({ ...emptyVolume(), cards: [{ number: 1 }, { number: 2 }] }, { replyChapter: leadingChapter(fixed) }), 'markAndWrite');
+        assert.deepEqual(batchChapters([ai(fixed)], 1, 1, leadingChapter, textOf).map(item => item.number), [1]);
+    });
+
+    test('章号写错的回复也当候选；排卡回复、隐藏、作废的跳过', () => {
+        assert.equal(markDoneTarget([ai('第2章 初见\n正文')], 1, textOf).found, 2);
+        const chat = [ai('正文'), { is_system: true, mes: '旧的' }, { mes: '作废的', extra: { novel_discarded: true } }, ai('第1章｜初见\n承接｜\n必达｜相遇')];
+        assert.equal(markDoneTarget(chat, 1, textOf).index, 0);
+        assert.equal(markDoneTarget([{ is_user: true, mes: '第1章 我写的' }], 1, textOf), null);
     });
 });

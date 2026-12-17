@@ -5,7 +5,7 @@ import { cardWords, countChars, lengthRule, parseWords } from './wordcount.js';
 import { activeFactor, readCalibration, recordSamples, toldWords, writerCard } from './length-calibration.js';
 import { OUTLINE_KEY } from './constants.js';
 import { getLimit, getSettings, lengthCalibrationOn } from './settings.js';
-import { tailRule } from './archive-tail.js';
+import { isChapterRequest, tailRule } from './archive-tail.js';
 import { writeRulesBlock } from './book-rules.js';
 import { writeThreadsBlock } from './threads.js';
 
@@ -71,26 +71,119 @@ const NOT_TITLE_NEXT = /^[的得了是也还都就写，,。、？?！!]/;
 const FULL_STOP = /。/;
 const EXCLAIM = /[？?！!]/;
 const TITLE_GAP = /^[\s:：*、.．-]/;
+const CLOSE_BRACKET = /^[】」』》〗\]）)]/;
+// 空行、分隔线（---、***、===）不算行：模型常在开场白和标题之间隔一条分隔线，算进三行里标题就落到第四行了
+const BLANK_OR_RULE = /^\s*(?:(?:[-*_=]\s*){3,})?$/;
+// 只有标签的行（<status>、</div>）也不算：预设要求的状态栏外壳，正则没去掉时常剩下这种行。只认 ASCII 标签名，「<系统提示>」是正文
+const TAG_ONLY = /^\s*(?:<\/?[a-zA-Z][\w-]*(?:\s[^<>]*)?\/?>\s*)+$/;
+// 代码块连同里面的内容都不算：有的预设把状态栏写在 ``` 里
+const FENCE = /^\s*```/;
+// 标题外面包一层括号（【第1章】、「第一章」、《第1章 章名》）是模型常见写法
+const OPEN_BRACKET = '[【「『《〖\\[（(]?';
+// 后面紧跟「｜」的是章节卡（「第13章｜大比开幕」），不是正文标题：排纲回复的第三行常常就是第一张卡
+const HEADING_RE = new RegExp(`^\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*${OPEN_BRACKET}\\s*(?:第\\s*${NUMBER}\\s*卷\\s*)?第\\s*(${NUMBER})\\s*章(?!\\s*[】」』》〗\\]）)]?\\s*[｜|])`);
+
+/** 前 limit 个算数的行 { line, offset }（offset 是这一行在原文里的起点）。整条正文可能上万字、整段对话逐条都要认，凑够就停 */
+function meaningfulLines(text, limit) {
+    const lines = [];
+    let offset = 0;
+    let fenced = false;
+    for (const line of text.split('\n')) {
+        const start = offset;
+        offset += line.length + 1;
+        if (FENCE.test(line)) {
+            fenced = !fenced;
+            continue;
+        }
+        if (fenced || BLANK_OR_RULE.test(line) || TAG_ONLY.test(line)) continue;
+        lines.push({ line, offset: start });
+        if (lines.length === limit) break;
+    }
+    return lines;
+}
 
 /**
- * 回复开头是不是章节标题（允许 Markdown 标题、加粗、「第二卷」前缀）。返回章号或 null。
- * 只看前三行里第一个以「第N章」开头的行，而且这一行得像标题：短、没有句末标点、「章」后面不是「的」这类虚词。
+ * 以「第N章」开头的一行像不像标题，像就返回章号。
+ * loose：已经知道这条回复是正文（回的是写正文的指令），只拦虚词（在聊这一章）和章节卡，句号、问号叹号、长度放宽到 80 字
+ * （模型常把标题和第一句写在同一行）。
+ */
+function headingNumber(line, loose = false) {
+    const match = line.match(HEADING_RE);
+    if (!match) return null;
+    const rest = line.slice(match[0].length);
+    // 括号收尾（「【第7章】你是谁？」）本身就把章号和后文隔开了；虚词照样看括号后面（「【第7章】的节奏」仍是聊天）
+    const closed = CLOSE_BRACKET.test(rest);
+    const after = closed ? rest.slice(1) : rest;
+    const plain = line.replace(/[*#]/g, '').trim();
+    if (NOT_TITLE_NEXT.test(after)) return null;
+    if (loose) return [...plain].length > 80 ? null : parseNumber(match[1]);
+    if (FULL_STOP.test(plain) || [...plain].length > 50) return null;
+    if (EXCLAIM.test(plain) && rest && !closed && !TITLE_GAP.test(rest)) return null;
+    return parseNumber(match[1]);
+}
+
+/**
+ * 回复开头是不是章节标题（允许 Markdown 标题、加粗、括号、「第二卷」前缀）。返回章号或 null。
+ * 只看前三个算数的行（空行、分隔线、只有标签的行、代码块不算）里第一个以「第N章」开头的行，而且这一行得像标题：
+ * 短、没有句末标点、「章」后面不是「的」这类虚词。
  * 不这样卡的话，聊天里一句「第7章有点赶……」会被当成第 7 章的一个版本，定稿时把真正的正文藏掉。
+ * 回的是写正文指令的回复，textfilter.js 的 messageText 会先用 chapterReplyText 放宽着认、把标题挪到第一行，再交给这里。
  */
 export function leadingChapter(text) {
-    const lines = String(text ?? '').trimStart().split('\n', 3);
-    // 后面紧跟「｜」的是章节卡（「第13章｜大比开幕」），不是正文标题：排纲回复的第三行常常就是第一张卡
-    const re = new RegExp(`^\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?\\s*(?:第\\s*${NUMBER}\\s*卷\\s*)?第\\s*(${NUMBER})\\s*章(?!\\s*[｜|])`);
-    for (const line of lines) {
-        const match = line.match(re);
-        if (!match) continue;
-        const rest = line.slice(match[0].length);
-        const plain = line.replace(/[*#]/g, '').trim();
-        if (NOT_TITLE_NEXT.test(rest) || FULL_STOP.test(plain) || [...plain].length > 50) return null;
-        if (EXCLAIM.test(plain) && rest && !TITLE_GAP.test(rest)) return null;
-        return parseNumber(match[1]);
+    for (const { line } of meaningfulLines(String(text ?? ''), 3)) {
+        if (HEADING_RE.test(line)) return headingNumber(line);
     }
     return null;
+}
+
+// 写正文指令的回复里，标题可以在前多少个算数的行里（前面是预设的状态栏、小总结、开场白）
+export const LOOSE_LINES = 15;
+// 没写标题时按指令补章号，正文至少要有这么多字：几句话的回复多半是拒绝或报错，不是正文
+const MIN_BODY_CHARS = 200;
+const NAMED_CHAPTER = new RegExp(`(?:第\\s*${NUMBER}\\s*卷\\s*)?第\\s*${NUMBER}\\s*章`);
+
+/**
+ * 写正文指令（写本章、压缩、扩写、按意见修改）的回复：把「页面上看到的正文」整理成第一行就是章号标题。
+ * - 标题在前 LOOSE_LINES 行里就认（放宽的标题规则），标题前面的东西去掉：那是预设的状态栏、开场白这类没被正则去掉的前缀，
+ *   不该算进定稿正文、导出和字数；前缀比后面的正文还长就不认（不像前缀）。标题本身过不了严格规则（带句号、太长）的，前面补一行「第N章」。
+ * - 没有标题、正文又够长的，按指令补一行「第N章」：指令第一句里写了章号的（写本章、压缩、扩写）用它，
+ *   第一句说「本章」「上面」的（按意见修改）用 previous（指令之前最近一章）。
+ * 不是写正文指令的回复原样返回：聊天、审稿意见照旧只按 leadingChapter 的严格规则认。
+ * 只在拿到的文字上整理，不改聊天记录。
+ */
+export function chapterReplyText(text, instruction, previous = null) {
+    const raw = String(text ?? '');
+    if (!isChapterRequest(instruction)) return raw;
+    for (const { line, offset } of meaningfulLines(raw, LOOSE_LINES)) {
+        if (!HEADING_RE.test(line)) continue;
+        const number = headingNumber(line, true);
+        const body = raw.slice(offset);
+        if (number === null || offset > body.length) break;
+        return headingNumber(line) === null ? `第${number}章\n\n${body}` : body;
+    }
+    if (countChars(raw) < MIN_BODY_CHARS) return raw;
+    const first = String(instruction).split('。')[0];
+    let named = first.match(NAMED_CHAPTER)?.[0].replace(/\s+/g, '') ?? null;
+    if (!named && /本章|上面/.test(first)) {
+        // previous 可以是函数：往回找上一章要过正则，只在真用得到时才算
+        const number = typeof previous === 'function' ? previous() : previous;
+        if (number !== null && number !== undefined) named = `第${number}章`;
+    }
+    return named ? `${named}\n\n${raw.replace(/^(?:[ \t]*\r?\n)+/, '')}` : raw;
+}
+
+/**
+ * 给正文补上章号标题（手动「记为写完」时用）。开头几行里已有认得出的章号标题（章号写错了）就换掉那一行，否则加在最前面。
+ * 为什么要改消息本身而不是另记一个「这条是第几章」：整理、导出、查原文、审稿、写下一章带前文都靠 leadingChapter 从正文认章，
+ * 只改进度的话这些地方还是找不到这一章。
+ * 只去掉开头的空行，不 trimStart：第一行常有全角缩进，trimStart 会连它一起去掉。
+ */
+export function withChapterHeading(text, heading) {
+    const raw = String(text ?? '');
+    for (const { line, offset } of meaningfulLines(raw, 3)) {
+        if (headingNumber(line) !== null) return `${raw.slice(0, offset)}${heading}${raw.slice(offset + line.length)}`;
+    }
+    return `${heading}\n\n${raw.replace(/^(?:[ \t]*\r?\n)+/, '')}`;
 }
 
 function cleanLine(line) {

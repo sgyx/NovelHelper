@@ -144,6 +144,13 @@ export const GROUPS = [
                 desc: '按进度从本卷大纲取下一章的章节卡，插进输入框，确认后发送',
             },
             {
+                id: 'markDone',
+                mode: 'light',
+                icon: 'fa-circle-check',
+                label: '记为写完',
+                desc: '写好了但「下一步」还停在「写第N章」（回复开头认不出章号）时用：把最近的回复记为这一章写完，可顺手在开头补上章号标题',
+            },
+            {
                 id: 'autopilot',
                 icon: 'fa-robot',
                 label: '自动写本卷',

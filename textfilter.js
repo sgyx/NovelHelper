@@ -6,8 +6,8 @@
 // （这和「AI 大纲」扩展踩过的坑一致：只用仅提示词脚本时，被显示正则藏掉的状态栏还会混进结果。）
 import { cleanModelOutput } from './clean.js';
 import { getSettings } from './settings.js';
-import { leadingChapter, parseOutline } from './volume.js';
-import { splitTail, stripTail } from './archive-tail.js';
+import { chapterReplyText, isDiscarded, leadingChapter, parseOutline } from './volume.js';
+import { isChapterRequest, splitTail, stripTail } from './archive-tail.js';
 
 let engine = null;
 
@@ -82,11 +82,49 @@ function pipeline(context, raw, { fresh }) {
     return stripHtml(text);
 }
 
-/** 聊天里已有的 AI 消息，取「页面上看到的正文」。用于识别章号、取定稿正文、整理讨论记录等所有读聊天的地方。 */
+/**
+ * 聊天里已有的 AI 消息，取「页面上看到的正文」。用于识别章号、取定稿正文、整理讨论记录等所有读聊天的地方。
+ * 回的是写正文指令的，再按 chapterReplyText 整理成第一行就是章号标题（去掉正则没去掉的预设前缀、没写标题的按指令补上），
+ * 这样认章、定稿、整理、导出、查原文、字数都用同一份；放在这里而不是各处认章的地方，是因为那些地方只拿得到文字。
+ */
 export function messageText(context, message) {
-    if (message?.is_user) return cleanModelOutput(String(message.mes ?? ''), []);
+    if (message?.is_user) return userText(message);
     // 正文后面附带的【定稿资料】不算正文：字数、审稿、查原文、收卷节选、定稿正文都只要前面的正文
-    return stripTail(pipeline(context, message?.mes, { fresh: false }));
+    const text = visibleText(context, message);
+    const index = context.chat?.indexOf(message) ?? -1;
+    if (index < 0) return text;
+    const asked = requestBefore(context.chat, index);
+    if (!asked) return text;
+    return chapterReplyText(text, asked.text, () => previousChapter(context, asked.index));
+}
+
+const userText = message => cleanModelOutput(String(message?.mes ?? ''), []);
+const visibleText = (context, message) => stripTail(pipeline(context, message?.mes, { fresh: false }));
+
+/** 这条回复之前最近的用户消息（隐藏的也算：定稿会把指令和正文一起隐藏），是写正文的指令才返回 */
+function requestBefore(chat, index) {
+    for (let i = index - 1; i >= 0; i--) {
+        if (!chat[i]?.is_user) continue;
+        const text = userText(chat[i]);
+        return isChapterRequest(text) ? { index: i, text } : null;
+    }
+    return null;
+}
+
+/**
+ * 指令之前最近一条认得出章号的 AI 回复的章号（按意见修改的指令只说「本章」）。
+ * 那条回复也按它自己的指令放宽着认（上一稿可能也没写标题），但不再往前找「本章」，免得改了几轮就一路递归回去
+ */
+function previousChapter(context, before) {
+    for (let i = before - 1; i >= 0; i--) {
+        const message = context.chat[i];
+        if (message.is_user || isDiscarded(message)) continue;
+        const text = chapterReplyText(visibleText(context, message), requestBefore(context.chat, i)?.text ?? null);
+        if (parseOutline(text).cards.length) continue;
+        const number = leadingChapter(text);
+        if (number !== null) return number;
+    }
+    return null;
 }
 
 /**

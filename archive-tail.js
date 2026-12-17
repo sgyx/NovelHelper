@@ -71,6 +71,16 @@ export function withTailHook(text) {
     return String(text ?? '').replace(OUTPUT_ONLY_RE, `之后输出$1；正文全部写完后，再按${TAIL_MARK}的要求附在最后。`);
 }
 
+/**
+ * 聊天里这条用户消息是不是要求输出整章正文的指令（认章时用：它的回复一定是正文，可以放宽着认标题）。
+ * 和 isChapterInstruction 的区别：发出去的指令可能已经加过钩子（「之后只输出正文。」变成「之后输出正文；正文全部写完后……」），
+ * 只认没加钩子的写法会漏掉开着「正文结尾附带剧情状态」的那些。
+ */
+export function isChapterRequest(text) {
+    const value = String(text ?? '');
+    return value.includes('第一行写章号与章名作为标题') && /之后只?输出[^。；]*?正文[。；]/.test(value);
+}
+
 /** 这条指令是不是要输出整章正文的（只有这类才加钩子；排纲、重排这些不加）。 */
 export function isChapterInstruction(text) {
     return OUTPUT_ONLY_RE.test(String(text ?? '')) && String(text).includes('第一行写章号与章名作为标题');

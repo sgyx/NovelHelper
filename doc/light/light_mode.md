@@ -1,6 +1,6 @@
 # 轻量模式
 
-> 类别：light · 更新：2026-12-13 · 状态：已实现（1.5.0 加入）
+> 类别：light · 更新：2026-12-17 · 状态：已实现（1.5.0 加入）
 
 为某个爽点、某类场面写的书：剧情只是把看点串起来，走一步看一步，看够了随时停。
 它和剧情模式（总纲 → 每卷排纲 → 每章定稿 → 收卷 → 规划后续卷）是**两套流程、两套提示词**，而不是同一套里加开关：
@@ -14,9 +14,9 @@
 
 | 文件 | 职责 |
 |------|------|
-| `light.js` | 纯逻辑：常量、〔看点〕读写（`parseLooks` / `formatLooks` / `applyLooks` / `markWants`）、`lightStage`、`lightBookEntries`、`batchPrompt`、`tidyInstructions` / `parseTidy`、`batchChapters`、`LIGHT_REVIEW_INSTRUCTIONS`、`UPGRADE_INSTRUCTIONS` |
-| `light-dialogs.js` | 弹窗：`showLightBookDialog`（轻量开书）、`showTidyDialog`（整理并排下一批）、`showLooksDialog`（看点）、`showUpgradeDialog`（升级成剧情模式）、`assertFreshChat` |
-| `index.js` | `isLightChat`、`lightNext`（「下一步」）、`markDone` / `markAndWrite` / `markAndTidy`、`arrangeBatch`、`openTidy`、`openNextSegment` → `openVolumeChat({ light: true })`、`openLightBook` |
+| `light.js` | 纯逻辑：常量、〔看点〕读写（`parseLooks` / `formatLooks` / `applyLooks` / `markWants`）、`lightStage`、`lightBookEntries`、`batchPrompt`、`tidyInstructions` / `parseTidy`、`batchChapters`、`markDoneTarget`、`LIGHT_REVIEW_INSTRUCTIONS`、`UPGRADE_INSTRUCTIONS` |
+| `light-dialogs.js` | 弹窗：`showLightBookDialog`（轻量开书）、`showTidyDialog`（整理并排下一批）、`showLooksDialog`（看点）、`showUpgradeDialog`（升级成剧情模式）、`showMarkDoneDialog`（记为写完的确认）、`assertFreshChat` |
+| `index.js` | `isLightChat`、`lightNext`（「下一步」）、`markDone` / `markAndWrite` / `markAndTidy`、`markDoneManual` + `addChapterHeading`（面板「记为写完」）、`arrangeBatch`、`openTidy`、`openNextSegment` → `openVolumeChat({ light: true })`、`openLightBook` |
 | `book-rules.js` | 本书设置的【模式】栏：`isLight(rules)` 即 `mode === '轻量'`；剧情书不写这一行 |
 | `volume.js` | 本卷数据里的 `light` / `tidiedThrough` / `startedThrough` / `replanFrom`；`injectionText` 里轻量的进度说法 |
 | `review.js` | 轻量书审稿换 `LIGHT_REVIEW_INSTRUCTIONS`，请求带「已用的花样」 |
@@ -73,6 +73,25 @@ lightStage(volume, { replyChapter, batchFrom, segmentChapters = SEGMENT_CHAPTERS
   写 `replanFrom = from`（借用剧情模式「回退后重排」的机制：保存章节卡时按章号合并，前面写完的卡留着，`dialogs.js` 的 `mergeCards`），再 `insertMain`。
   这一批还有没写的卡时提醒「保存新排的卡时会换掉它们」。
 - 定稿归档按钮在轻量书里点了只提示「轻量模式不用逐章定稿」。
+
+### 手动记为写完（`markDoneManual`，1.22.1）
+
+回复开头认不出章号时 `replyChapter` 不等于卡号，`lightStage` 一直是 'write'，进度推不动（轻量模式没有定稿可以按章号推）。面板第 2 组「记为写完」（`mode: 'light'`）：
+
+```
+card = nextCard(volume)；没卡 → 提示整理 / 排一批
+target = markDoneTarget(chat, card.number, messageText)
+  有开头认得出是这一章的回复 → matches，直接 markDone
+  否则取最近一条 AI 回复（跳过用户、is_system、作废、排卡回复）→ showMarkDoneDialog（预览前 300 字，默认勾「补上标题」）
+    确认 → assertWritingChat → addChapterHeading：
+      消息对象和 mes 都还是弹窗前那份（弹窗开着时删、滑、改过就报错不改）
+      withChapterHeading(mes, chapterLabel) → 按 messageText 再认一遍，不等于卡号就报错不改（正则把开头改掉了）
+      改 mes 和当前 swipe → updateMessageBlock → saveChat
+    → markDone(card.number)
+```
+
+补标题是改消息本身：`batchChapters`（整理）、导出、查原文、字数样本都从正文认章，只推进度的话这一章在这些地方还是找不到。不勾补标题也能记，代价是整理时缺这一章。
+`lightNext` 的 'write' 说明里提到这个按钮。
 
 ### 整理并排下一批（`showTidyDialog`）
 
@@ -182,7 +201,7 @@ runTask('buildBook', system: UPGRADE_INSTRUCTIONS,
 - `SEGMENT_CHAPTERS = 30`：定稿会隐藏旧章节，但看点、整理结果和排卡回复还是越积越多，写满换对话。
 - 轻量审稿（`LIGHT_REVIEW_INSTRUCTIONS`）只查看点写没写足（有没有铺垫）、和已用花样是否重复、人设称呼、硬伤；**不查**剧情逻辑、主线推进、冲突够不够。
 - 自动写本卷：`every = 1`，不攒章定稿；有审稿时先审再 `markStep`；没卡了停在「整理并排下一批」之前。
-- 面板：`mode: 'plot'` 的按钮（故事线、开卷排纲、定稿归档、收卷、开下一卷、规划后续卷、回退、重写）在轻量书里隐藏；`mode: 'light'` 的（看点、升级成剧情模式、排一批、整理并排下一批、开新对话接着写）只在轻量书里显示；
+- 面板：`mode: 'plot'` 的按钮（故事线、开卷排纲、定稿归档、收卷、开下一卷、规划后续卷、回退、重写）在轻量书里隐藏；`mode: 'light'` 的（看点、升级成剧情模式、排一批、记为写完、整理并排下一批、开新对话接着写）只在轻量书里显示；
   `lightLabel`：「本卷大纲」→「章节卡」、「导出本卷 txt」→「导出本段 txt」。
 - 规划提示词：段对话有卷号，`promptSetFor` 返回 `null`，不显示。
 
@@ -199,6 +218,7 @@ runTask('buildBook', system: UPGRADE_INSTRUCTIONS,
 ## 相关单测
 
 `tests/light.test.js`：
+- 「手动记为写完」：认得出的优先、之后的聊天不影响；认不出取最近 AI 回复，补标题后 `lightStage` 前进、`batchChapters` 认得；章号写错也当候选，排卡、隐藏、作废、用户消息跳过；
 - 「看点表」：往返不变、省掉勾选框也认、文本框保留已有的勾、写进世界书是停用条目、整理时改写一两个字也能勾上；
 - 「轻量开书」：人设常驻、本书设置 mode 轻量 / 文风进正文要求 / 字数进排纲要求、focus 默认取前三条想看；剧情书的本书设置不多出【模式】行；对话名「第N段」、章节标题和注入不带卷号；
 - `lightStage` 三组状态转移；
@@ -212,5 +232,6 @@ runTask('buildBook', system: UPGRADE_INSTRUCTIONS,
 - `docs/使用手册.md`「轻量模式」整章（轻量开书、一批一批地写、面板、升级成剧情模式）。
 - `dialogs.js` 的 `showGuideDialog`：「轻量开书」介绍和「轻量模式怎么写」折叠块（改按钮名、循环步骤、30 章换对话都要改）。
 - `panel.js` 的按钮 `mode` / `lightLabel` / `lightDesc` / `lightHint`。
+- 改「记为写完」：手册「一批一批地写」第 3 步、上手指南「轻量模式怎么写」、`lightNext` 'write' 的说明。
 - 改〔看点〕格式要同步 `wb-check.js` 的 `PLUGIN_TITLES`（它把 `LOOKS_TITLE` 当插件条目排除在体检外）。
 - 改 `BATCH_SIZE` / `SEGMENT_CHAPTERS` 要同步使用手册里的「默认 4 章」「写满 30 章」。

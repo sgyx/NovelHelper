@@ -91,6 +91,10 @@ describe('countChars', () => {
         assert.equal(countChars('第二卷第3章 归来\n正文\n第4章 不是标题'), 2 + 7);
     });
 
+    test('括号包着的章号标题也去掉', () => {
+        assert.equal(countChars('【第1章】初见\n正文'), 2);
+    });
+
     test('第一行太长（超过 40 字）就不当标题', () => {
         const line = `第3章${'字'.repeat(40)}`;
         assert.equal(countChars(line), [...line].length);

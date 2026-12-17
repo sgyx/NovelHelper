@@ -55,7 +55,7 @@ export function normalizeMarks(text) {
 export function chapterFromHeading(text) {
     const opening = text.trimStart().split('\n', 3).join('\n');
     // 允许「第 7 章」这种带空格的写法，归档弹窗的占位提示就是这么写的。
-    return opening.match(/^\s*(?:#{1,6}\s*)?(?:\*\*)?\s*((?:第\s*[\d零〇一二三四五六七八九十百千两]+\s*卷\s*)?第\s*[\d零〇一二三四五六七八九十百千两]+\s*章)/m)?.[1] ?? '';
+    return opening.match(/^\s*(?:#{1,6}\s*)?(?:\*\*)?\s*[【「『《〖\[（(]?\s*((?:第\s*[\d零〇一二三四五六七八九十百千两]+\s*卷\s*)?第\s*[\d零〇一二三四五六七八九十百千两]+\s*章)/m)?.[1] ?? '';
 }
 
 export function formatState(chapter, modelText) {

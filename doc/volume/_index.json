@@ -71,7 +71,7 @@
         "markWrittenAndWrite",
         "describeLength",
         "insertMain",
-        "leadingChapter",
+        "leadingChapter", "withChapterHeading", "chapterReplyText", "isChapterRequest", "meaningfulLines", "LOOSE_LINES", "BLANK_OR_RULE", "TAG_ONLY", "CLOSE_BRACKET",
         "chapterNumberIn",
         "parseNumber",
         "chapterTexts",

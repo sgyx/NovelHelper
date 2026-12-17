@@ -477,3 +477,29 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
     });
     await popup.show();
 }
+
+/**
+ * 手动「记为写完」的确认：回复开头认不出这一章时，给作者看是哪条、问要不要补上章号标题。
+ * 返回 null（取消）或 { addHeading }。认得出时 index.js 不走这里，直接记。
+ */
+export async function showMarkDoneDialog({ getContext, label, target }) {
+    const context = getContext();
+    const root = el('section', 'novel-workflow-archive');
+    root.append(el('h3', '', '记为写完'));
+    root.append(el('p', '', `把最近这条 AI 回复记为「${label}」写完，进度前进到这一章。`));
+    root.append(el('p', 'novel-workflow-hint', target.found === null
+        ? '它开头认不出章号：按钮因此没变。不补标题的话，整理这一批、导出、查原文都找不到这一章的正文。'
+        : `它开头写的是第 ${target.found} 章，和要记的这一章对不上。`));
+    const preview = el('pre', 'novel-workflow-overview-text', target.text.length > 300 ? `${target.text.slice(0, 300)}…` : target.text);
+    root.append(preview);
+    const toggle = el('label', 'checkbox_label');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = true;
+    toggle.append(box, el('span', '', target.found === null ? `在这条回复开头补上标题「${label}」` : `把开头的标题换成「${label}」`));
+    root.append(toggle);
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
+    const popup = new Popup(root, POPUP_TYPE.CONFIRM, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '记为写完', cancelButton: '取消' });
+    const result = await popup.show();
+    return result === POPUP_RESULT.AFFIRMATIVE ? { addHeading: box.checked } : null;
+}
