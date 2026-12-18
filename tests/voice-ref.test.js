@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BATCH_CHARS, SAMPLE_MAX, SAMPLE_MIN, calibrationMessage, compareStats, features, frequentGrams, relativeKinds, volumeGrams, paragraphs, pickSamples, readSegmentChars, readSegments, refStats, sampleAt, sampleKind, sampleMessage, statsText } from '../voice-ref.js';
+import { BATCH_CHARS, SAMPLE_MAX, SAMPLE_MIN, calibrationMessage, compareStats, features, frequentGrams, nameMatcher, relativeKinds, volumeGrams, paragraphs, pickSamples, readSegmentChars, readSegments, refStats, sampleAt, sampleKind, sampleMessage, statsText } from '../voice-ref.js';
 
 const dialoguePara = '“老张，你来了？”他推开门，“坐吧，茶刚泡好。”';
 const narration = '城外的河在入冬以后就慢了下来，岸边的芦苇一层压着一层，风从北面的山口灌进来，把远处的炊烟扯成一条细线，像是谁在灰白的天上随手划了一笔。';
@@ -192,5 +192,24 @@ describe('volumeGrams', () => {
     test('人名后面紧接的字不留半截', () => {
         const grams = volumeGrams(Array.from({ length: 6 }, () => '林舟站在山门前。'), ['林舟']).map(item => item.gram);
         assert.ok(!grams.some(gram => gram.startsWith('舟')), grams.join('、'));
+    });
+});
+
+describe('nameMatcher', () => {
+    test('和逐个 includes 判断的结果完全一致（含生僻字的代理对、长人名、一字之差）', () => {
+        const names = ['林舟', '苏晴', '林舟舟', '萧炎', '药老', '青衣绛鳞王', '𠮷田', '纳兰嫣然', '云韵', '美杜莎女王陛下'];
+        const match = nameMatcher(names);
+        const chars = [...'林舟苏晴萧炎药老青衣绛鳞王𠮷田纳兰嫣然云韵美杜莎女陛下山门前站'];
+        let seed = 7;
+        const pick = () => chars[(seed = (seed * 1103515245 + 12345) % 2147483648) % chars.length];
+        for (let i = 0; i < 5000; i++) {
+            const key = Array.from({ length: 2 + (i % 3) }, pick).join('');
+            const expected = names.some(name => name.includes(key) || key.includes(name));
+            assert.equal(match(key), expected, key);
+        }
+    });
+
+    test('没有人名时一律不算', () => {
+        assert.equal(nameMatcher([])('林舟'), false);
     });
 });

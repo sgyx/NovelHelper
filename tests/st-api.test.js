@@ -12,6 +12,21 @@ test('内部模块都加载不到时照样能导入，常量有兜底', () => {
     api.setWIOriginalDataValue({}, 0, 'content', '');
 });
 
+test('页面上的世界书名单：优先 getContext().getWorldInfoNames，取不到返回 null 让调用方问服务器', () => {
+    const saved = globalThis.SillyTavern;
+    try {
+        delete globalThis.SillyTavern;
+        assert.equal(api.worldNames(), null);
+        globalThis.SillyTavern = { getContext: () => ({ getWorldInfoNames: () => ['甲', '乙'] }) };
+        assert.deepEqual(api.worldNames(), ['甲', '乙']);
+        globalThis.SillyTavern = { getContext: () => ({}) };
+        assert.equal(api.worldNames(), null);
+    } finally {
+        if (saved === undefined) delete globalThis.SillyTavern;
+        else globalThis.SillyTavern = saved;
+    }
+});
+
 test('顶替不了的能力，用到时报一句能看懂的错', () => {
     assert.throws(() => api.createWorldInfoEntry('书', { entries: {} }), /当前酒馆版本缺少「新建世界书条目」/);
 });

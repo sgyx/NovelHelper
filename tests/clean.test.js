@@ -131,6 +131,18 @@ describe('textfilter（没有正则引擎）', () => {
         assert.equal(latestChapterReply(context(chat)).index, 6);
         assert.equal(latestChapterReply(context(chat)).number, 3);
     });
+
+    test('messageText 传下标：和不传时结果一样；下标对不上这条消息时照旧自己去找', () => {
+        const ask = '按【本卷大纲·写作进度】里的当前章节卡写第3章 雨夜。第一行写章号与章名作为标题，之后只输出正文。';
+        const body = '　　雨下了一整夜。'.repeat(30);
+        const chat = [{ mes: `第2章 旧事\n${body}` }, { is_user: true, mes: ask }, { mes: body }];
+        const ctx = context(chat);
+        const plain = messageText(ctx, chat[2]);
+        assert.ok(plain.startsWith('第3章'), '没写标题的正文按指令补上了章号');
+        assert.equal(messageText(ctx, chat[2], 2), plain);
+        assert.equal(messageText(ctx, chat[2], 0), plain, '传错的下标不能让它按别的位置认章');
+        assert.equal(messageText(ctx, chat[2], 'x'), plain);
+    });
 });
 
 describe('emptyReason：清理后没正文时是哪一种', () => {

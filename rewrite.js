@@ -28,12 +28,16 @@ import {
     bookNames, deleteBook, findVolumeEnd, markLaterStale, readSnapshot, saveBookData, saveSnapshot, writeNewBook,
 } from './snapshot.js';
 
-/** 有没有对话还在用这份工作副本（没放弃的重写对话）。读不到对话列表时当作在用：宁可挡住也不删错 */
-export async function copyInUse(context, work) {
+/**
+ * 有没有对话还在用这份工作副本（没放弃的重写对话）。读不到对话列表时当作在用：宁可挡住也不删错。
+ * chats：调用方已经读好的对话列表（带元数据）。清理快照一次要查好几份副本，每份都让酒馆把这个角色的全部对话
+ * 从头读一遍太重，所以读一次传进来；读失败时传 []，和这里读失败一样当作在用。
+ */
+export async function copyInUse(context, work, chats = null) {
     try {
         const character = context.characters[context.characterId];
         // 读失败会抛错，落到下面的 catch，同样当作在用
-        const chats = await listCharacterChats(context, character, { metadata: true });
+        chats ??= await listCharacterChats(context, character, { metadata: true });
         if (!chats.some(chat => chat && 'chat_metadata' in chat)) return true;
         return chats.some(chat => {
             const rewrite = chat?.chat_metadata?.[VOLUME_KEY]?.rewrite;

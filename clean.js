@@ -26,6 +26,25 @@ export function cleanModelOutput(raw, extraPairs = [], { keepShell = false } = {
     return text.trim();
 }
 
+// 每对分隔符要用的四个正则。以前每条消息、每对分隔符都现编一遍（约 30 对），读聊天时每条消息都要过一次，
+// 大对话里一次刷新就是几万次编译。缓存只存正则本身：全局正则在 replace / matchAll 里不带状态（replace 从头开始、matchAll 复制一份），
+// 另外两个不带 g，test 也不留 lastIndex
+const pairRegexCache = new Map();
+function pairRegexes(open, close) {
+    const key = `${open}\u0000${close}`;
+    let found = pairRegexCache.get(key);
+    if (!found) {
+        found = {
+            block: new RegExp(`${escape(open)}[\\s\\S]*?${escape(close)}`, 'gi'),
+            close: new RegExp(escape(close), 'gi'),
+            open: new RegExp(escape(open), 'i'),
+            openAtStart: new RegExp(`^\\s*${escape(open)}`, 'i'),
+        };
+        pairRegexCache.set(key, found);
+    }
+    return found;
+}
+
 /** 去思考的那几步。cut = 开头有开始标记却一直没结束、整段删掉了 —— 思考没写完回复就停了 */
 function stripThinking(raw, extraPairs) {
     let text = String(raw ?? '');
@@ -35,17 +54,16 @@ function stripThinking(raw, extraPairs) {
         ...THINK_TAGS.map(tag => [`<${tag}>`, `</${tag}>`]),
     ];
     for (const [open, close] of pairs) {
-        text = text.replace(new RegExp(`${escape(open)}[\\s\\S]*?${escape(close)}`, 'gi'), '');
+        text = text.replace(pairRegexes(open, close).block, '');
     }
     for (const [open, close] of pairs) {
-        const closeRe = new RegExp(escape(close), 'gi');
-        const matches = [...text.matchAll(closeRe)];
-        if (matches.length && !new RegExp(escape(open), 'i').test(text)) {
+        const re = pairRegexes(open, close);
+        const matches = [...text.matchAll(re.close)];
+        if (matches.length && !re.open.test(text)) {
             const last = matches.at(-1);
             text = text.slice(last.index + last[0].length);
         }
-        const openAtStart = new RegExp(`^\\s*${escape(open)}`, 'i');
-        if (openAtStart.test(text)) {
+        if (re.openAtStart.test(text)) {
             text = '';
             cut = true;
         }

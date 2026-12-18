@@ -44,7 +44,7 @@ import {
 } from './volume.js';
 import { activeFactor, needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
-import { bookNames, findVolumeEnd, saveBookData, saveSnapshot } from './snapshot.js';
+import { bookNames, findVolumeEnd, saveBookData, saveSnapshot, shownBookNames } from './snapshot.js';
 import { volumeReviews } from './rewind.js';
 import { showRollbackDialog } from './rollback.js';
 import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
@@ -211,7 +211,7 @@ function maybeVoiceHint(context, book, rules, volume) {
 
 /** 文风对话里的消息，按 voice.js 的 latestSummary 要的格式：取页面上看到的正文，隐藏的消息标出来 */
 function voiceMessages(context) {
-    return (context.chat ?? []).map(message => ({ text: messageText(context, message), user: Boolean(message.is_user), hidden: Boolean(message.is_system) }));
+    return (context.chat ?? []).map((message, index) => ({ text: messageText(context, message, index), user: Boolean(message.is_user), hidden: Boolean(message.is_system) }));
 }
 
 /** 文风对话的「下一步」：还没有小结就引去参照小说和规划提示词，有了就整合 */
@@ -288,13 +288,29 @@ function describeVolume(context, book, volume) {
     return { volume: `${prefix}已定稿 ${done}/${total} 章${waitingNote} · 下一章：第${card.number}章${card.title ? ` ${card.title}` : ''}`, volumeTone: 'ok' };
 }
 
+/** 第一次调用时才算、之后都给同一个结果（一次刷新里几处都要「最近一章」时只扫一遍对话） */
+function onceValue(compute) {
+    let done = false;
+    let value;
+    return () => {
+        if (!done) {
+            value = compute();
+            done = true;
+        }
+        return value;
+    };
+}
+
 /**
  * 最近一章正文的字数，和章节卡的目标比。差太多时给「压缩」或「扩写」按钮；
  * 已定稿的章节只显示字数，不再给按钮（压缩后得重新定稿，容易把进度弄乱）。
  */
-function describeLength(context, volume) {
+function describeLength(context, volume, latest = () => latestChapterReply(context)) {
     if (volume.role === 'discussion' || volume.borrowed) return { length: '—', lengthTone: 'muted' };
-    const reply = latestChapterReply(context);
+    // 和小说无关的对话（没绑作品书、也没有章节卡）不找章：找不到章节回复时要一直扫到对话开头，
+    // 每条消息都过一遍正文清理，几十 MB 的角色扮演对话里每收一条消息就卡一下。这类对话本来也没有压缩、扩写按钮
+    if (!context.chatMetadata?.[METADATA_KEY] && !volume.cards.length) return { length: '—', lengthTone: 'muted' };
+    const reply = latest();
     if (!reply) return { length: '还没有本卷正文', lengthTone: 'muted' };
     const card = volume.cards.find(item => item.number === reply.number);
     const words = cardWords(card);
@@ -321,7 +337,7 @@ function describeLength(context, volume) {
     return { length: finalized ? `${length} · 已定稿` : length, lengthShort, lengthTone: rewrite ? 'warn' : check.tone, lengthAction: fix?.run ?? null, lengthActionLabel: fix?.label ?? '' };
 }
 
-function computeNext(context, book, volume, { noNextPlan = false, roughNext = null, written = 0 } = {}) {
+function computeNext(context, book, volume, { noNextPlan = false, roughNext = null, written = 0, latest = () => latestChapterReply(context) } = {}) {
     // 只有角色主世界书、本对话又没有任何进度时，多半是新开的讨论对话：
     // 写作角色的主世界书通常是跨书共用的写作规范，不该把人引去直接排纲。
     const onlyCharacterBook = book && !context.chatMetadata?.[METADATA_KEY] && !volume.cards.length && !volume.role;
@@ -341,7 +357,7 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
     if (blocked) return { label: '这个对话只留作参考', desc: blocked, icon: 'fa-lock' };
     // 文风对话的 role 也是 discussion：不先判的话会落到下面「开第一卷」「规划后续卷」那几支
     if (volume.styleChat) return voiceNext(context);
-    if (isLightChat(context) && volume.role !== 'discussion') return lightNext(context, volume);
+    if (isLightChat(context) && volume.role !== 'discussion') return lightNext(context, volume, latest);
     // 讨论对话之后又写完了新的卷（世界书里有更靠后的卷回顾）：原来的「开第一卷 / 开续写卷 / 开第N卷」已经过时，
     // 点了会重复开卷，改成提示在这里接着规划后续卷
     // 还没整理完的讨论（续写方向、规划）不打断：先让作者把这一轮整理完
@@ -403,7 +419,7 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
         return { label: `细化第${volume.volume + 1}卷`, desc: `全书总纲里第 ${volume.volume + 1} 卷还只是粗纲（${roughNext}）：先开个规划讨论把它写全（规划提示词里用「细化分卷」，支线、写法、伏笔都补上），再整理进总纲、开卷；觉得够用的话，也可以直接点下面的「开下一卷」`, icon: 'fa-map', action: openPlanNext };
     }
     if (!card) return { label: '开下一卷', desc: '新开对话并沿用同一本世界书，带上本卷结尾原文用于衔接', icon: 'fa-forward-step', action: openNextVolume };
-    const done = latestChapterReply(context);
+    const done = latest();
     if (done?.number === card.number) {
         const from = volume.archivedThrough + 1;
         const count = card.number - from + 1;
@@ -487,8 +503,8 @@ function setBookMode() {
  * 轻量模式的「下一步」：排一批 → 保存章节卡 → 一章章写 → 整理并排下一批，写满换对话。判断在 light.js 的 lightStage。
  * 写完一章不用定稿：点「写下一章」时顺手把刚写的那章记为写完。
  */
-function lightNext(context, volume) {
-    const replyChapter = latestChapterReply(context)?.number ?? null;
+function lightNext(context, volume, latest = () => latestChapterReply(context)) {
+    const replyChapter = latest()?.number ?? null;
     const batchFrom = volume.replanFrom && findReplanReply(context, volume.replanFrom) ? volume.replanFrom : null;
     const stage = lightStage(volume, { replyChapter, batchFrom });
     const card = nextCard(volume);
@@ -518,10 +534,10 @@ function showNext(item) {
 }
 
 /** 本书设置（正文要求、模式）。读不到（没绑作品书、主书读失败）返回 null：保持原样，不因为一次读失败把要求撤掉。 */
-async function readBookRules(context, rulesBook, boundName, boundData) {
+async function readBookRules(context, rulesBook, boundName, boundData, read = name => readBook(context, name)) {
     if (!rulesBook) return null;
     try {
-        return readRules(rulesBook === boundName ? boundData : await readBook(context, rulesBook));
+        return readRules(rulesBook === boundName ? boundData : await read(rulesBook));
     } catch (error) {
         console.warn('[novel-writing-workflow] 读取本书设置失败，正文注入暂不带它。', error);
         return null;
@@ -534,13 +550,17 @@ let fullPending = false;
 // 规划讨论的注入（全书总纲、退役名单）是哪个对话的：切到别的对话（哪怕也是规划讨论）先撤掉，读到这个对话的书再补上
 let planInjectChat = '';
 
-async function refreshStatus({ readState = true } = {}) {
+/**
+ * hint：刚保存的那本世界书 { name, data }（WORLDINFO_UPDATED 事件带来的整本数据，见 worldInfoRefresh）。
+ * 刷新要读的正是这本时直接用它：插件自己 saveBookData 之后、作者在编辑器里改了本书之后，不用马上再整本下载一遍刚写的内容。
+ */
+async function refreshStatus({ readState = true, hint = null } = {}) {
     if (!panel) return;
     if (fullPending) readState = true;
     if (readState) fullPending = true;
     const token = statusToken + 1;
     try {
-        await refreshStatusOnce({ readState });
+        await refreshStatusOnce({ readState, hint });
     } catch (error) {
         // 某个对话的数据缺字段（从备份恢复出来的、手动改过的）时同步代码会抛错；不接住的话面板会一直停在「读取中…」
         console.error('[novel-writing-workflow] 刷新面板失败。', error);
@@ -553,9 +573,42 @@ async function refreshStatus({ readState = true } = {}) {
     }
 }
 
-async function refreshStatusOnce({ readState }) {
+/**
+ * 世界书保存后怎么刷新。和这个对话无关的书（作者在编辑器里改别的书，酒馆每次自动保存都发这个事件；插件存快照、副本）
+ * 只轻刷新，不去服务器重读本书；是相关的书就全量刷新，并把事件带来的整本数据交给刷新直接用。
+ * 「相关」= 面板显示的书、对话绑定的书和它的主书（本书设置按主书读）、借设定的原书、全局开着的书（检查误开要读它们）。
+ */
+function worldInfoRefresh(name, data) {
+    try {
+        const context = getContext();
+        const volume = readVolume(context);
+        const bound = context.chatMetadata?.[METADATA_KEY] ?? '';
+        const related = new Set([activeBook(context)?.name, bound, bound ? baseBookName(bound) : '', readFromBook(volume.fromBook)?.source, ...selectedWorldInfo()].filter(Boolean));
+        if (!related.has(name)) return { readState: false };
+    } catch {
+        // 取不到当前对话（没开单人对话等）：照原来全量刷新，由刷新自己处理
+        return {};
+    }
+    return { hint: { name, data } };
+}
+
+// 消息收发、切连接引起的轻刷新：一连串事件（生成完一条回复会连着来好几个）在 150ms 内合成一次。
+// 只用于轻刷新：注入只跟卷数据走，写卷数据的地方都直接 applyInjection，晚 150ms 刷面板不影响发出去的内容
+let lightTimer = null;
+function refreshLightSoon() {
+    clearTimeout(lightTimer);
+    lightTimer = setTimeout(() => {
+        lightTimer = null;
+        void refreshStatus({ readState: false });
+    }, 150);
+}
+
+async function refreshStatusOnce({ readState, hint = null }) {
     // 切对话时会连发几次刷新，只让最后一次的结果落到界面上。
     const token = ++statusToken;
+    // 事件带来的数据只认整本（entries 是对象且不空）；空书照旧走 readBook，由它分清「不存在」和「本来就空」
+    const hinted = name => hint && hint.name === name && hint.data?.entries && typeof hint.data.entries === 'object'
+        && !Array.isArray(hint.data.entries) && Object.keys(hint.data.entries).length > 0;
     let context;
     let book;
     try {
@@ -626,9 +679,12 @@ async function refreshStatusOnce({ readState }) {
         planInjectChat = '';
     }
     const sameChat = stateCache.chatId === context.chatId;
-    showNext(computeNext(context, book, volume, { noNextPlan: sameChat && stateCache.noNextPlan, roughNext: sameChat ? stateCache.roughNext ?? null : null, written: sameChat ? stateCache.written ?? 0 : 0 }));
+    // 「最近一章」这两处中间没有 await，对话不会变：只扫一遍（每次扫都要把消息逐条过一遍正文清理）。
+    // 读完世界书后的那次 computeNext 隔着 await，照旧重新找
+    const latest = onceValue(() => latestChapterReply(context));
+    showNext(computeNext(context, book, volume, { noNextPlan: sameChat && stateCache.noNextPlan, roughNext: sameChat ? stateCache.roughNext ?? null : null, written: sameChat ? stateCache.written ?? 0 : 0, latest }));
 
-    const view = { ...describeVolume(context, book, volume), ...describeLength(context, volume) };
+    const view = { ...describeVolume(context, book, volume), ...describeLength(context, volume, latest) };
     if (!book) {
         const warning = await strayWarning(book);
         if (token !== statusToken) return;
@@ -649,8 +705,9 @@ async function refreshStatusOnce({ readState }) {
     let planText = null;
     const warning = await strayWarning(book);
     try {
-        const data = await readBook(context, book.name);
-        bookRules = await readBookRules(context, rulesBook, book.name, data);
+        const read = name => (hinted(name) ? hint.data : readBook(context, name));
+        const data = await read(book.name);
+        bookRules = await readBookRules(context, rulesBook, book.name, data, read);
         if (boundBook && book.name === boundBook) threadList = readThreads(data);
         const entry = findState(data);
         const chapter = entry?.content?.match(new RegExp(`^${STATE_TITLE}｜截至(.+)$`, 'm'))?.[1];
@@ -1077,25 +1134,39 @@ async function openOutline() {
  */
 async function outlineTemplate(volume) {
     const base = outlineBase(volume);
-    return withChatExtra(withPlanThreads(withPlanRules(base, await planRules()), await planThreads(), volume.volume), getPromptExtra(getContext(), 'outline'));
+    const read = readOnce();
+    return withChatExtra(withPlanThreads(withPlanRules(base, await planRules(read)), await planThreads(read), volume.volume), getPromptExtra(getContext(), 'outline'));
 }
 
 /** 回退后重排的指令：和开卷排纲一样带上本书设置和故事线 */
 async function replanTemplate(volume, from) {
     const base = replanPrompt(volume, from);
-    return withPlanThreads(withPlanRules(base, await planRules()), await planThreads(), volume.volume);
+    const read = readOnce();
+    return withPlanThreads(withPlanRules(base, await planRules(read)), await planThreads(read), volume.volume);
+}
+
+/**
+ * 一次拼指令里同一本书只读一次：本书设置按主书读、故事线按对话绑的书读，不是重写副本时是同一本，以前读两遍。
+ * 存的是请求本身，读失败两边各自照原来的样子提醒。
+ */
+function readOnce() {
+    const pending = new Map();
+    return name => {
+        if (!pending.has(name)) pending.set(name, readBook(getContext(), name));
+        return pending.get(name);
+    };
 }
 
 /**
  * 故事线表。跟着对话绑的书读（重写时是工作副本：进度属于剧情，重写卷的进度就该是工作副本里那份）。
  * 读失败时提醒一句、照常插入指令。
  */
-async function planThreads() {
+async function planThreads(read = name => readBook(getContext(), name)) {
     const context = getContext();
     const name = context.chatMetadata?.[METADATA_KEY];
     if (!name) return [];
     try {
-        return readThreads(await readBook(context, name));
+        return readThreads(await read(name));
     } catch (error) {
         notice(`读取故事线失败，这次的排纲指令里没带上：${error.message || error}`, 'warning');
         return [];
@@ -1106,12 +1177,12 @@ async function planThreads() {
  * 本书设置（定位 + 排纲要求）。每次现读世界书：作者刚在弹窗里改完就排纲，用缓存会带上旧的。
  * 只读对话绑定的作品书（重写副本按主书读）；读失败时提醒一句、照常插入指令，不挡排纲。
  */
-async function planRules() {
+async function planRules(read = name => readBook(getContext(), name)) {
     const context = getContext();
     const name = context.chatMetadata?.[METADATA_KEY];
     if (!name) return {};
     try {
-        return readRules(await readBook(context, baseBookName(name)));
+        return readRules(await read(baseBookName(name)));
     } catch (error) {
         notice(`读取本书设置失败，这次的排纲指令里没带上：${error.message || error}`, 'warning');
         return {};
@@ -1190,7 +1261,8 @@ async function writeChecked(target, label, change) {
     const now = new Date();
     const pad = value => String(value).padStart(2, '0');
     const stamp = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-    const taken = new Set(await bookNames(live));
+    // 页面知道的名单就够：本页刚存的快照已经刷新进名单，别的设备同一分钟体检同一本书可以不管
+    const taken = new Set(await shownBookNames(live));
     let snapLabel = `${label}${stamp}`;
     for (let n = 2; taken.has(snapshotName(target.name, snapLabel)); n++) snapLabel = `${label}${stamp}-${n}`;
     const snapshot = await saveSnapshot(live, target.name, snapLabel, { kind: 'check' }, book);
@@ -1473,7 +1545,9 @@ async function openVolumeChat({ first, continuation = false, light = false }) {
         if (!target) return;
         const context = getContext();
         assertSameChat(target, context);
-        assertNovelBook(await readBook(context, target.name));
+        // 这份数据下面补存起点快照时直接用：快照本来就是开卷这一刻的书，不用再整本读一遍
+        const bookData = await readBook(context, target.name);
+        assertNovelBook(bookData);
         if (document.body.dataset?.generating) throw new Error('本轮回复生成完毕后再开新卷。');
         const previous = readVolume(context);
         assertWritable(context, previous);
@@ -1492,7 +1566,7 @@ async function openVolumeChat({ first, continuation = false, light = false }) {
                     await saveSnapshot(context, target.name, volumeEndLabel(volumeNumber - 1), {
                         kind: 'volumeEnd', volume: volumeNumber - 1, ending: origin ? origin.ending ?? '' : previousEnding,
                         startedThrough: first ? null : previous.startedThrough, lastChapter: first ? origin?.lastChapter ?? 0 : previous.archivedThrough, unclosed: !first && !previous.closed,
-                    });
+                    }, bookData);
                 }
             } catch (error) {
                 notice(`新卷的起点快照没存上（${error.message}），以后重写这一卷需要用 AI 倒推。`, 'warning');
@@ -1624,10 +1698,12 @@ async function openVoiceCalibrate(chapters = chatChapters(getContext())) {
         kind: 'calibrate',
         after: async book => {
             // 本书人物条目名：高频词串里去掉人名（读不到书就不去，不挡校准）
-            const names = await readBook(getContext(), book).then(loreNames).catch(() => []);
+            // 主书读一次，人名和附上的本书要求都用它（新对话绑的就是这本主书）；读不到就不去人名，本书要求那边照原来自己再读
+            const data = await readBook(getContext(), book).catch(() => null);
+            const names = data ? loreNames(data) : [];
             const draft = calibrationDraft(getContext(), book, picked, volumeNumber, names);
             if (draft.baseline) saveVoiceRecord(getContext(), book, { baseline: draft.baseline });
-            const note = await voiceRulesNote(getContext);
+            const note = await voiceRulesNote(getContext, data);
             await insertMain(`${draft.text}\n\n${note}`, { cursorAt: firstBlank(draft.text) });
         },
     });
@@ -1793,7 +1869,9 @@ async function openArchive() {
         if (!target) return;
         const context = getContext();
         assertWritable(context);
-        const original = findState(await readBook(context, target.name));
+        // 打开时读到的这本书也交给定稿弹窗：它打开时要算常驻字数，不用再整本读一遍
+        const openedBook = await readBook(context, target.name);
+        const original = findState(openedBook);
         assertSameChat(target, getContext());
         // 审完稿再来归档时，最近一条回复是审稿意见；优先取最近一条以章号开头的回复。
         const reply = latestChapterReply(context);
@@ -1815,7 +1893,7 @@ async function openArchive() {
             const batch = chapters.length > 1 ? { from: chapters[0].number, to: last } : null;
             const card = volume.cards.find(item => item.number === last);
             await showFinalizeDialog({
-                getContext, notice, target, original,
+                getContext, notice, target, original, openedBook,
                 initialText: chapters.map(item => item.text.trim()).join('\n\n') || initialText,
                 // 正文结尾附带的【定稿资料】是逐章写的，一起定稿时不拿某一章的来当整批的剧情状态
                 initialTail: batch ? null : initialTail,
@@ -1826,7 +1904,7 @@ async function openArchive() {
             return;
         }
         const defaultChapter = chapterFromHeading(initialText) || (expected ? chapterLabel(volume, { ...expected, title: '' }) : '');
-        await showFinalizeDialog({ getContext, notice, target, original, initialText, initialTail, stateInReply, defaultChapter });
+        await showFinalizeDialog({ getContext, notice, target, original, openedBook, initialText, initialTail, stateInReply, defaultChapter });
     } catch (error) {
         notice(error.message || '无法打开定稿归档。', 'error');
     } finally {
@@ -1929,13 +2007,15 @@ function mount() {
         if (problems.length) console.warn('[novel-writing-workflow] 酒馆版本缺少的能力：', problems);
 
         const { eventSource, eventTypes } = getContext();
-        for (const type of [eventTypes.CHAT_CHANGED, eventTypes.WORLDINFO_UPDATED, eventTypes.WORLDINFO_SETTINGS_UPDATED]) {
+        // 切对话、改全局世界书设置：马上全量刷新，不能拖 —— 注入要立刻换成这个对话的，晚一点发出去的就是上一卷的章节卡
+        for (const type of [eventTypes.CHAT_CHANGED, eventTypes.WORLDINFO_SETTINGS_UPDATED]) {
             if (type) eventSource.on(type, () => void refreshStatus());
         }
-        // 换了连接、模型：面板「正文模型」那一行跟着变（这些事件不会触发对话刷新）
+        if (eventTypes.WORLDINFO_UPDATED) eventSource.on(eventTypes.WORLDINFO_UPDATED, (name, data) => void refreshStatus(worldInfoRefresh(name, data)));
+        // 换了连接、模型：面板「正文模型」那一行跟着变（这些事件不会触发对话刷新）。切连接时会连着来好几个，合成一次
         const connectionEvents = [eventTypes.CHATCOMPLETION_MODEL_CHANGED, eventTypes.ONLINE_STATUS_CHANGED, eventTypes.CONNECTION_PROFILE_LOADED, eventTypes.MAIN_API_CHANGED];
         for (const type of connectionEvents) {
-            if (type) eventSource.on(type, () => void refreshStatus({ readState: false }));
+            if (type) eventSource.on(type, refreshLightSoon);
         }
         // 现成世界书开书的讨论：发出新消息、重新生成之前按最新的讨论重算要带哪些条目（同步算，原书已经缓存好）
         for (const type of [eventTypes.MESSAGE_SENT, eventTypes.GENERATION_STARTED]) {
@@ -1974,7 +2054,7 @@ function mount() {
         watchMainUsage(getContext);
         const messageEvents = [eventTypes.MESSAGE_RECEIVED, eventTypes.MESSAGE_EDITED, eventTypes.MESSAGE_DELETED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED];
         for (const type of messageEvents) {
-            if (type) eventSource.on(type, () => void refreshStatus({ readState: false }));
+            if (type) eventSource.on(type, refreshLightSoon);
         }
         // 正则引擎加载完再刷一次：章号识别要用到它（回复开头可能是预设的状态栏）。
         void refreshStatus();

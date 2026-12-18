@@ -181,7 +181,9 @@ export async function listCharacterChats(context, character, { metadata = false,
     const response = await fetch('/api/characters/chats', {
         method: 'POST',
         headers: context.getRequestHeaders(),
-        body: JSON.stringify(metadata ? { avatar_url: character.avatar, metadata: true } : { avatar_url: character.avatar }),
+        // 不要元数据时带 simple：酒馆只列文件名，不再把每个对话从头读到尾数消息条数（调用方只用 file_name）。
+        // 不认 simple 的老酒馆、TauriTavern 照旧返回完整列表，file_name 一样有
+        body: JSON.stringify(metadata ? { avatar_url: character.avatar, metadata: true } : { avatar_url: character.avatar, simple: true }),
     });
     if (!response.ok) throw new Error(`读取对话列表失败（HTTP ${response.status}）。`);
     const data = await response.json();

@@ -1,5 +1,5 @@
-import { createWorldInfoEntry, METADATA_KEY, worldInfoCache, getSanitizedFilename } from './st-api.js';
-import { activeChat, worldRequest } from './world-state.js';
+import { createWorldInfoEntry, METADATA_KEY, worldInfoCache, getSanitizedFilename, worldNames } from './st-api.js';
+import { activeChat, listCharacterChats, worldRequest } from './world-state.js';
 
 import { BUDGET_EXEMPT_TITLES, OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
 import { chatTitle, isDefaultChatName, uniqueChatName } from './chatname.js';
@@ -132,9 +132,15 @@ export async function createNovelBook(getContext, chat, requestedName, entries, 
     if (!name?.trim()) throw new Error('这个书名无法用于创建世界书，请更换书名。');
     const context = getContext();
     assertWritingChat(chat, context);
-    const names = await worldRequest(context, 'list', {});
+    // 同名检查不列服务器上的全部世界书（酒馆 1.15 起列名单要把每一本都读出来解析，见 snapshot.js 的 bookNames）：
+    // 先按页面知道的名单比（大小写、全半角按原来的口径），再单独读一次这个名字兜底 ——
+    // 别的设备刚建的同名书页面名单里没有，不查就会被整本覆盖；读到非空的书就是已经有了
     const canonical = name.normalize('NFC').toLowerCase();
-    if (names.some(item => item.file_id.normalize('NFC').toLowerCase() === canonical)) {
+    const shown = worldNames();
+    const names = shown ?? (await worldRequest(context, 'list', {})).map(item => item.file_id);
+    const taken = names.some(item => String(item).normalize('NFC').toLowerCase() === canonical)
+        || (shown !== null && Object.keys((await worldRequest(context, 'get', { name }))?.entries ?? {}).length > 0);
+    if (taken) {
         throw new Error('已有同名世界书。沿用原有作品时可用「本卷世界书」选择它。新作品请换个名称。');
     }
     const data = base ? structuredClone(base) : { entries: {} };
@@ -176,12 +182,10 @@ export async function nameCurrentChat(getContext, spec) {
         if (context.groupId || !character || !current || !isDefaultChatName(current)) return '';
         // 先落盘：改名是服务器上复制再删旧文件，防抖中的保存晚到会把旧文件写回来
         await context.saveChat();
-        const response = await fetch('/api/characters/chats', {
-            method: 'POST',
-            headers: context.getRequestHeaders(),
-            body: JSON.stringify({ avatar_url: character.avatar }),
-        });
-        const existing = response.ok ? Object.values(await response.json()).map(item => item?.file_name).filter(Boolean) : [];
+        // 只要文件名查重名：listCharacterChats 不要元数据时只让酒馆列文件名（simple），
+        // 以前让酒馆把这个角色的每个对话都从头读到尾（作者的写手角色下 52 个、75MB），开卷时卡死就有它一份。
+        // 读失败照旧当作没有别的对话，只影响重名时要不要加「 (2)」
+        const existing = (await listCharacterChats(context, character).catch(() => [])).map(item => item?.file_name).filter(Boolean);
         const base = String(await getSanitizedFilename(chatTitle(spec)) ?? '').trim();
         if (!base) return '';
         const name = uniqueChatName(base, existing.filter(file => file.replace(/\.jsonl$/i, '') !== current));

@@ -85,6 +85,20 @@ export const worldInfoCache = {
     },
 };
 
+/**
+ * 这个页面知道的世界书名单（酒馆前端的 world_names，打开页面、新建删除世界书时刷新），不发请求。
+ * 取不到返回 null，调用方退回问服务器。只能用在「列给作者看、少一本也无妨」的地方：
+ * 别的设备、别的标签页刚建的书这里看不到，要判断会不会覆盖、该不该删的地方仍然问服务器（见 snapshot.js 的 bookNames）。
+ */
+export function worldNames() {
+    const live = context();
+    if (typeof live?.getWorldInfoNames === 'function') {
+        const names = live.getWorldInfoNames();
+        if (Array.isArray(names)) return names;
+    }
+    return Array.isArray(worldInfo.world_names) ? [...worldInfo.world_names] : null;
+}
+
 export async function updateWorldInfoList() {
     const live = context();
     if (typeof live?.updateWorldInfoList === 'function') return live.updateWorldInfoList();

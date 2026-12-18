@@ -110,7 +110,10 @@
 
 - 为什么按「接口返回了什么」判断，不按 `hostName()` 分支：原版只要有一个对话带元数据就走原路，和以前完全一样；TauriTavern 哪天修好了接口，自动回到快路。
 - 原版里一个角色的对话全是空文件时也会走兜底，结果一样，只是多读几次。
-- 恢复备份前查重名只要文件名，`listCharacterChats` 不带 `metadata`，不触发逐个读。
+- 恢复备份前查重名只要文件名，`listCharacterChats` 不带 `metadata`，不触发逐个读；这时请求带 `simple: true`，酒馆只列文件名、不读文件内容（不认的宿主照旧返回完整列表）。
+- **世界书名单的代价**：酒馆 1.15 起 `/api/worldinfo/list` 把每一本世界书整份读出来解析，只为返回名字；`updateWorldInfoList` 走 `/api/settings/get`，要读全部预设。
+  所以只查某一份快照在不在时 `snapshot.js` 的 `readSnapshot` 直接读那一本（快照至少有〔快照信息〕，读到空书就是不存在）；只是列给作者挑时用 `shownBookNames`（`st-api.js` 的 `worldNames()`，读酒馆前端的 `world_names`，不发请求）；
+  要判断会不会覆盖、该不该删时才用 `bookNames` 问服务器。`writeNewBook` 覆盖页面已知的同名书时不刷新列表。
 
 其他差别目前不影响扩展：`saveMetadata()` 只存元数据、不顺带存消息（扩展改消息 `extra` 的两处都显式 `saveChat()`）；生成请求由原生层托管，
 手机切后台单次请求不容易断，但自动写本卷两次请求之间的等待仍在 WebView 里，无声音频保活在 WebView 里是否有效没验证（见 `doc/QA_PENDING.md`）。
@@ -151,7 +154,7 @@ POST `/api/settings/get`，取 `world_names` 拼成和 `/list` 一样的形状 `
 - **正文生成**不由插件发请求：普通流程只把指令插进 `#send_textarea`，作者自己点发送；自动写本卷把指令写进输入框后调 `context.generate('normal')`。两者都走酒馆自己的生成，预设、破限、世界书、注入照常生效。
 - **后台任务**走 `context.generateRaw` 或 `ConnectionManagerRequestService.sendRequest`（见 `doc/architecture/models_and_requests.md`）。
 - **隐藏旧章**：`hideChatMessageRange`（缺了退到 `/hide` 命令）。**回退建分支**：`branchChat`。
-- **对话改名**：`nameCurrentChat` 先 `saveChat()`（改名是服务器复制再删旧文件，防抖中的保存晚到会把旧文件写回来），列 `/api/characters/chats` 查重名，`uniqueChatName` 加「 (2)」，再 `context.renameChat`。只改酒馆默认时间戳名（`isDefaultChatName`）。
+- **对话改名**：`nameCurrentChat` 先 `saveChat()`（改名是服务器复制再删旧文件，防抖中的保存晚到会把旧文件写回来），用 `listCharacterChats` 只列文件名（请求带 `simple: true`，1.27.1 起；以前酒馆会把这个角色的全部对话从头读一遍）查重名，`uniqueChatName` 加「 (2)」，再 `context.renameChat`。只改酒馆默认时间戳名（`isDefaultChatName`）。
 
 ### 扩展注入（`setExtensionPrompt`）
 

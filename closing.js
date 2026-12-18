@@ -119,7 +119,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
             const texts = pickChapters((context.chat ?? [])
                 .map((message, index) => ({ message, index }))
                 .filter(({ message }) => !message.is_user && !isDiscarded(message))
-                .map(({ message, index }) => ({ index, text: messageText(context, message) })))
+                .map(({ message, index }) => ({ index, text: messageText(context, message, index) })))
                 .map(item => chapterBody(item.text).split('\n').slice(1).join('\n'));
             const names = Object.values(data.entries).filter(isLoreEntry).map(entry => String(entry.comment ?? '').trim());
             const grams = volumeGrams(texts, names);

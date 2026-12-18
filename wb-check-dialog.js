@@ -3,7 +3,7 @@
 //
 // 界面刻意收着：两百多条不全摊开，默认只看汇总，各类条目折叠起来，要改哪条再展开。
 import { loadWorldInfo, worldInfoSettings } from './st-api.js';
-import { bookNames } from './snapshot.js';
+import { shownBookNames } from './snapshot.js';
 import { SNAPSHOT_PREFIX } from './history.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
@@ -58,7 +58,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
     // previous：剧情模式的讨论对话里重新体检时，上次的体检结果（readFromBook），按它预填
     const context = getContext();
     const inPlace = Boolean(target);
-    const names = inPlace ? [] : (await bookNames(context)).filter(name => !name.startsWith(SNAPSHOT_PREFIX)).sort((a, b) => a.localeCompare(b, 'zh'));
+    const names = inPlace ? [] : (await shownBookNames(context)).filter(name => !name.startsWith(SNAPSHOT_PREFIX)).sort((a, b) => a.localeCompare(b, 'zh'));
     if (!inPlace && !names.length) throw new Error('酒馆里还没有世界书。先在酒馆的世界书界面导入一本，再来这里。');
 
     const root = el('div', 'novel-workflow-book-rules novel-workflow-wbcheck');
@@ -530,7 +530,7 @@ export async function showSourceUpdateDialog({ getContext, target }) {
     const context = getContext();
     const sourceEntry = Object.values(target.data.entries).find(entry => String(entry?.comment ?? '').trim() === SOURCE_TITLE);
     const info = readSource(sourceEntry?.content);
-    const names = (await bookNames(context)).filter(name => !name.startsWith(SNAPSHOT_PREFIX) && name !== target.name).sort((a, b) => a.localeCompare(b, 'zh'));
+    const names = (await shownBookNames(context)).filter(name => !name.startsWith(SNAPSHOT_PREFIX) && name !== target.name).sort((a, b) => a.localeCompare(b, 'zh'));
 
     const root = el('div', 'novel-workflow-book-rules novel-workflow-wbcheck');
     root.append(el('h3', '', '对比原书新版本'));

@@ -1,5 +1,6 @@
 // 独立审稿：单独发一次请求，不带聊天记录，结果显示在弹窗里，不进对话。
 // 审稿意见可以一键插进输入框，让写作模型在原对话里按意见改。
+import { loadWorldInfo } from './st-api.js';
 import { assertSameChat, readBook } from './world-state.js';
 import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, reviewContext, reviewLength, revisionPrompt } from './discussion.js';
 import { messageText } from './textfilter.js';
@@ -26,7 +27,9 @@ async function writingGuide(context, novelBook) {
     const name = context.characters?.[context.characterId]?.data?.extensions?.world;
     if (!name || name === novelBook) return [];
     try {
-        const book = await readBook(context, name);
+        // 走酒馆自己的缓存：插件从不写这本书，酒馆写正文时发给模型的也是缓存里这份；以前每次审稿都去服务器整本读
+        const book = await loadWorldInfo(name);
+        if (!book?.entries) return [];
         const enabled = Object.values(book.entries).filter(entry => entry && !entry.disable && String(entry.content ?? '').trim());
         const constant = enabled.filter(entry => entry.constant);
         const picked = [];

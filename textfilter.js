@@ -87,11 +87,13 @@ function pipeline(context, raw, { fresh, keepHtml = false }) {
  * 回的是写正文指令的，再按 chapterReplyText 整理成第一行就是章号标题（去掉正则没去掉的预设前缀、没写标题的按指令补上），
  * 这样认章、定稿、整理、导出、查原文、字数都用同一份；放在这里而不是各处认章的地方，是因为那些地方只拿得到文字。
  */
-export function messageText(context, message) {
+export function messageText(context, message, at = null) {
     if (message?.is_user) return userText(message);
     // 正文后面附带的【定稿资料】不算正文：字数、审稿、查原文、收卷节选、定稿正文都只要前面的正文
     const text = visibleText(context, message);
-    const index = context.chat?.indexOf(message) ?? -1;
+    // at：调用方循环里已经知道的下标。不传就 indexOf 找 —— 在循环里逐条调用时整体是 O(n²)，
+    // 大对话里每找一次「最近一章」就是几十万次比较。传了也核对一下确实是这条，对不上照旧去找
+    const index = Number.isInteger(at) && context.chat?.[at] === message ? at : context.chat?.indexOf(message) ?? -1;
     if (index < 0) return text;
     const asked = requestBefore(context.chat, index);
     if (!asked) return text;
@@ -169,7 +171,7 @@ export function latestChapterReply(context, number = null) {
     for (let i = context.chat.length - 1; i >= 0; i--) {
         const message = context.chat[i];
         if (message.is_user || message.is_system) continue;
-        const text = messageText(context, message);
+        const text = messageText(context, message, i);
         if (parseOutline(text).cards.length) continue;
         const found = leadingChapter(text);
         if (found !== null && (number === null || found === number)) return { text, number: found, index: i, tail: tailText(context, message) };

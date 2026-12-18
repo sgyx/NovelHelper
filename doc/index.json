@@ -15,7 +15,7 @@
       "name": "协作约定与踩坑",
       "path": "doc/conventions/_index.json",
       "about": "协作约定与踩坑汇总：先读什么、改了什么要同步什么、测试与发版流程、出过事的地方。第一次进仓库、或者要发版时必读。",
-      "doc_count": 3,
+      "doc_count": 4,
       "when_to_read": "第一次进仓库、要发版、或者不知道改了 X 还要同步什么时",
       "status": "已完成"
     },

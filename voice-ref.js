@@ -121,6 +121,31 @@ function joinGrams(a, b) {
     return '';
 }
 
+/**
+ * 判断一个 2～4 字片段和哪个人名有包含关系（人名包含它，或它包含人名），结果和逐个 includes 完全一致。
+ * 以前 frequentGrams 对每个片段都把全部人名 includes 两遍：一卷约 60 万个片段、人物条目五百来条的书就是几亿次比较，
+ * 手机上打开收卷弹窗卡十几秒。改成查表：片段最多 4 个字（按 UTF-16 最多 8 位），
+ * 「人名包含片段」= 片段在某个人名的子串表里；「片段包含人名」= 片段自己的某个子串就是一个人名。子串都按 UTF-16 切，和 includes 同一口径
+ */
+export function nameMatcher(names) {
+    const parts = new Set();
+    for (const name of names) {
+        for (let start = 0; start < name.length; start++) {
+            for (let end = start + 1; end <= Math.min(name.length, start + 8); end++) parts.add(name.slice(start, end));
+        }
+    }
+    const whole = new Set(names);
+    return key => {
+        if (!names.length) return false;
+        if (key.length <= 8 && parts.has(key)) return true;
+        if (key.length > 8) return names.some(name => name.includes(key) || key.includes(name));
+        for (let start = 0; start < key.length; start++) {
+            for (let end = start + 1; end <= key.length; end++) if (whole.has(key.slice(start, end))) return true;
+        }
+        return false;
+    };
+}
+
 /** 高频 2～4 字片段。只在汉字连写的地方切，不跨标点；含虚词的、被更长片段几乎全包含的去掉 */
 export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE, exclude = [] } = {}) {
     // 本书人名（校准时数本书正文用）：人名永远排在最前面，挤掉真正的口头禅
@@ -138,6 +163,7 @@ export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE, excl
     }
     // 先把人名从正文里挖掉再数：只排除含人名的片段的话，「林舟站在」会剩下「舟站」这种半截
     for (const name of [...names].sort((x, y) => y.length - x.length)) picked = picked.split(name).join('\n');
+    const touchesName = nameMatcher(names);
     const counts = new Map();
     for (const run of picked.split(/[^\p{Script=Han}]+/u)) {
         const list = [...run];
@@ -147,7 +173,7 @@ export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE, excl
                 if (gram.some(char => FUNCTION_CHARS.has(char))) continue;
                 const key = gram.join('');
                 if (COMMON_WORDS.has(key)) continue;
-                if (names.some(name => name.includes(key) || key.includes(name))) continue;
+                if (touchesName(key)) continue;
                 counts.set(key, (counts.get(key) ?? 0) + 1);
             }
         }

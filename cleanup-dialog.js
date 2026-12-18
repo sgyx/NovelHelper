@@ -4,12 +4,18 @@
 import { WORK_BOOK_RE, cleanupItems, isSnapshotName, snapshotName } from './history.js';
 import { bookNames, deleteBook, readSnapshot } from './snapshot.js';
 import { copyInUse } from './rewrite.js';
+import { listCharacterChats } from './world-state.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+}
+
+/** 这个角色的对话列表（带元数据），读失败给空列表：copyInUse 拿到空列表当作「在用」，和它自己读失败一样 */
+function chatList(context) {
+    return listCharacterChats(context, context.characters[context.characterId], { metadata: true }).catch(() => []);
 }
 
 /**
@@ -21,12 +27,15 @@ async function loadItems(context, book) {
     const stale = new Set();
     const inUse = new Set();
     const prefix = snapshotName(book, '');
+    // 对话列表只在真有工作副本时读、而且只读一次（见 copyInUse）
+    let chats = null;
     for (const name of names) {
         if (isSnapshotName(name) && name.startsWith(prefix) && /第\d+卷末$/.test(name)) {
             const found = await readSnapshot(context, name, names);
             if (found?.meta?.stale) stale.add(name);
         } else if (WORK_BOOK_RE.test(name) && name.replace(WORK_BOOK_RE, '') === book) {
-            if (await copyInUse(context, name)) inUse.add(name);
+            chats ??= await chatList(context);
+            if (await copyInUse(context, name, chats)) inUse.add(name);
         }
     }
     return cleanupItems(names, book, { stale, inUse });
@@ -99,10 +108,11 @@ export async function showCleanupDialog({ getContext, notice, book }) {
             const live = getContext();
             // 弹窗可能开了很久：删之前按现在的名单和对话再核一遍，别人刚开了重写对话的副本不能删
             const names = new Set(await bookNames(live));
+            const chats = picked.some(item => item.kind === 'work') ? await chatList(live) : null;
             for (const item of picked) {
                 status.textContent = `正在删除 ${done.length + failed.length + 1} / ${picked.length}…`;
                 if (!names.has(item.name)) continue;
-                if (item.kind === 'work' && await copyInUse(live, item.name)) {
+                if (item.kind === 'work' && await copyInUse(live, item.name, chats)) {
                     failed.push(`${item.name}（有重写对话在用）`);
                     continue;
                 }

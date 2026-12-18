@@ -113,6 +113,55 @@
           "about": "核心设定与总纲的可见范围、被代码解析的提示词字面量"
         }
       ]
+    },
+    {
+      "file": "performance_review.md",
+      "summary": "2026-12-18 性能评估：插件让酒馆服务器整份读写大文件的地方（列全部世界书、列全部对话、一次操作多次整对话上传、写完又整本重读）和浏览器端 O(n²)；开新卷卡死的调用链；各项改法、风险、预计效果和分批实施。还没改代码。",
+      "keywords": [
+        "性能",
+        "卡死",
+        "bookNames",
+        "listCharacterChats",
+        "simple",
+        "saveMetadata",
+        "hideChatMessageRange",
+        "WORLDINFO_UPDATED",
+        "refreshStatus",
+        "describeLength",
+        "messageText",
+        "diffSentences",
+        "renderParts"
+      ],
+      "sections": [
+        {
+          "title": "结论",
+          "about": "开销在哪、10 倍能不能做到、功能不变的前提"
+        },
+        {
+          "title": "酒馆服务器每种请求的代价",
+          "about": "保存对话、列世界书、列对话、读写世界书各花多少"
+        },
+        {
+          "title": "开新卷时发生了什么（这次卡死的那一步）",
+          "about": "openVolumeChat 的逐步读写"
+        },
+        {
+          "title": "问题清单",
+          "about": "36 条，分六类（第六类是 1.25～1.27 文风功能新增的）"
+        },
+        {
+          "title": "能提升多少",
+          "about": "各操作改前改后的读写量"
+        },
+        {
+          "title": "不改的和待作者确认的",
+          "about": "为保功能不动的部分、待确认事项"
+        },
+        {
+          "title": "分批实施",
+          "about": "四批的内容、风险和验证方法"
+        }
+      ]
     }
   ]
 }

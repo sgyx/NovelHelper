@@ -266,7 +266,15 @@ function sameChat(target, context) {
 }
 
 /** batch：{ from, to } 时一次定稿多章（设置里的定稿频率），initialText 是这几章接在一起的正文 */
-export async function showFinalizeDialog({ getContext, notice, target, original, initialText, initialTail = null, stateInReply = false, defaultChapter, batch = null }) {
+export async function showFinalizeDialog({ getContext, notice, target, original, openedBook = null, initialText, initialTail = null, stateInReply = false, defaultChapter, batch = null }) {
+    // 打开弹窗时调用方刚读过的书（original 就取自它）：打开时自动接上草稿或【定稿资料】要算常驻字数，第一次直接用它，
+    // 之后作者再点按钮就照旧现读
+    let pendingBook = openedBook;
+    const bookForConstant = async () => {
+        const book = pendingBook ?? await readBook(getContext(), target.name);
+        pendingBook = null;
+        return book;
+    };
     const oldState = original?.content ?? '';
     const targetDescription = `${target.name} / ${STATE_TITLE}`;
     const stateLimit = getLimit(getContext(), 'stateLimit');
@@ -786,7 +794,7 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
             source.value = draft.manuscript;
             refreshLength();
             generatedFor = { chapterName: draft.chapter, manuscript: draft.manuscript };
-            const book = await readBook(getContext(), target.name);
+            const book = await bookForConstant();
             baseConstant = constantChars(book) - charCount(original?.content);
             const notes = [];
             if (draft.state?.raw) {
@@ -846,7 +854,7 @@ export async function showFinalizeDialog({ getContext, notice, target, original,
         busy = true;
         refreshButtons();
         try {
-            const book = await readBook(getContext(), target.name);
+            const book = await bookForConstant();
             baseConstant = constantChars(book) - charCount(original?.content);
             generatedFor = { chapterName, manuscript };
             const notes = applyState({ status: 'fulfilled', value: initialTail }, chapterName, manuscript);

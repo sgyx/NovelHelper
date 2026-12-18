@@ -97,13 +97,14 @@ function voiceBook(context) {
  * 「试写对比」「专项调整」插入时附在末尾的本书要求：讨论对话没有章节卡，正文要求不注入，
  * 不附上的话试写照的是模型自己的习惯，不是写正文时真正发出去的要求。读不到书就说明一句，不挡插入。
  */
-export async function voiceRulesNote(getContext) {
+export async function voiceRulesNote(getContext, data = null) {
     const context = getContext();
     const bound = context.chatMetadata?.[METADATA_KEY];
     let rules = null;
     if (bound) {
         try {
-            rules = readRules(await readBook(context, baseBookName(bound)));
+            // data：调用方刚读过的主书（校准文风开对话时为了取人名已经读了一遍），给了就不再整本读一次
+            rules = readRules(data ?? await readBook(context, baseBookName(bound)));
         } catch (error) {
             console.warn('[novel-writing-workflow] 读取本书设置失败，试写没附上本书要求。', error);
         }
@@ -562,7 +563,11 @@ export async function showVoiceRefDialog({ getContext, notice, insert }) {
                 if (meta) await store().setItem(metaKey(hash), { ...meta, title, usedAt: Date.now() });
             }
             // 记下参照书的统计：校准时拿本书正文和它比（存在每本书的全局记录里，整本备份带上）
-            if (useStats) saveVoiceRecord(getContext(), book, { reference: { title, range: rangeLabel, stats, at: new Date().toISOString() } });
+            // 同一本、同一段、统计也一样（反复插几轮样段时）就不再存：存一次就要把整个酒馆设置文件传上服务器，
+            // 作者的设置文件有好几 MB。at 只是记录时间，没有地方读它，不算进比较
+            const saved = bookRegistry(getContext(), book).voice.reference;
+            const same = saved && saved.title === title && saved.range === rangeLabel && JSON.stringify(saved.stats) === JSON.stringify(stats);
+            if (useStats && !same) saveVoiceRecord(getContext(), book, { reference: { title, range: rangeLabel, stats, at: new Date().toISOString() } });
             if (notes && readJob) {
                 readJob.notes = notes;
                 await store().setItem(readJob.key, readJob);

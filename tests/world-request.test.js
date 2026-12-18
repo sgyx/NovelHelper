@@ -92,14 +92,14 @@ test('TauriTavern：列表没有元数据时逐个读对话文件头补上，空
     assert.equal(progress.length, 2);
 });
 
-test('不要元数据时不兜底，也不在请求里带 metadata', async () => {
+test('不要元数据时不兜底，只让酒馆列文件名（simple），不带 metadata', async () => {
     const calls = [];
     globalThis.fetch = async (url, options) => {
         calls.push([url, JSON.parse(options.body)]);
         return json(200, [{ file_name: '剑 第1卷.jsonl' }]);
     };
     assert.deepEqual(await listCharacterChats(context, character), [{ file_name: '剑 第1卷.jsonl' }]);
-    assert.deepEqual(calls, [['/api/characters/chats', { avatar_url: '写手.png' }]]);
+    assert.deepEqual(calls, [['/api/characters/chats', { avatar_url: '写手.png', simple: true }]]);
 });
 
 test('兜底时某个对话读失败：报错而不是跳过（跳过等于静默漏备份）', async () => {
