@@ -107,8 +107,9 @@ showRewriteDialog：循环 rewriteDialogFor(pick)，弹窗里换了卷号就关�
      否则 → 起始章号/原版章数取「第k卷末」快照信息的 startedThrough / lastChapter；
             起始章号取不到 → 弹窗显示输入框让作者填；本卷目标、上一卷结尾留空
   work = workBookName(book, k) = `${book}·重写第${k}卷`
-    已存在：copyInUse(读全部对话元数据，有没放弃的重写对话在用) → 拒绝；
-           没人用（上次中途失败留下的）→ 确认后 deleteBook
+    已存在：copyInUse(读全部对话元数据，有没放弃的重写对话在用) → blocked；
+           没人用（上次中途失败留下的）→ 确认后 deleteBook，不删 → blocked
+    blocked 时弹窗照开、只禁用「开始重写」（1.24.0）：默认卷卡住时抛错的话，连换别的卷都不行
   start = findVolumeEnd(book, k-1)；没有 → 显示「AI 倒推起点」
   目标结局预填：「第k卷末」快照的剧情状态 → 否则第k卷回顾
   [AI 倒推起点] buildRewindRequest(主书, { target: 第k-1卷结束时, before: k 卷之前的卷回顾,

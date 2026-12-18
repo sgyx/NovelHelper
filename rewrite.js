@@ -29,7 +29,7 @@ import {
 } from './snapshot.js';
 
 /** 有没有对话还在用这份工作副本（没放弃的重写对话）。读不到对话列表时当作在用：宁可挡住也不删错 */
-async function copyInUse(context, work) {
+export async function copyInUse(context, work) {
     try {
         const character = context.characters[context.characterId];
         // 读失败会抛错，落到下面的 catch，同样当作在用
@@ -144,13 +144,19 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
     const end = await findVolumeEnd(context, book, k, names);
     const source = rewriteSource(k, volume, end?.meta);
     const work = workBookName(book, k);
+    // 这一卷开不了重写时不直接抛错，照样打开弹窗、只禁用「开始重写」：
+    // 默认选中的卷正好卡住时（比如有个在用的工作副本），抛错就连换别的卷的机会都没有了
+    let blocked = '';
     if (names.includes(work)) {
-        if (await copyInUse(context, work)) throw new Error(`已经有工作副本「${work}」：到它的重写对话里继续或合并；要重来，先在那个对话里放弃重写。`);
-        // 没有任何对话在用这份副本：上次「开始重写」复制完副本、新对话却没开成（或没绑上）留下的。
-        // 不处理的话会一直被上面那句挡住，而它说的重写对话根本不存在
-        const ok = await confirmPopup(context, `发现上次开始重写时中途失败留下的工作副本「${work}」，没有任何对话在用它。删掉它重新开始？`);
-        if (!ok) throw new Error(`没有删除「${work}」。要重写第 ${k} 卷，需要先删掉这份残留的工作副本。`);
-        await deleteBook(context, work);
+        if (await copyInUse(context, work)) {
+            blocked = `已经有工作副本「${work}」：到它的重写对话里继续或合并；要重来，先在那个对话里放弃重写。`;
+        } else {
+            // 没有任何对话在用这份副本：上次「开始重写」复制完副本、新对话却没开成（或没绑上）留下的。
+            // 不处理的话会一直被上面那句挡住，而它说的重写对话根本不存在
+            const ok = await confirmPopup(context, `发现上次开始重写时中途失败留下的工作副本「${work}」，没有任何对话在用它。删掉它重新开始？`);
+            if (ok) await deleteBook(context, work);
+            else blocked = `没有删除「${work}」。要重写第 ${k} 卷，需要先删掉这份残留的工作副本（也可以用「清理快照」删）。`;
+        }
     }
     const stateLimit = getLimit(context, 'stateLimit');
     const recapLimit = getLimit(context, 'recapLimit');
@@ -248,7 +254,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
         rewindButton.disabled = busy;
         saveStartButton.disabled = busy;
         pickSelect.disabled = busy || volumes.length < 2;
-        startButton.disabled = busy || !start || startedThrough() === null || (mode() === 'keep' && !targetField.value.trim());
+        startButton.disabled = busy || Boolean(blocked) || !start || startedThrough() === null || (mode() === 'keep' && !targetField.value.trim());
     }
     root.querySelectorAll('input[name="novel-rewrite-mode"]').forEach(input => input.addEventListener('change', refresh));
     targetField.addEventListener('input', refresh);
@@ -389,6 +395,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
         }
     });
 
+    if (blocked) status.textContent = blocked;
     refresh();
     await popup.show();
     return switchTo;

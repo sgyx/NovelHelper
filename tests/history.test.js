@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     journalRecord, planUndo, applyUndo, legacyRange, stateFromHistory, trimHistory, volumeEndLabel, snapshotName,
     isSnapshotName, stamp, snapshotInfo, stripSnapshotInfo, withSnapshotInfo, supersededBy, volumeEndNumbers,
-    strayBookLabel, SNAPSHOT_PREFIX, SNAPSHOT_INFO_TITLE, rewriteChoices, rewriteSource,
+    strayBookLabel, SNAPSHOT_PREFIX, SNAPSHOT_INFO_TITLE, rewriteChoices, rewriteSource, cleanupItems,
 } from '../history.js';
 import { makeBook, fakeApi } from './fixtures/book.js';
 
@@ -335,5 +335,49 @@ describe('rewriteSource：原版信息从对话还是快照取', () => {
     });
     test('第 k 卷自己的对话还没收卷，不当作本卷对话', () => {
         assert.equal(rewriteSource(4, { ...chat, closed: false }, null).own, false);
+    });
+});
+
+describe('cleanupItems：清理快照列哪些、默认勾不勾', () => {
+    const names = [
+        '剑', '剑·外传', '别的书',
+        '〔快照〕剑·开书时', '〔快照〕剑·第1卷末', '〔快照〕剑·第2卷末', '〔快照〕剑·第10卷末',
+        '〔快照〕剑·第2卷第3章回退前·20261129-1731', '〔快照〕剑·重写第2卷前·20261129-1739', '〔快照〕剑·体检前1208-1812',
+        '剑·重写第2卷', '剑·重写第3卷',
+        '〔快照〕剑·外传·第1卷末', '剑·外传·重写第1卷', '〔快照〕别的书·第1卷末',
+    ];
+    const items = cleanupItems(names, '剑', { stale: new Set(['〔快照〕剑·第10卷末']), inUse: new Set(['剑·重写第3卷']) });
+    const byName = new Map(items.map(item => [item.name, item]));
+
+    test('只列这本书的：名字相近的《剑·外传》的快照和副本不算', () => {
+        assert.equal(items.length, 9);
+        assert.ok(!byName.has('〔快照〕剑·外传·第1卷末'));
+        assert.ok(!byName.has('剑·外传·重写第1卷'));
+        assert.ok(!byName.has('〔快照〕别的书·第1卷末'));
+        assert.ok(!byName.has('剑'));
+    });
+    test('一次性备份默认勾，卷末和开书时默认不勾', () => {
+        assert.equal(byName.get('〔快照〕剑·第2卷第3章回退前·20261129-1731').checked, true);
+        assert.equal(byName.get('〔快照〕剑·重写第2卷前·20261129-1739').kind, 'oneOff');
+        assert.equal(byName.get('〔快照〕剑·体检前1208-1812').checked, true);
+        assert.equal(byName.get('〔快照〕剑·第1卷末').checked, false);
+        assert.match(byName.get('〔快照〕剑·第1卷末').note, /重写第 2 卷/);
+        assert.equal(byName.get('〔快照〕剑·开书时').checked, false);
+    });
+    test('作废的卷末快照默认勾', () => {
+        assert.equal(byName.get('〔快照〕剑·第10卷末').kind, 'stale');
+        assert.equal(byName.get('〔快照〕剑·第10卷末').checked, true);
+    });
+    test('「重写第2卷前」是一次性备份，不是工作副本；有对话在用的副本锁住', () => {
+        assert.equal(byName.get('剑·重写第2卷').kind, 'work');
+        assert.equal(byName.get('剑·重写第2卷').checked, true);
+        assert.deepEqual([byName.get('剑·重写第3卷').checked, byName.get('剑·重写第3卷').locked], [false, true]);
+    });
+    test('排序：一次性备份、副本、作废、卷末（按卷号）、开书时', () => {
+        assert.deepEqual(items.map(item => item.kind), ['oneOff', 'oneOff', 'oneOff', 'work', 'work', 'stale', 'volumeEnd', 'volumeEnd', 'start']);
+        assert.deepEqual(items.filter(item => item.kind === 'volumeEnd').map(item => item.name), ['〔快照〕剑·第1卷末', '〔快照〕剑·第2卷末']);
+    });
+    test('清理《剑·外传》时也不会带上《剑》的', () => {
+        assert.deepEqual(cleanupItems(names, '剑·外传').map(item => item.name), ['剑·外传·重写第1卷', '〔快照〕剑·外传·第1卷末']);
     });
 });

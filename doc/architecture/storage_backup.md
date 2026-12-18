@@ -63,6 +63,15 @@
 - `findVolumeEnd` 跳过 `meta.stale` 的快照；改了结局的重写合并后，`markLaterStale` 把更后面各卷的卷末快照**标作废而不删**（作者可能还想翻旧版本）。
 - `readSnapshot` 先查名单：酒馆对不存在的名字也返回空书。
 
+### 清理快照（1.24.0）
+
+面板第 4 组「清理快照」→ `index.js` `openCleanup`（经 `runSide`，书名过 `baseBookName`：在重写对话里绑的是副本，要按主书清）→ `cleanup-dialog.js` `showCleanupDialog`。
+
+- 分类与默认勾选是纯函数 `history.js` 的 `cleanupItems(names, book, { stale, inUse })`：带时间的一次性备份（`oneOff`）、没人用的工作副本（`work`）、作废的卷末快照（`stale`）默认勾；`第N卷末`（`volumeEnd`）、`开书时`（`start`）默认不勾；`inUse` 里的副本 `locked`。
+- 归属：快照按 `snapshotName(book, '')` 前缀认，但同时对得上更长的书名（《剑》与《剑·外传》）时归更长的那本，否则清理《剑》会删掉《剑·外传》的快照。`relatedBookNames`（备份）没做这层，只是多带几本，不危险；删除不行。副本按 `WORK_BOOK_RE` 去掉后缀后和书名比。
+- 「作废」只记在快照的信息条目里，要逐本 `readSnapshot`（只读卷末快照）；「在用」用 `rewrite.js` 的 `copyInUse`（只看当前角色的对话，读不到当作在用）。
+- 删除前重新取名单、对每个副本再跑一次 `copyInUse`：弹窗可能开了很久，期间别的对话开了重写。删完重新读一遍刷新列表，弹窗不关。
+
 ## 撤销记录：定稿日志与剧情状态历史
 
 卷内回退用「逐章日志」，跨卷重写用「卷末快照」（`history.js` 头注释）：卷内每次定稿只改剧情状态和几条条目，倒着撤销是精确的；收卷整段重写前情提要、退役条目，倒推不可靠，只能靠收卷那刻的整本快照。
@@ -140,7 +149,7 @@
 
 ## 相关单测
 
-- `tests/history.test.js`：`journalRecord`、`planUndo`（uid 复用、多次改动、手动改过、条目不在、切点规则）、`applyUndo`、`legacyRange`、`stateFromHistory` / `trimHistory`、快照命名与 `stamp`、`volumeEndNumbers`、信息条目读写、`supersededBy`、`strayBookLabel`。
+- `tests/history.test.js`：`journalRecord`、`planUndo`（uid 复用、多次改动、手动改过、条目不在、切点规则）、`applyUndo`、`legacyRange`、`stateFromHistory` / `trimHistory`、快照命名与 `stamp`、`volumeEndNumbers`、信息条目读写、`supersededBy`、`strayBookLabel`、`cleanupItems`（名字相近的书不串、默认勾选、在用副本锁住、排序）。
 - `tests/backup-data.test.js`：主书名还原、相关书不误带名字相近的书、相关对话、`.jsonl` 后缀、打包往返、坏文件拒绝、缺省字段、覆盖判断、摘要计数、备份文件名。
 - `tests/chatname-draft.test.js` 的 `finalize-draft` 部分：草稿读写与可用性判断。
 

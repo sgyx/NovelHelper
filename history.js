@@ -259,6 +259,51 @@ export function rewriteSource(k, current, endMeta) {
     };
 }
 
+/* ───────────── 清理快照 ───────────── */
+
+const CLEANUP_ORDER = { oneOff: 0, work: 1, stale: 2, volumeEnd: 3, start: 4 };
+
+/**
+ * 「清理快照」列出这本书的快照和重写工作副本，并给出默认勾不勾。
+ * 默认勾的只有用完就没用的：回退前 / 重写前 / 体检前这类一次性备份、作废的卷末快照、没有对话在用的工作副本。
+ * 卷末快照和「开书时」默认不勾：以后重写下一卷就从它出发，删了只能靠 AI 倒推起点。
+ * 还有重写对话在用的工作副本锁住不让勾：删了那个对话就没书可写、也合并不了。
+ *
+ * 归属按「〔快照〕书名·」前缀认，但不能只看前缀：书《剑》和书《剑·外传》都在时，
+ * 「〔快照〕剑·外传·第1卷末」两个前缀都对得上，清理《剑》不能把它删了。所以取前缀对得上的最长书名当主人。
+ * @param {string[]} names 酒馆里全部世界书名
+ * @param {string} book 主书名
+ * @param {{ stale?: Set<string>, inUse?: Set<string> }} [state] 作废的卷末快照名、有对话在用的工作副本名
+ */
+export function cleanupItems(names, book, { stale = new Set(), inUse = new Set() } = {}) {
+    const books = names.filter(name => !isSnapshotName(name) && !WORK_BOOK_RE.test(name));
+    const owner = name => books.filter(item => name.startsWith(snapshotName(item, ''))).sort((a, b) => b.length - a.length)[0];
+    const items = [];
+    for (const name of names) {
+        if (WORK_BOOK_RE.test(name)) {
+            if (name.replace(WORK_BOOK_RE, '') !== book) continue;
+            const busy = inUse.has(name);
+            items.push({ name, kind: 'work', checked: !busy, locked: busy,
+                note: busy ? '重写还没合并或放弃：先在那个重写对话里合并或放弃（放弃会自动删掉它）' : '重写工作副本，没有对话在用（已经合并或放弃）' });
+            continue;
+        }
+        if (!isSnapshotName(name) || !name.startsWith(snapshotName(book, '')) || owner(name) !== book) continue;
+        const label = name.slice(snapshotName(book, '').length);
+        const volumeEnd = /^第(\d+)卷末$/.exec(label);
+        if (volumeEnd && stale.has(name)) {
+            items.push({ name, kind: 'stale', checked: true, locked: false, note: '改了结局的重写合并后作废，只剩翻看旧版用' });
+        } else if (volumeEnd) {
+            items.push({ name, kind: 'volumeEnd', checked: false, locked: false, note: `以后重写第 ${Number(volumeEnd[1]) + 1} 卷从这里出发，删了只能 AI 倒推起点` });
+        } else if (label === volumeEndLabel(0)) {
+            items.push({ name, kind: 'start', checked: false, locked: false, note: '以后重写第 1 卷从这里出发' });
+        } else {
+            items.push({ name, kind: 'oneOff', checked: true, locked: false, note: '动手前存的一次性备份，确认那次操作没问题就用不上了' });
+        }
+    }
+    const volumeOf = item => Number(/第(\d+)卷末$/.exec(item.name)?.[1] ?? 0);
+    return items.sort((a, b) => CLEANUP_ORDER[a.kind] - CLEANUP_ORDER[b.kind] || volumeOf(a) - volumeOf(b) || a.name.localeCompare(b.name));
+}
+
 /* ───────────── 重写合并后的旧对话 ───────────── */
 
 /**

@@ -48,6 +48,7 @@ import { bookNames, findVolumeEnd, saveBookData, saveSnapshot } from './snapshot
 import { volumeReviews } from './rewind.js';
 import { showRollbackDialog } from './rollback.js';
 import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
+import { showCleanupDialog } from './cleanup-dialog.js';
 import { showPlanExtendDialog } from './plan-dialog.js';
 import { outlineHasVolume, outlineVolumeRough, planInjection } from './planning.js';
 import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
@@ -1534,6 +1535,14 @@ function openRollback() {
     });
 }
 
+/**
+ * 清理这本书的快照和工作副本。在重写对话里打开时绑的是工作副本，按主书名清理（baseBookName），
+ * 否则只列出副本自己名下的（什么都没有）。走 runSide：重写、回退正读着快照时不能删。
+ */
+function openCleanup() {
+    return runSide('无法打开清理快照。', target => showCleanupDialog({ getContext, notice, book: baseBookName(target.name) }));
+}
+
 /** 在重写对话里是「合并 / 放弃」，在别的对话里是「开始重写」：弹窗里选第几卷，默认本对话这一卷。 */
 function openRewrite() {
     return runSide('无法打开重写。', async target => {
@@ -1767,6 +1776,7 @@ function mount() {
             planNext: openPlanNext,
             rollback: openRollback,
             rewrite: openRewrite,
+            cleanSnapshots: openCleanup,
             planPrompt: item => insertMain(item.text, { cursorAt: firstBlank(item.text) }),
         };
         panel = buildPanel(handlers);
