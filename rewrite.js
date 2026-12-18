@@ -19,7 +19,7 @@ import { VOLUME_KEY, emptyVolume, readVolume, writeVolume } from './volume.js';
 import { pruneSamples, readCalibration } from './length-calibration.js';
 import { latestChapterReply } from './textfilter.js';
 import { endingOf, findByTitle, reviewTitle } from './volume-close.js';
-import { stamp, stripSnapshotInfo, volumeEndLabel } from './history.js';
+import { rewriteChoices, rewriteSource, stamp, stripSnapshotInfo, volumeEndLabel, volumeEndNumbers } from './history.js';
 import { keepRules } from './book-rules.js';
 import {
     applyRewind, buildRewindRequest, parseRewind, recapInstructions, reviewsText, rewindInstructions, volumeReviews,
@@ -103,17 +103,46 @@ function changeRow(box, { title, badge, before, after, checked, note, editable =
 
 /* ───────────── 开始重写 ───────────── */
 
-export async function showRewriteDialog({ getContext, notice, target }) {
+/** 按世界书算写完到第几卷：卷回顾和没作废的卷末快照取大的（和 index.js 的 writtenSoFar 同一个判断）。 */
+async function writtenVolumes(context, book, data, names) {
+    const fromReviews = Math.max(0, ...volumeReviews(data).map(item => item.volume));
+    for (const number of volumeEndNumbers(names, book)) {
+        if (number <= fromReviews) break;
+        if (await findVolumeEnd(context, book, number, names)) return number;
+    }
+    return fromReviews;
+}
+
+/**
+ * 弹窗里换了卷号就关掉重开一个：整个弹窗的文案、起点快照、目标结局都跟着卷号走，
+ * 原地重算要把每一处都改成可变的，重开最不容易漏。仍在同一次 runSide 里，不会和别的弹窗并发。
+ */
+export async function showRewriteDialog(options) {
+    let pick = null;
+    for (;;) {
+        pick = await rewriteDialogFor(options, pick);
+        if (!pick) return;
+    }
+}
+
+async function rewriteDialogFor({ getContext, notice, target }, pick) {
     const context = getContext();
     const volume = readVolume(context);
-    const k = volume.volume;
-    if (volume.role === 'discussion' || !Number.isInteger(k)) throw new Error('请在要重写的那一卷的对话里打开（需要知道卷号，可在「本卷大纲」里填）。');
-    // 合并过的重写对话就是这一卷的正式对话，可以再重写；还没合并的不行（先合并或放弃）
-    if (volume.rewrite && !volume.rewrite.merged) throw new Error('这一卷正在重写：先在这个对话里合并或放弃，再重写。');
+    // 没合并的重写对话绑的是工作副本，从这里开会拿副本当主书再复制一份；先合并或放弃
+    if (volume.rewrite && !volume.rewrite.merged) throw new Error('这个对话正在重写：先在这里合并或放弃，再重写别的卷。');
     if (volume.rolledBack) throw new Error('这个对话已经回退过，只剩旧版本。');
-    if (!volume.closed) throw new Error('本卷还没收卷。卷内重写用「回退到第 N 章」（选第一章就是整卷推倒重来）；要用快照重写整卷，先收卷。');
     const book = target.name;
     const names = await bookNames(context);
+    const main = await readBook(context, book);
+    const { volumes, preset } = rewriteChoices(volume, await writtenVolumes(context, book, main, names));
+    if (!volumes.length) {
+        throw new Error(Number.isInteger(volume.volume) && !volume.closed
+            ? '本卷还没收卷，这本书也还没有收卷过的卷。卷内重写用「回退到第 N 章」（选第一章就是整卷推倒重来）；要用快照重写整卷，先收卷。'
+            : '这本书还没有收卷过的卷（世界书里没有卷回顾，也没有卷末快照）：重写本卷只能重写已收卷的卷。');
+    }
+    const k = volumes.includes(pick) ? pick : preset;
+    const end = await findVolumeEnd(context, book, k, names);
+    const source = rewriteSource(k, volume, end?.meta);
     const work = workBookName(book, k);
     if (names.includes(work)) {
         if (await copyInUse(context, work)) throw new Error(`已经有工作副本「${work}」：到它的重写对话里继续或合并；要重来，先在那个对话里放弃重写。`);
@@ -129,8 +158,11 @@ export async function showRewriteDialog({ getContext, notice, target }) {
     const root = el('section', 'novel-workflow-archive');
     root.innerHTML = `
         <h3>重写第 ${k} 卷</h3>
+        <label>重写第几卷<select data-pick class="text_pole"></select></label>
+        <p data-pick-hint class="novel-workflow-hint"></p>
         <p class="novel-workflow-hint">从「${volumeEndLabel(k - 1)}」的快照复制一本工作副本，新开一个对话绑定它来重写。重写期间主世界书一个字都不改；
         写完、收卷之后，在重写对话里点「合并重写」才写回。中途不想要了，放弃即可，什么都不受影响。</p>
+        <label data-started-wrap hidden>第 ${k} 卷之前已经写到第几章 <span class="novel-workflow-hint">快照里没记，请自己填：每卷章号从第 1 章重新编的填 0，章号接着上一卷往下数的填上一卷最后一章的章号</span><input data-started class="text_pole" type="number" min="0" step="1"></label>
         <div class="novel-workflow-section">
             <h4>起点 <span data-start-status class="novel-workflow-hint"></span></h4>
             <div data-rebuild hidden>
@@ -169,17 +201,34 @@ export async function showRewriteDialog({ getContext, notice, target }) {
     const startButton = $('[data-start]');
     const status = $('[data-status]');
     const mode = () => root.querySelector('input[name="novel-rewrite-mode"]:checked').value;
+    const pickSelect = $('[data-pick]');
+    const startedWrap = $('[data-started-wrap]');
+    const startedField = $('[data-started]');
+
+    for (const number of volumes) pickSelect.append(new Option(`第 ${number} 卷${number === volume.volume ? '（本对话）' : ''}`, String(number)));
+    pickSelect.value = String(k);
+    pickSelect.disabled = volumes.length < 2;
+    $('[data-pick-hint]').textContent = source.own
+        ? '在这本书的任何一个对话里都能打开重写；选别的卷时，起点、目标结局和章号都从快照里取。'
+        : `不在第 ${k} 卷自己的对话里（那一卷的对话删了也没关系）：起点、目标结局和章号从快照里取；原版的本卷目标只记在那一卷的对话里，这里取不到，排纲时在【本卷主线或调整】里写清楚这一卷要怎么写。`;
+    // 起始章号只有本卷对话和卷末快照里有；都取不到时让作者填，填错了新章号会和前后卷接不上
+    startedField.value = String(source.startedThrough);
+    startedWrap.hidden = source.startedKnown;
+    const startedThrough = () => {
+        if (source.startedKnown) return source.startedThrough;
+        const value = Number(startedField.value);
+        return Number.isInteger(value) && value >= 0 ? value : null;
+    };
 
     let start = await findVolumeEnd(context, book, k - 1, names);
     let busy = false;
+    let switchTo = null;
     let rewind = null;
     let rewindRows = [];
     let stateField = null;
     let recapField = null;
 
     // 目标结局：本卷卷末快照里的剧情状态最准；没有快照就用本卷回顾
-    const main = await readBook(context, book);
-    const end = await findVolumeEnd(context, book, k, names);
     const endState = end ? findState(end.data)?.content : '';
     const review = findByTitle(main, reviewTitle(k))?.content ?? '';
     targetField.value = endState || review;
@@ -198,10 +247,17 @@ export async function showRewriteDialog({ getContext, notice, target }) {
         targetWrap.hidden = mode() !== 'keep';
         rewindButton.disabled = busy;
         saveStartButton.disabled = busy;
-        startButton.disabled = busy || !start || (mode() === 'keep' && !targetField.value.trim());
+        pickSelect.disabled = busy || volumes.length < 2;
+        startButton.disabled = busy || !start || startedThrough() === null || (mode() === 'keep' && !targetField.value.trim());
     }
     root.querySelectorAll('input[name="novel-rewrite-mode"]').forEach(input => input.addEventListener('change', refresh));
     targetField.addEventListener('input', refresh);
+    startedField.addEventListener('input', refresh);
+    pickSelect.addEventListener('change', async () => {
+        if (busy) return;
+        switchTo = Number(pickSelect.value);
+        await popup.complete(POPUP_RESULT.CANCELLED);
+    });
 
     rewindButton.addEventListener('click', async () => {
         busy = true;
@@ -217,7 +273,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
             const request = buildRewindRequest(data, {
                 target: k - 1 > 0 ? `第${k - 1}卷结束时` : '开书时（第一卷还没开写）',
                 before: reviewsText(reviews.filter(item => item.volume < k)),
-                ending: volume.previousEnding,
+                ending: source.previousEnding,
                 discarded: `${reviewsText(reviews.filter(item => item.volume >= k))}\n\n（另：当前剧情状态是「${stateHead}」，可能比上面的回顾更新；凡是晚于目标时间点的事实都要去掉。）`,
                 state,
                 recap: findByTitle(data, RECAP_TITLE)?.content ?? '',
@@ -257,7 +313,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
             if (recapEntry) recapEntry.content = recapField.value.trim();
             // 第 k 卷及以后的卷回顾在那个时间点还不存在，留着的话提到卷名就会把「未来」调出来
             for (const item of volumeReviews(data)) if (item.volume >= k) delete data.entries[item.entry.uid];
-            const name = await saveSnapshot(live, book, volumeEndLabel(k - 1), { kind: 'volumeEnd', rebuilt: true, volume: k - 1, ending: volume.previousEnding }, data);
+            const name = await saveSnapshot(live, book, volumeEndLabel(k - 1), { kind: 'volumeEnd', rebuilt: true, volume: k - 1, ending: source.previousEnding }, data);
             start = await readSnapshot(live, name);
             notice(`起点快照「${name}」已存好。`, 'success');
         } catch (error) {
@@ -273,6 +329,8 @@ export async function showRewriteDialog({ getContext, notice, target }) {
 
     startButton.addEventListener('click', async () => {
         if (!start || busy) return;
+        const firstBefore = startedThrough();
+        if (firstBefore === null) return;
         busy = true;
         refresh();
         let opened = false;
@@ -289,7 +347,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
             const rewrite = {
                 source: book, volume: k, mode: mode(), work, startSnapshot: start.name,
                 targetEnd: mode() === 'keep' ? targetField.value.trim() : '',
-                originalGoal: volume.goal, originalLast: volume.archivedThrough, originalChat: target.chatId, merged: false,
+                originalGoal: source.originalGoal, originalLast: source.originalLast, originalChat: source.own ? target.chatId : null, merged: false,
             };
             await live.saveChat();
             await doNewChat();
@@ -301,12 +359,12 @@ export async function showRewriteDialog({ getContext, notice, target }) {
                 ...emptyVolume(),
                 volume: k,
                 previousEnding: start.meta.ending ?? '',
-                startedThrough: volume.startedThrough,
-                archivedThrough: volume.startedThrough,
+                startedThrough: firstBefore,
+                archivedThrough: firstBefore,
                 epoch: bookRegistry(getContext(), book).epoch,
                 rewrite,
                 // 折扣沿用（同一个写作模型）；这一卷的旧样本作废，重写的章要重新记
-                lengthCalibration: pruneSamples(readCalibration(volume), volume.startedThrough + 1),
+                lengthCalibration: pruneSamples(readCalibration(volume), firstBefore + 1),
             });
             const renameNote = await nameCurrentChat(getContext, { book, kind: 'rewrite', volume: k });
             if (renameNote) notice(renameNote, 'warning');
@@ -323,7 +381,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
                 }
             }
             status.textContent = opened
-                ? `新对话已创建，但没能设好：${error.message}。回到原来的卷对话重新点「重写本卷」，会提示清掉这次留下的工作副本。`
+                ? `新对话已创建，但没能设好：${error.message}。回到原来的对话重新点「重写本卷」、选同一卷，会提示清掉这次留下的工作副本。`
                 : `${error.message || '开始重写失败。'}${cleanup}`;
         } finally {
             busy = false;
@@ -333,6 +391,7 @@ export async function showRewriteDialog({ getContext, notice, target }) {
 
     refresh();
     await popup.show();
+    return switchTo;
 }
 
 /* ───────────── 合并或放弃 ───────────── */
@@ -528,9 +587,10 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
                     }
                 }
                 await saveBookData(live, source, merged);
-                const originalCount = rewrite.originalLast - volume.startedThrough;
+                // 在别的对话里开的重写、卷末快照又没记章数时，原版章数不知道，就不比了
+                const originalCount = Number.isInteger(rewrite.originalLast) ? rewrite.originalLast - volume.startedThrough : null;
                 const newCount = volume.archivedThrough - volume.startedThrough;
-                if (originalCount !== newCount) report.push(`注意：原第 ${k} 卷 ${originalCount} 章，重写后 ${newCount} 章，后面各卷如果章号接着往下数会对不上`);
+                if (originalCount !== null && originalCount !== newCount) report.push(`注意：原第 ${k} 卷 ${originalCount} 章，重写后 ${newCount} 章，后面各卷如果章号接着往下数会对不上`);
             }
             // 新的卷末快照：以后重写第 k+1 卷，从这里出发
             await saveSnapshot(live, source, volumeEndLabel(k), {

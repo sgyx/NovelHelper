@@ -208,6 +208,57 @@ export function withSnapshotInfo(data, meta) {
     return copy;
 }
 
+/* ───────────── 重写本卷：选哪一卷、从哪取资料 ───────────── */
+
+/**
+ * 「重写本卷」能选哪几卷、默认选哪一卷。
+ * 为什么不只认当前对话的卷号：那一卷的对话被删了（或作者就在最新一卷的对话里），原来就没法重写它，
+ * 可它的起点快照还在服务器上，重写真正要的只是那份快照。所以按世界书判断写完了几卷（卷回顾、没作废的卷末快照），
+ * 第 1 卷到最后一卷都能选。当前对话那一卷还没收卷时不列它：卷内重写走「回退到第 N 章」。
+ * @param {{ volume?: number, closed?: boolean } | null} current 当前对话的卷数据（讨论对话没有卷号）
+ * @param {number} written 按世界书算写完到第几卷
+ * @returns {{ volumes: number[], preset: number | null }}
+ */
+export function rewriteChoices(current, written) {
+    const own = Number.isInteger(current?.volume) && current.volume > 0 ? current.volume : null;
+    const last = Math.max(Number.isInteger(written) ? written : 0, own && current.closed ? own : 0);
+    const volumes = [];
+    for (let number = 1; number <= last; number++) {
+        if (number === own && !current.closed) continue;
+        volumes.push(number);
+    }
+    const preset = own && current.closed && volumes.includes(own) ? own : volumes.at(-1) ?? null;
+    return { volumes, preset };
+}
+
+/**
+ * 重写第 k 卷要用到的原版信息。在第 k 卷自己的对话里打开，按对话里的卷数据取（和以前一样）；
+ * 在别的对话里打开（那一卷的对话可能已经删了），只能从「第k卷末」快照的信息条目取，取不到的留空：
+ * - 起始章号取不到时 startedKnown = false，弹窗让作者自己填。不能拿「第k-1卷末」的 lastChapter 顶：
+ *   剧情模式每卷章号从 1 重编，那是上一卷的章数，不是这一卷的起点。
+ * - 原版本卷目标只存在卷对话里，取不到就没有（排纲时写「没有记录」）。
+ * - 上一卷结尾原文只给 AI 倒推起点用；有起点快照时开始重写用的是快照里记的结尾，不用这个。
+ */
+export function rewriteSource(k, current, endMeta) {
+    const own = Boolean(current && current.role !== 'discussion' && current.volume === k && current.closed);
+    if (own) {
+        return {
+            own, startedThrough: current.startedThrough ?? 0, startedKnown: true, originalLast: current.archivedThrough ?? null,
+            originalGoal: current.goal ?? '', previousEnding: current.previousEnding ?? '',
+        };
+    }
+    const started = endMeta?.startedThrough;
+    const last = endMeta?.lastChapter;
+    return {
+        own,
+        startedThrough: Number.isInteger(started) && started >= 0 ? started : 0,
+        startedKnown: Number.isInteger(started) && started >= 0,
+        originalLast: Number.isInteger(last) ? last : null,
+        originalGoal: '',
+        previousEnding: '',
+    };
+}
+
 /* ───────────── 重写合并后的旧对话 ───────────── */
 
 /**

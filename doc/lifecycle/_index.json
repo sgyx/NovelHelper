@@ -57,10 +57,10 @@
         "DISCARDED_FLAG", "isDiscarded", "rolledBack", "replanFrom", "branchChat", "rewindInstructions", "buildRewindRequest",
         "parseRewind", "applyRewind", "volumeReviews", "recapInstructions", "showRewriteDialog", "showRewriteMergeDialog",
         "workBookName", "copyInUse", "keepRules", "recordMerge", "bookRegistry", "supersededBy", "epoch", "rewriteTargetBlock",
-        "saveSnapshot", "readSnapshot", "findVolumeEnd", "markLaterStale", "stripSnapshotInfo", "withSnapshotInfo",
+        "rewriteChoices", "rewriteSource", "writtenVolumes", "saveSnapshot", "readSnapshot", "findVolumeEnd", "markLaterStale", "stripSnapshotInfo", "withSnapshotInfo",
         "snapshotName", "volumeEndLabel", "SNAPSHOT_PREFIX", "SNAPSHOT_INFO_TITLE", "WORK_BOOK_RE",
         "回退到第 N 章", "AI 倒推这几章", "从第 N 章起重新排纲", "分支对话", "重写本卷", "保留结局", "改结局", "目标结局",
-        "AI 倒推起点", "存为起点快照", "开始重写", "合并重写", "放弃这次重写", "重新生成前情提要", "〔快照〕", "〔快照信息〕", "工作副本"
+        "AI 倒推起点", "存为起点快照", "重写第几卷", "开始重写", "合并重写", "放弃这次重写", "重新生成前情提要", "〔快照〕", "〔快照信息〕", "工作副本"
       ],
       "sections": [
         { "title": "关键文件", "about": "回退、倒推、重写、快照各自的文件与入口" },

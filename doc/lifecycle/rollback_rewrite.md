@@ -1,6 +1,6 @@
 # 快照、回退到第 N 章、重写本卷
 
-> 类别：lifecycle · 更新：2026-12-13 · 状态：已实现
+> 类别：lifecycle · 更新：2026-12-18 · 状态：已实现
 
 世界书里存的是「写到现在为止」的状态，写坏了想从前面重来，必须把世界书一起退回去，否则模型会带着作废剧情的
 事实往下写。按范围分两套机制（`history.js` 开头注释）：
@@ -18,8 +18,8 @@
 |------|------|
 | `rollback.js` | 「回退到第 N 章」弹窗 `showRollbackDialog`：撤销计划预览、AI 倒推没留底的章、退世界书、改卷数据、建分支或隐藏+作废标记、重算隐藏；`batchStartFor` |
 | `rewind.js` | AI 倒推纯逻辑：`rewindInstructions` / `buildRewindRequest` / `parseRewind` / `applyRewind`；`volumeReviews` / `reviewsText`；保留结局合并用的 `recapInstructions` |
-| `rewrite.js` | 「重写本卷」：`showRewriteDialog`（起点快照/倒推起点、选模式、复制工作副本、开重写对话）与 `showRewriteMergeDialog`（合并或放弃）；`workBookName` |
-| `history.js` | 纯逻辑：`journalRecord`、`planUndo`、`applyUndo`、`legacyRange`、`stateFromHistory`、`trimHistory`；快照命名 `snapshotName` / `volumeEndLabel` / `stamp`；快照信息条目；`supersededBy`（重写合并后旧对话作废判断）；`WORK_BOOK_RE` |
+| `rewrite.js` | 「重写本卷」：`showRewriteDialog`（选卷号、起点快照/倒推起点、选模式、复制工作副本、开重写对话）与 `showRewriteMergeDialog`（合并或放弃）；`workBookName`、`writtenVolumes` |
+| `history.js` | 纯逻辑：`journalRecord`、`planUndo`、`applyUndo`、`legacyRange`、`stateFromHistory`、`trimHistory`；快照命名 `snapshotName` / `volumeEndLabel` / `stamp`；快照信息条目；重写选卷 `rewriteChoices` 与原版信息来源 `rewriteSource`；`supersededBy`（重写合并后旧对话作废判断）；`WORK_BOOK_RE` |
 | `snapshot.js` | 快照读写：`saveSnapshot`、`readSnapshot`、`findVolumeEnd`、`markLaterStale`、`saveBookData`、`writeNewBook`、`deleteBook` |
 | `finalize.js` | 定稿时写 journal（`journalRecord`）；回退切点 `rollbackCut`，`rehide` 用的 `hideEndFor` / `draftRangeFor` |
 | `volume.js` | `rewriteTargetBlock`（保留结局重写的目标结局注入）、`DISCARDED_FLAG` / `isDiscarded` |
@@ -95,8 +95,17 @@
 面板第 4 组「重写本卷」→ openRewrite → runSide
   volume.rewrite 存在且未合并未放弃 → showRewriteMergeDialog
   否则 assertWritable → showRewriteDialog
-showRewriteDialog（k = 本卷卷号）
-  拒绝：讨论对话或没有卷号 / 重写进行中 / 已回退 / 没收卷（卷内用回退）
+showRewriteDialog：循环 rewriteDialogFor(pick)，弹窗里换了卷号就关掉、按新卷号重开（1.23.0）
+  拒绝：本对话是没合并的重写对话（绑的是工作副本）/ 已回退
+  written = writtenVolumes：卷回顾最大卷号与没作废的卷末快照取大的（同 index.js 的 writtenSoFar）
+  { volumes, preset } = rewriteChoices(本对话卷数据, written)
+     1..max(written, 本对话已收卷的卷号)，去掉本对话那一卷（没收卷时）；默认本对话这一卷，否则最后一卷
+     一卷都没有 → 拒绝（没收卷的本卷提示用回退）
+  k = pick ?? preset；end = findVolumeEnd(k)
+  source = rewriteSource(k, 本对话卷数据, end.meta)
+     本对话就是已收卷的第 k 卷 → 起始章号、原版章数、本卷目标、上一卷结尾全按对话（和 1.23.0 以前一样）
+     否则 → 起始章号/原版章数取「第k卷末」快照信息的 startedThrough / lastChapter；
+            起始章号取不到 → 弹窗显示输入框让作者填；本卷目标、上一卷结尾留空
   work = workBookName(book, k) = `${book}·重写第${k}卷`
     已存在：copyInUse(读全部对话元数据，有没放弃的重写对话在用) → 拒绝；
            没人用（上次中途失败留下的）→ 确认后 deleteBook
@@ -111,9 +120,10 @@ showRewriteDialog（k = 本卷卷号）
      writeNewBook(work, stripSnapshotInfo(start.data))
      rewrite = { source, volume: k, mode: 'keep'|'change', work, startSnapshot, targetEnd,
                  originalGoal, originalLast, originalChat, merged: false }
+               （不在第 k 卷对话里开的：originalGoal = ''、originalChat = null、originalLast 可能为 null）
      saveChat → doNewChat → bindBook(work)
      writeVolume({ ...emptyVolume(), volume: k, previousEnding: start.meta.ending,
-                   startedThrough: 原 startedThrough, archivedThrough: 原 startedThrough, epoch, rewrite })
+                   startedThrough: source 或作者填的起始章号, archivedThrough: 同左, epoch, rewrite })
      失败且副本已建、对话没开成 → 删副本
 之后在重写对话里排纲、写章、定稿、收卷（收卷不存卷末快照）→ 「下一步」= 合并重写
 showRewriteMergeDialog
@@ -162,6 +172,10 @@ showRewriteMergeDialog
   从 from 起往后全部）的合并，命中即旧版，`assertWritable` 拦住定稿/收卷。
 - **合并后重写对话成为正式对话**：重新 `bindBook` 到主书，写入新 epoch。`done` 标记防止弹窗没关掉时再点一次合并
   （第二次会拿主书当工作副本再合并一遍）。
+- **重写不绑在那一卷的对话上**（1.23.0）：重写真正要的只是「第k-1卷末」快照，卷对话只提供卷号、起始章号、原版目标。
+  作者删了旧卷对话、或者就在最新一卷对话里，原来就没法重写早先的卷，只能手动改名复制世界书，旧对话也不会被 epoch 标成旧版。
+  所以卷号在弹窗里选，原版信息取不到的就从卷末快照取或让作者填。起始章号不能拿「第k-1卷末」的 `lastChapter` 顶：
+  剧情模式每卷章号从 1 重编（`openNextVolume` 新卷 `startedThrough = 0`），那是上一卷的章数。
 - **AI 倒推的边界**（`parseRewind`）：`updates` 只认发出去的相关条目（没看过原文的条目改写等于凭空覆盖）；`remove`
   认整本里的普通条目（首次登场的条目可能没被摘要点名）；同一条既删又改以删为准；改写为空或没变的不算。
   `applyRewind` 和定稿一样核对生成时看到的旧正文，被改过的跳过。
@@ -227,6 +241,7 @@ showRewriteMergeDialog
   （定稿 10 章、留 2 章可见、回退到第 3 章）时会切在第 9 章前，分支里留下旧的第 3～8 章，`rehide` 还会把它们取消隐藏发给模型。
   回退到第 1 章也能切（`hideEndFor` 在 `keepFrom <= 1` 时直接返回 -1）。找不到这一章时 cut 为 -1，聊天消息不动，世界书和卷数据照常退回。
   测试：`tests/rollback-cut.test.js`。
+- 保留结局合并时的章数提醒要判 `originalLast` 是整数：不在卷对话里开、卷末快照又没记章数时它是 `null`，直接相减会报出离谱的章数差。
 - 合并必须先存快照、再改主书；`done = true` 要在合并落盘后立刻设，防重复合并。
 - 改结局合并后 `markLaterStale(source, k + 1)`，`findVolumeEnd` 跳过 stale；不要改成删除。
 - 开始重写时：副本建好但对话没开成要删副本；对话开成了但没设好则不能删（会有对话指着它），只提示。
@@ -237,13 +252,14 @@ showRewriteMergeDialog
 
 - `tests/history.test.js`：`journalRecord`、`planUndo`（uid 复用、多次改动、冲突、条目不在、切点、无状态条目）、
   `applyUndo`、`legacyRange`、`stateFromHistory` / `trimHistory`、快照命名与 `stamp`、`volumeEndNumbers`、
-  快照信息条目、`supersededBy`、`strayBookLabel`。
+  快照信息条目、`supersededBy`、`strayBookLabel`、`rewriteChoices`（对话删了也能选、本卷没收卷不列、讨论对话）、
+  `rewriteSource`（本卷对话 / 别的对话 / 快照没记起始章号 / 没有卷末快照）。
 - `tests/rewind.test.js`：`rewindInstructions` / `recapInstructions`、`buildRewindRequest`、`parseRewind`、
   `volumeReviews` / `reviewsText`、`applyRewind`。
 - `tests/finalize-batch.test.js`：攒章定稿的 journal 与 `batchStartFor`、`legacyRange`。
 - `tests/rollback-cut.test.js`：回退切点 `rollbackCut`（回退到已隐藏的章、同一章多版、作废旧章、第 1 章）。
 - `tests/volume.test.js`：「保留结局」重写卷只在排纲和最后两章注入目标结局。
-- `rollback.js` 的弹窗流程、`rewrite.js` 全部（开始/合并/放弃）**没有单测**。
+- `rollback.js` 的弹窗流程、`rewrite.js` 全部（选卷重开、开始/合并/放弃）**没有单测**。
 
 ## 改动时要同步
 

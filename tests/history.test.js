@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     journalRecord, planUndo, applyUndo, legacyRange, stateFromHistory, trimHistory, volumeEndLabel, snapshotName,
     isSnapshotName, stamp, snapshotInfo, stripSnapshotInfo, withSnapshotInfo, supersededBy, volumeEndNumbers,
-    strayBookLabel, SNAPSHOT_PREFIX, SNAPSHOT_INFO_TITLE,
+    strayBookLabel, SNAPSHOT_PREFIX, SNAPSHOT_INFO_TITLE, rewriteChoices, rewriteSource,
 } from '../history.js';
 import { makeBook, fakeApi } from './fixtures/book.js';
 
@@ -281,5 +281,59 @@ describe('strayBookLabel', () => {
         assert.equal(strayBookLabel('半山私语', novel, '半山私语'), '');
         assert.equal(strayBookLabel('', novel, '半山私语'), '');
         assert.equal(strayBookLabel('空书', null, '半山私语'), '');
+    });
+});
+
+describe('rewriteChoices：重写本卷能选哪几卷', () => {
+    test('第 4 卷的对话删了，在第 9 卷对话里也能选第 4 卷', () => {
+        const { volumes, preset } = rewriteChoices({ volume: 9, closed: true }, 9);
+        assert.deepEqual(volumes, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert.equal(preset, 9);
+    });
+    test('当前卷还没收卷：不列它（卷内用回退），默认选最后收卷的那卷', () => {
+        const { volumes, preset } = rewriteChoices({ volume: 9, closed: false }, 8);
+        assert.deepEqual(volumes, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert.equal(preset, 8);
+    });
+    test('在讨论对话里打开：按世界书算写完几卷', () => {
+        assert.deepEqual(rewriteChoices({ role: 'discussion' }, 3), { volumes: [1, 2, 3], preset: 3 });
+    });
+    test('在已收卷的旧卷对话里打开，默认还是这一卷', () => {
+        assert.equal(rewriteChoices({ volume: 4, closed: true }, 9).preset, 4);
+    });
+    test('世界书算不出卷数时，当前对话收过卷也算', () => {
+        assert.deepEqual(rewriteChoices({ volume: 2, closed: true }, 0), { volumes: [1, 2], preset: 2 });
+    });
+    test('一卷都没收：没得选', () => {
+        assert.deepEqual(rewriteChoices({ volume: 1, closed: false }, 0), { volumes: [], preset: null });
+        assert.deepEqual(rewriteChoices(null, 0), { volumes: [], preset: null });
+    });
+});
+
+describe('rewriteSource：原版信息从对话还是快照取', () => {
+    const chat = { volume: 4, closed: true, startedThrough: 0, archivedThrough: 30, goal: '原目标', previousEnding: '上卷结尾' };
+    test('在第 k 卷自己的对话里：全按对话', () => {
+        assert.deepEqual(rewriteSource(4, chat, { startedThrough: 5, lastChapter: 99 }), {
+            own: true, startedThrough: 0, startedKnown: true, originalLast: 30, originalGoal: '原目标', previousEnding: '上卷结尾',
+        });
+    });
+    test('在别的卷对话里：章号从第 k 卷末快照取，目标和结尾取不到', () => {
+        assert.deepEqual(rewriteSource(4, { ...chat, volume: 9 }, { startedThrough: 0, lastChapter: 28 }), {
+            own: false, startedThrough: 0, startedKnown: true, originalLast: 28, originalGoal: '', previousEnding: '',
+        });
+    });
+    test('快照没记起始章号：标出来让作者填，不拿上一卷章数顶', () => {
+        const source = rewriteSource(4, { role: 'discussion' }, { lastChapter: 28 });
+        assert.equal(source.startedKnown, false);
+        assert.equal(source.startedThrough, 0);
+        assert.equal(source.originalLast, 28);
+    });
+    test('没有第 k 卷末快照', () => {
+        assert.deepEqual(rewriteSource(4, null, undefined), {
+            own: false, startedThrough: 0, startedKnown: false, originalLast: null, originalGoal: '', previousEnding: '',
+        });
+    });
+    test('第 k 卷自己的对话还没收卷，不当作本卷对话', () => {
+        assert.equal(rewriteSource(4, { ...chat, closed: false }, null).own, false);
     });
 });

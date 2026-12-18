@@ -1534,7 +1534,7 @@ function openRollback() {
     });
 }
 
-/** 在重写对话里是「合并 / 放弃」，在普通卷对话里是「开始重写这一卷」。 */
+/** 在重写对话里是「合并 / 放弃」，在别的对话里是「开始重写」：弹窗里选第几卷，默认本对话这一卷。 */
 function openRewrite() {
     return runSide('无法打开重写。', async target => {
         const volume = readVolume(getContext());
