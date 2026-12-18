@@ -97,8 +97,10 @@ export function checkVoice(text, { names = [] } = {}) {
     return { count, over: count > VOICE_LIMIT, items };
 }
 
-// 【正文要求】里明显在说口吻、腔调的词。对话、描写、叙述这类词太宽，正文要求几乎每条都会中，先不算
-const VOICE_WORD_RE = /文风|口吻|语气|腔调|笔调|基调|风格|幽默|吐槽|句式|长句|短句|文笔|语感/;
+// 【正文要求】里明显在说口吻、叙述方式的词。对话、描写、叙述这类词太宽，正文要求几乎每条都会中，先不算
+const VOICE_WORD_RE = /文风|口吻|语气|腔调|笔调|基调|风格|幽默|吐槽|句式|长句|短句|文笔|语感|人称/;
+// 一行里的编号条目「1.」「2、」「（3）」：前面是行首、句末标点或空白
+const ITEM_MARK_RE = /(^|[。；;！？!?\s])(?=[（(]?\d{1,2}[.、．)）])/g;
 
 function bigrams(text) {
     const chars = [...String(text ?? '').replace(/[\s\p{P}]/gu, '')];
@@ -108,35 +110,67 @@ function bigrams(text) {
 }
 
 /**
- * 【正文要求】里和新【文风】可能重复的行：建书时文风多半已经写进了正文要求（SETTINGS_RULE 让它收文风），
- * 整合后两处都写就是同一件事每章说两遍。只标出来让作者手删，插件不删：误标了删错是作者的正文要求。
- * 一行算疑似重复：说的是口吻类的事，或者和新文风的字面重合多（两字片段一半以上在文风里出现过）。
- * 返回 [{ index, line, reason }]，index 是第几行（从 0 起，空行也算一行，方便原样删）。
+ * 【正文要求】拆成条目：一行一条；一行里写了两条以上编号（「1.……。2.……」）就按编号拆开。
+ * 作者的正文要求常常是一整行连着写十几条（《铁与玫瑰》就是），按行判断的话要么整行标出、要么一条不标。
+ * 返回 [{ line, from, to, text }]：第几行、在这一行里的起止，删条目时按它拼回。
  */
-export function overlapLines(write, voice) {
-    const voiceGrams = bigrams(voice);
+export function requirementItems(write) {
     const lines = String(write ?? '').replace(/\r\n?/g, '\n').split('\n');
-    const result = [];
-    lines.forEach((line, index) => {
-        const text = line.trim();
-        if (!text) return;
-        if (VOICE_WORD_RE.test(text)) {
-            result.push({ index, line, reason: '说的是口吻、文风' });
+    const items = [];
+    lines.forEach((line, lineIndex) => {
+        if (!line.trim()) return;
+        const starts = [];
+        for (const match of line.matchAll(ITEM_MARK_RE)) starts.push(match.index + match[1].length);
+        const lead = line.length - line.trimStart().length;
+        if (starts.length < 2 || starts[0] !== lead) {
+            items.push({ line: lineIndex, from: 0, to: line.length, text: line.trim() });
             return;
         }
-        const grams = bigrams(text);
+        starts.forEach((from, index) => {
+            const to = starts[index + 1] ?? line.length;
+            items.push({ line: lineIndex, from: index ? from : 0, to, text: line.slice(from, to).trim() });
+        });
+    });
+    return items;
+}
+
+/**
+ * 【正文要求】里和新【文风】可能重复的条目：建书时文风多半已经写进了正文要求（SETTINGS_RULE 让它收文风），
+ * 整合后两处都写就是同一件事每章说两遍。只标出来让作者手删，插件不删：误标了删错是作者的正文要求。
+ * 一条算疑似重复：说的是口吻、叙述方式，或者和新文风的字面重合多（两字片段一半以上在文风里出现过）。
+ * 返回 [{ index, text, reason }]，index 是 requirementItems 里的下标。
+ */
+export function overlapItems(write, voice) {
+    const voiceGrams = bigrams(voice);
+    const result = [];
+    requirementItems(write).forEach((item, index) => {
+        if (VOICE_WORD_RE.test(item.text)) {
+            result.push({ index, text: item.text, reason: '说的是口吻、叙述方式' });
+            return;
+        }
+        const grams = bigrams(item.text);
         if (grams.size < 4 || !voiceGrams.size) return;
         let shared = 0;
         for (const gram of grams) if (voiceGrams.has(gram)) shared += 1;
-        if (shared / grams.size >= 0.5) result.push({ index, line, reason: '和新文风说的差不多' });
+        if (shared / grams.size >= 0.5) result.push({ index, text: item.text, reason: '和新文风说的差不多' });
     });
     return result;
 }
 
-/** 删掉作者勾选的行（index 来自 overlapLines），其余原样拼回 */
-export function dropLines(write, indexes) {
+/** 删掉作者勾选的条目（index 来自 requirementItems / overlapItems），同一行里别的条目和其余各行原样留着 */
+export function dropItems(write, indexes) {
     const drop = new Set(indexes);
-    return String(write ?? '').replace(/\r\n?/g, '\n').split('\n').filter((_, index) => !drop.has(index)).join('\n').trim();
+    const lines = String(write ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const items = requirementItems(write);
+    const kept = lines.map((line, lineIndex) => {
+        const own = items.map((item, index) => ({ ...item, index })).filter(item => item.line === lineIndex);
+        if (!own.length) return line;
+        const rest = own.filter(item => !drop.has(item.index));
+        if (!rest.length) return null;
+        if (rest.length === own.length) return line;
+        return rest.map(item => line.slice(item.from, item.to)).join('').trim();
+    });
+    return kept.filter(line => line !== null).join('\n').trim();
 }
 
 /* ---- 整合时和参照样段逐字比对 ---- */
@@ -188,33 +222,34 @@ export function copiedSpans(voice, sources, min = COPY_MIN) {
 
 const MERGED_MARK = '〓合并后的文风〓';
 const CONFLICT_MARK = '〓冲突〓';
-const DUP_MARK = '〓正文要求里重复的行〓';
+const DUP_MARK = '〓正文要求里重复的条目〓';
 export const MERGE_MARKERS = [MERGED_MARK, CONFLICT_MARK, DUP_MARK];
 
 export const MERGE_INSTRUCTIONS = `你在帮作者整理一本小说的文风说明。这份说明每章写正文时都会发给写作模型。
-请求里有：现在的文风（可能是空的）、新的文风小结、本书正文要求（带行号）。
+请求里有：现在的文风（可能是空的）、新的文风小结、本书正文要求（逐条编了号）。
 1. 把新旧两份合成一份：两边一致的合成一条；新的补充了的照新的；两边说法冲突的，照新的写进合并稿，同时在「冲突」里逐条列出两边各怎么说，让作者自己看要不要改回去。
 2. 合并稿只写这本书和通用写法规范不同的写法；不写剧情走向和人物以后的变化，不点名具体人物，不写例句，不用「严禁、绝不、必须」这类重话；800 字以内。
-3. 找出正文要求里和合并稿说的是同一件事的行（口吻、句子、对话写法这类），写行号。只是情节、能力、设定类的要求不算重复。`;
+3. 找出正文要求里和合并稿说的是同一件事的条目（口吻、句子、对话写法这类），写编号。只是情节、能力、设定类的要求不算重复。`;
 
 export const MERGE_FORMAT = `${MERGED_MARK}
 （合并后的文风全文）
 ${CONFLICT_MARK}
 每条一行，写明新旧各怎么说；没有就写「无」
 ${DUP_MARK}
-行号，用逗号隔开；没有就写「无」`;
+编号，用逗号隔开；没有就写「无」`;
 
 export function mergeRequest({ old, fresh, write }) {
-    const lines = String(write ?? '').replace(/\r\n?/g, '\n').split('\n');
+    // 按条目编号（不是按行）：正文要求常常一行连着写十几条，按行编号模型没法指出是哪一条
+    const items = requirementItems(write);
     return JSON.stringify({
         现在的文风: String(old ?? '').trim() || '（空）',
         新的文风小结: String(fresh ?? '').trim(),
-        本书正文要求: lines.map((line, index) => (line.trim() ? `${index + 1}｜${line}` : '')).filter(Boolean).join('\n') || '（空）',
+        本书正文要求: items.map((item, index) => `${index + 1}｜${item.text}`).join('\n') || '（空）',
     });
 }
 
 /**
- * 读回合并结果。行号按请求里的 1 起算，换成 overlapLines 用的 0 起下标；超出范围的丢掉。
+ * 读回合并结果。编号按请求里的 1 起算，换成 requirementItems 的 0 起下标；超出范围的丢掉。
  * 没有「合并后的文风」标记时返回 null：模型没按格式写，不能拿整段回复去替换作者的文风。
  */
 export function parseMerge(raw, write) {
@@ -231,9 +266,57 @@ export function parseMerge(raw, write) {
     if (!merged) return null;
     const conflictText = conflictAt >= 0 ? cut(conflictAt + CONFLICT_MARK.length, dupAt) : '';
     const conflicts = conflictText.split('\n').map(line => line.replace(/^[-*•\d.、\s]+/, '').trim()).filter(line => line && !/^无[。.]?$/.test(line));
-    const lines = String(write ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const count = requirementItems(write).length;
     const dupText = dupAt >= 0 ? cut(dupAt + DUP_MARK.length) : '';
-    // 空行、越界的行号丢掉：请求里空行没列，模型说的行号对不上就不算
-    const dups = [...new Set([...dupText.matchAll(/\d+/g)].map(match => Number(match[0]) - 1))].filter(index => index >= 0 && index < lines.length && lines[index].trim());
+    // 越界的编号丢掉：模型说的编号对不上就不算
+    const dups = [...new Set([...dupText.matchAll(/\d+/g)].map(match => Number(match[0]) - 1))].filter(index => index >= 0 && index < count);
     return { merged, conflicts, dups };
+}
+
+/* ---- 人物说话行（第三期）：人物条目开头的「说话：」「对主角：」两行 ---- */
+
+// 「说话：」写性情和说话方式（主要人物 80 字、其余 40 字），「对主角：」写他此刻对主角的态度（30 字，作者填）。
+// 放在人物条目开头：人物条目常常写到八九百字，放后面会被淹没。人物条目只在这人出场时按关键词带出，
+// 一章只出场三四个人，不像集中写在一条常驻里那样每章把全员都发一遍。
+export const SPEECH_KEYS = ['说话', '对主角'];
+export const SPEECH_LIMITS = { 说话: 80, 对主角: 30 };
+const SPEECH_RE = /^\s*(说话|对主角)\s*[:：]\s*(.*)$/;
+
+/**
+ * 拆出条目里的说话行。返回 { speech: { 说话, 对主角 }, lines: 原样的说话行, rest: 其余正文 }。
+ * 同一种写了几行的取第一行（后面的当正文留着，免得悄悄丢字）。
+ */
+export function splitSpeech(content) {
+    const speech = {};
+    const lines = [];
+    const rest = [];
+    for (const line of String(content ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+        const match = line.match(SPEECH_RE);
+        if (match && !(match[1] in speech)) {
+            speech[match[1]] = match[2].trim();
+            lines.push(`${match[1]}：${match[2].trim()}`);
+            continue;
+        }
+        rest.push(line);
+    }
+    return { speech, lines, rest: rest.join('\n').replace(/^\n+/, '') };
+}
+
+/**
+ * 把说话行放回条目开头。content 里模型自己写的说话行去掉，以原来的为准：
+ * 定稿、AI 倒推都让模型返回整条新正文，发出去时说话行已经拆掉了（模型看不到，也就不会删改），这里拼回来。
+ * speechLines 为空时原样返回（没有说话行的条目、没启用文风的书都不受影响）。
+ */
+export function withSpeech(content, speechLines) {
+    const lines = (speechLines ?? []).filter(Boolean);
+    if (!lines.length) return String(content ?? '');
+    const { rest } = splitSpeech(content);
+    return [...lines, rest].filter(part => String(part).trim()).join('\n');
+}
+
+/** 汇总编辑窗写回一条人物条目：说话行按 SPEECH_KEYS 的顺序放开头，空着的那行不写 */
+export function setSpeech(content, values) {
+    const { rest } = splitSpeech(content);
+    const lines = SPEECH_KEYS.map(key => [key, String(values?.[key] ?? '').trim()]).filter(([, value]) => value).map(([key, value]) => `${key}：${value}`);
+    return [...lines, rest].filter(part => String(part).trim()).join('\n');
 }

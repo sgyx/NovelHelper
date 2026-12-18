@@ -1229,3 +1229,19 @@
 .novel-workflow-voice-sample .menu_button {
     margin-top: 0.3rem;
 }
+
+/* 人物说话：一人一块，「说话」「对主角」两行并排，窄屏上下排 */
+.novel-workflow-voice-speech {
+    display: grid;
+    gap: 0.3rem;
+    padding: 0.4rem 0.5rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+}
+
+.novel-workflow-voice label.novel-workflow-voice-speech-field {
+    display: grid;
+    grid-template-columns: 3.5em 1fr auto;
+    align-items: center;
+    gap: 0.4rem;
+}

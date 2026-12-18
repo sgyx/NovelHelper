@@ -13,6 +13,8 @@ export const VOLUME_KEY = 'novel_writing_workflow';
 export const INJECT_KEY = 'novel-writing-workflow-outline';
 // 只交给酒馆世界书扫描、不发给模型的那一份注入，见 scanText
 export const SCAN_INJECT_KEY = 'novel-writing-workflow-scan';
+// 文风放深度 2 时单独用的注入键（设置里「文风放在哪」）。深度 1 时【文风】并在本卷注入里，这个键是空的
+export const VOICE_INJECT_KEY = 'novel-writing-workflow-voice';
 const FIELDS = [
     ['承接', 'carry'],
     ['必达', 'must'],
@@ -614,10 +616,13 @@ export function applyInjection(context, volume) {
     // getContext() 没有暴露这两个枚举，只能写数值：IN_CHAT = 1，SYSTEM = 0（见酒馆 script.js）。
     // 放在聊天记录倒数第 1 条之前（深度 1），离生成点近、模型最看得见；文本为空时等于撤掉注入。
     // 定稿资料的规则要放最后：它管的是回复末尾怎么写
+    // 文风放深度 1（默认）：并在本卷注入里、正文要求前面；放深度 2：单独一个注入键，和作者通用的
+    // 「正文写法提醒」（世界书深度 2 条目）同一条消息、排在它后面（酒馆按键名排序，customDepthWI_ 在前）。哪个好要实测
+    const voiceDepth2 = getSettings(context).voiceDepth === 2;
     const extra = [
         writeThreadsBlock(threads, nextCard(volume)),
         // 文风在正文要求前面：正文要求是作者的硬要求，离生成点越近越管用。都只在有当前章节卡时带（见 injectionText）
-        voiceBlock(voiceRules),
+        voiceDepth2 ? '' : voiceBlock(voiceRules),
         writeRulesBlock(writeRules),
         getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '',
     ].filter(Boolean).join('\n\n');
@@ -625,6 +630,9 @@ export function applyInjection(context, volume) {
     // 位置 NONE = -1：酒馆按位置取注入拼请求时取不到它，所以不会发给模型；scan = true 让它参与世界书扫描。
     // 和本卷注入放在同一处设：两份必须同进同退，否则换了对话还拿上一卷的章节卡调条目
     context.setExtensionPrompt(SCAN_INJECT_KEY, scanText(volume), -1, 0, true, 0);
+    // 深度 2 的文风和本卷注入同进同退：只在有当前章节卡时带；scan 必须是 false，否则文风里写到的名字会把条目调出来
+    const card = volume.cards.length ? nextCard(volume) : null;
+    context.setExtensionPrompt(VOICE_INJECT_KEY, voiceDepth2 && card ? voiceBlock(voiceRules) : '', 1, 2, false, 0);
 }
 
 /**

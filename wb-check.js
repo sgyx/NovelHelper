@@ -29,7 +29,7 @@ const PLUGIN_TITLES = new Set([...BUDGET_EXEMPT_TITLES, STYLE_TITLE, BOOK_RULES_
 export const CATEGORIES = {
     setting: { label: '设定', action: 'keep', note: '人物、地点、势力、世界规则：原样保留' },
     engine: { label: '玩法引擎', action: 'disable', note: '变量、状态栏、输出格式、扮演规则、插画提示：写小说用不上，还会把正文带成扮演格式。停用后留在书里，想要可以再打开' },
-    style: { label: '写作要求', action: 'migrate', note: '文风、基调、对话格式：整理进本书设置的正文要求，原条目停用' },
+    style: { label: '写作要求', action: 'migrate', note: '文风、基调、对话格式：整理进本书设置（规则进正文要求，口吻进文风），原条目停用' },
     divider: { label: '分隔和空条目', action: 'drop', note: '「====开始====」这类给编辑器分区用的条目，没有内容，不复制' },
     off: { label: '原书就停用的', action: 'keep', note: '原书里本来就是停用的，照原样复制，仍然停用' },
 };
@@ -506,11 +506,12 @@ export function applySourceUpdate(work, source, { added = [], changed = [] }, { 
 }
 
 /** 写作要求类条目整理成本书设置用的指令。只返回正文要求和节奏建议，不编造原文没有的东西 */
-export const STYLE_MIGRATE_INSTRUCTIONS = `作者要用一本现成的世界书（原本是给角色扮演写的）来写小说。下面是其中讲文风、基调、对话写法的条目。请把它们整理成写小说用的「正文要求」：
-- 只保留对写小说正文有用的要求：文风、基调、叙事节奏、描写和对白的写法、需要避免的写法；
-- 去掉扮演专用的部分：对玩家（{{user}}）的称呼、互动规则、输出格式标签、变量和状态栏、审查流程；
-- 改成第三人称小说的说法；原文没有的要求不要加；每条一行，合计不超过 600 字。
-只返回 JSON：{"write":"整理后的正文要求，每条一行","pace":"紧凑、张弛、舒缓三选一，原文看不出来就留空"}`;
+export const STYLE_MIGRATE_INSTRUCTIONS = `作者要用一本现成的世界书（原本是给角色扮演写的）来写小说。下面是其中讲文风、基调、对话写法的条目。请把它们整理成写小说用的两部分：
+- write（正文要求）：每章都要守的规则，比如视角和人称、需要避免的写法、对白格式、描写的尺度；
+- voice（文风）：这本书的口吻，比如腔调、叙述离主角多近、幽默从哪来、句子和节奏、描写偏好；
+- 只保留对写小说正文有用的要求；去掉扮演专用的部分：对玩家（{{user}}）的称呼、互动规则、输出格式标签、变量和状态栏、审查流程；
+- 改成第三人称小说的说法；原文没有的要求不要加；不用「严禁、必须」这类重话；两部分各自每条一行，合计不超过 600 字。分不清放哪边的放 write。
+只返回 JSON：{"write":"整理后的正文要求，每条一行","voice":"整理后的文风，每条一行，原文没讲口吻就留空","pace":"紧凑、张弛、舒缓三选一，原文看不出来就留空"}`;
 
 /** 书里的〔来源〕条目记着哪些条目是原书带来的；没有这条（不是用现成世界书开的书）返回空集合 */
 export function importedUids(book) {
@@ -558,6 +559,8 @@ export function readFromBook(saved) {
         plan: Object.fromEntries(Object.entries(plan).filter(([, action]) => action in ACTIONS)),
         removedKeys: Object.fromEntries(Object.entries(removed).map(([uid, keys]) => [uid, new Set(Array.isArray(keys) ? keys.map(String) : [])])),
         style: text(saved.style).trim(),
+        // 体检整理出的口吻类要求（1.27.0），建书时进本书设置的【文风】；之前的体检结果没有，按空的
+        voice: text(saved.voice).trim(),
         pace: text(saved.pace).trim(),
         at: text(saved.at),
         // 编号 → 体检时的条目名：建书时对一下，原书重新导入过、编号对不上的按默认处理（见 actionFor）
@@ -565,9 +568,9 @@ export function readFromBook(saved) {
     };
 }
 
-export function fromBookForSave({ source, protagonist, plan, removedKeys, style, pace, titles = null, at = new Date().toISOString() }) {
+export function fromBookForSave({ source, protagonist, plan, removedKeys, style, voice = '', pace, titles = null, at = new Date().toISOString() }) {
     return {
-        source, protagonist, plan, style, pace, at, titles,
+        source, protagonist, plan, style, voice, pace, at, titles,
         removedKeys: Object.fromEntries(Object.entries(removedKeys ?? {}).map(([uid, keys]) => [uid, [...keys]]).filter(([, keys]) => keys.length)),
     };
 }

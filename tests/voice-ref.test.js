@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BATCH_CHARS, SAMPLE_MAX, SAMPLE_MIN, calibrationMessage, compareStats, features, frequentGrams, paragraphs, pickSamples, readSegmentChars, readSegments, refStats, sampleAt, sampleKind, sampleMessage, statsText } from '../voice-ref.js';
+import { BATCH_CHARS, SAMPLE_MAX, SAMPLE_MIN, calibrationMessage, compareStats, features, frequentGrams, relativeKinds, volumeGrams, paragraphs, pickSamples, readSegmentChars, readSegments, refStats, sampleAt, sampleKind, sampleMessage, statsText } from '../voice-ref.js';
 
 const dialoguePara = '“老张，你来了？”他推开门，“坐吧，茶刚泡好。”';
 const narration = '城外的河在入冬以后就慢了下来，岸边的芦苇一层压着一层，风从北面的山口灌进来，把远处的炊烟扯成一条细线，像是谁在灰白的天上随手划了一笔。';
@@ -50,9 +50,26 @@ describe('frequentGrams', () => {
         assert.deepEqual(grams, ['风从北面山口灌进来']);
     });
 
+    test('常用词和指定排除的人名不算', () => {
+        const text = Array.from({ length: 10 }, () => '林舟，觉得，自己，拔刀。').join('\n');
+        const grams = frequentGrams(text, { exclude: ['林舟'] }).map(item => item.gram);
+        assert.ok(!grams.some(gram => gram.includes('林舟') || gram === '觉得' || gram === '自己'), grams.join('、'));
+        assert.ok(grams.includes('拔刀'));
+    });
+
     test('含虚词的片段不算', () => {
         const grams = frequentGrams(Array.from({ length: 10 }, () => '他的手。').join('\n')).map(item => item.gram);
         assert.ok(!grams.some(gram => gram.includes('的')));
+    });
+});
+
+describe('relativeKinds', () => {
+    test('和同一本书的别的段落比：叹号多的书不会每段都算情绪', () => {
+        const shout = '他冲进门！“快走！”“去哪？！”“别问了！”';
+        const calm = '他把门关上，坐下来，慢慢喝茶，窗外的雨一直没有停。';
+        const texts = [...Array.from({ length: 8 }, () => `${shout}\n${calm}`), `${shout}${shout}${shout}`];
+        const kinds = relativeKinds(texts);
+        assert.ok(kinds.filter(kind => kind === '情绪').length <= 3, kinds.join(','));
     });
 });
 
@@ -161,5 +178,19 @@ describe('模型通读：readSegments / readSegmentChars', () => {
 
     test('插入的消息可以带通读笔记', () => {
         assert.match(sampleMessage({ title: '参照', samples: [], notes: '叙述贴得很近。' }), /【通读笔记】[^\n]*\n叙述贴得很近。/);
+    });
+});
+
+describe('volumeGrams', () => {
+    test('本卷高频词串去掉本书人名', () => {
+        const texts = Array.from({ length: 6 }, () => '林舟，拉开车门。林舟，锁上保险柜。');
+        const grams = volumeGrams(texts, ['林舟']).map(item => item.gram);
+        assert.ok(grams.includes('拉开车门') && grams.includes('锁上保险柜'));
+        assert.ok(!grams.some(gram => gram.includes('林舟')));
+    });
+
+    test('人名后面紧接的字不留半截', () => {
+        const grams = volumeGrams(Array.from({ length: 6 }, () => '林舟站在山门前。'), ['林舟']).map(item => item.gram);
+        assert.ok(!grams.some(gram => gram.startsWith('舟')), grams.join('、'));
     });
 });

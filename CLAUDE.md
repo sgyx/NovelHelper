@@ -92,12 +92,13 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `spice.js` 的 `resolvePatches`、`spice-dialog.js` 的 `JOB_VERSION` | 整段加料传进去的是范围那一段，必须传 `offset: range.start`，漏了改动落到全书开头附近，不报错；`JOB_VERSION` 加字段不要升，读到版本不对的进度会当没有，作者花钱生成的结果就找不回来 |
 | `book-rules.js` 的 `parseRules`、`threads.js` 的 `statusOf` | 解析规则防误吞；状态判成「已了结」的线不再发给模型，否定词靠 `NOT_YET_RE` 先去掉 |
 | 字数校准（`length-calibration.js` + `volume.js` 的 `withLengthSamples`） | 可选功能，总开关 `lengthCalibrationOn` 默认关，用到折扣的地方都要过它（`activeFactor`）；只改告诉写作模型的字数；审稿、面板、定稿、改稿必须用真实目标。推进进度的每条路都要记样本，漏一处那条路上折扣不动；样本只认写本章指令写出来的版本（`draftChapterTexts`），认成审稿改稿或压缩稿会拉偏；超长看最近 3 章平均、一次最多动 10 个点（1.13.0 单章一步到位来回跳过）；写短重写只在自动调整开着、正打折扣时触发，自动写本卷每章只重写一次（`lengthRewrites`） |
+| `lore.js` 的 `buildLoreRequest` / `parseLoreResponse`、`rewind.js` 的 `buildRewindRequest` / `parseRewind` | 人物条目开头的「说话：」「对主角：」两行发请求前拆掉、解析时拼回（`voice.js` 的 `splitSpeech` / `withSpeech`）；漏了哪一处，模型整条重写时就把作者写的说话行改掉或删掉，不报错 |
 | `wb-check.js` 的 `PLUGIN_TITLES` / `IMPORTED_FIELD` | 漏登记的插件条目会被体检停用或删掉；原书条目必须靠条目上的标记识别 |
 
 ## 当前进度
 
-- ✅ 当前版本 1.26.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
-- ✅ 文风（可选）1.25.0 第一期（文风对话、参照小说、整合进【文风】、写正文注入、审稿次查）、1.26.0 第二期（校准文风、模型通读、模型合并与找重复、逐字比对），见 `doc/craft/book_style_requirement.md`；本地酒馆 + 假模型走过，没接真模型；第三期（人物说话行）没做
+- ✅ 当前版本 1.27.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 文风（可选）1.25.0 第一期（文风对话、参照小说、整合进【文风】、写正文注入、审稿次查）、1.26.0 第二期（校准文风、模型通读、模型合并与找重复、逐字比对）、1.27.0 第三期（人物说话行、收卷高频词串、注入深度开关、体检口吻分进文风），见 `doc/craft/book_style_requirement.md`；本地酒馆 + 假模型走过，没接真模型
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份
 - ✅ 续写已有小说、改写原作、查原文、轻量模式、世界书体检
 - ✅ 原作加料：1.22.0 重做成圈一段原文加料（整段返回补丁、逐条勾选、按意见重写、导出），见 `doc/continuation/spice.md`；只用假模型在本地走过，没用真模型

@@ -49,7 +49,7 @@ export function voiceNote(result) {
     return lines.join('\n');
 }
 
-export async function showBookRulesDialog({ getContext, notice, onSaved, onDefineVoice }) {
+export async function showBookRulesDialog({ getContext, notice, onSaved, onDefineVoice, onSpeech }) {
     const context = getContext();
     const current = activeBook(context);
     // 只认对话绑定的作品书：没绑时 activeBook 会退回角色自带的世界书，那可能是别人角色卡里的书，不能往里写
@@ -99,12 +99,16 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
     defineVoice.type = 'button';
     // 轻量模式的书不开文风对话（面板「文风」按钮也只在剧情模式显示）；想用文风直接在这一栏手填
     defineVoice.hidden = !onDefineVoice || saved.mode === '轻量';
+    // 人物说话行只对填了文风的书（没启用文风的书，人物条目格式一点不变）
+    const speechButton = el('button', 'menu_button', '人物说话');
+    speechButton.type = 'button';
+    speechButton.hidden = !onSpeech || saved.mode === '轻量' || !saved.voice;
     const actions = el('div', 'novel-workflow-actions');
     const saveButton = el('button', 'menu_button', '保存');
     saveButton.type = 'button';
     const status = el('span', 'novel-workflow-hint');
     status.setAttribute('role', 'status');
-    actions.append(saveButton, defineVoice, status);
+    actions.append(saveButton, defineVoice, speechButton, status);
     root.append(position, plan.box, write.box, voice.box, actions);
 
     const inputs = { focus: focus.input, pace: pace.input, structure: structure.input, plan: plan.input, write: write.input, voice: voice.input };
@@ -166,17 +170,19 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
     });
 
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
-    let leaveForVoice = false;
-    // 先关弹窗再开文风对话：开着的弹窗之后一保存，表单里的旧文风会盖掉文风对话整合进来的
-    defineVoice.addEventListener('click', async () => {
-        if (busy) return;
-        if (dirty()) {
-            status.textContent = '有改动还没保存：先保存，或撤回改动，再开文风对话。';
-            return;
-        }
-        leaveForVoice = true;
-        await popup.complete(POPUP_RESULT.AFFIRMATIVE);
-    });
+    let leaveFor = null;
+    // 先关弹窗再开文风对话、人物说话：开着的弹窗之后一保存，表单里的旧值会盖掉别处刚写进来的
+    for (const [node, run] of [[defineVoice, onDefineVoice], [speechButton, onSpeech]]) {
+        node.addEventListener('click', async () => {
+            if (busy) return;
+            if (dirty()) {
+                status.textContent = '有改动还没保存：先保存，或撤回改动，再走。';
+                return;
+            }
+            leaveFor = run;
+            await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        });
+    }
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
         wide: true,
         leftAlign: true,
@@ -192,5 +198,5 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
         },
     });
     await popup.show();
-    if (leaveForVoice) onDefineVoice?.();
+    if (leaveFor) leaveFor();
 }

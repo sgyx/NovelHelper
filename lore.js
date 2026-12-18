@@ -2,6 +2,7 @@
 //
 // 关键约束：只把「本章正文里提到的条目」发给模型，而不是整本世界书。
 // 写到第五、六卷时世界书会有一两百条，全发既贵又会让模型乱改不相干的条目。
+import { splitSpeech, withSpeech } from './voice.js';
 import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { evidenceList } from './evidence.js';
 import { RECENT_MARK, importedUids, splitRecent, withRecent } from './wb-check.js';
@@ -86,7 +87,9 @@ export function buildLoreRequest(book, manuscript, chapterName) {
     const candidates = findCandidates(book, manuscript);
     const imported = importedUids(book);
     const describe = entry => {
-        if (!imported.has(entry.uid)) return { title: entry.comment, keywords: entry.key, content: entry.content };
+        // 说话行（「说话：」「对主角：」，作者在本书设置的「人物说话」里定）不发给模型：模型返回的是整条新正文，
+        // 代码看不出它删了哪一行，所以干脆不让它看到，解析回复时再拼回去（parseLoreResponse）
+        if (!imported.has(entry.uid)) return { title: entry.comment, keywords: entry.key, content: splitSpeech(entry.content).rest };
         const { base, recent } = splitRecent(entry.content);
         return { title: entry.comment, keywords: entry.key, 原书条目: true, 原书设定: base, 近况: recent || '（还没有）' };
     };
@@ -142,8 +145,11 @@ export function parseLoreResponse(response, candidates, book) {
             else if (change.update) changes.push(change.update);
             continue;
         }
-        if (!content || content === String(entry.content ?? '').trim()) continue;
-        changes.push({ type: 'update', uid: entry.uid, title, before: String(entry.content ?? ''), content, keys: entry.key, reason: String(item?.reason ?? '').trim(), evidence: evidenceList(item?.evidence) });
+        // 拼回发请求时拆掉的说话行，以原来的为准（模型自己又写了的去掉）。不放在共用的写回函数里拼：
+        // 那样定稿弹窗的新旧对比会显示「说话行被删了」
+        const merged = content ? withSpeech(content, splitSpeech(entry.content).lines) : '';
+        if (!merged || merged === String(entry.content ?? '').trim()) continue;
+        changes.push({ type: 'update', uid: entry.uid, title, before: String(entry.content ?? ''), content: merged, keys: entry.key, reason: String(item?.reason ?? '').trim(), evidence: evidenceList(item?.evidence) });
     }
     for (const item of Array.isArray(data.created) ? data.created : []) {
         const title = String(item?.title ?? '').trim();

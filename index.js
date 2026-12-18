@@ -25,8 +25,8 @@ import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
 import { bookRegistry, finalizeEvery, getLimit, getSettings, lengthCalibrationOn, saveVoiceRecord } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
-import { PACES, applyRules, isLight, positionText, readRules, withPlanRules } from './book-rules.js';
-import { showBookRulesDialog } from './book-rules-dialog.js';
+import { applyRules, isLight, mergeMigrated, positionText, readRules, withPlanRules } from './book-rules.js';
+import { loreNames, showBookRulesDialog } from './book-rules-dialog.js';
 import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection, readRevision } from './draft.js';
 import { ensureInjections } from './prompt-guard.js';
@@ -40,7 +40,7 @@ import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    DISCARDED_FLAG, INJECT_KEY, SCAN_INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withChapterHeading, withLengthSamples, writeVolume,
+    DISCARDED_FLAG, INJECT_KEY, SCAN_INJECT_KEY, VOICE_INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withChapterHeading, withLengthSamples, writeVolume,
 } from './volume.js';
 import { activeFactor, needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
@@ -50,7 +50,7 @@ import { showRollbackDialog } from './rollback.js';
 import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
 import { showCleanupDialog } from './cleanup-dialog.js';
 import { latestSummary } from './voice.js';
-import { calibrationDraft, chatChapters, pickCalibrationChapters, showVoiceHub, showVoiceMergeDialog, showVoiceRefDialog, showVoiceStart, voiceRulesNote } from './voice-dialog.js';
+import { calibrationDraft, chatChapters, pickCalibrationChapters, showSpeechDialog, showVoiceHub, showVoiceMergeDialog, showVoiceRefDialog, showVoiceStart, voiceRulesNote } from './voice-dialog.js';
 import { showPlanExtendDialog } from './plan-dialog.js';
 import { outlineHasVolume, outlineVolumeRough, planInjection } from './planning.js';
 import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
@@ -570,6 +570,7 @@ async function refreshStatusOnce({ readState }) {
         setBookMode();
         getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
         getContext().setExtensionPrompt(SCAN_INJECT_KEY, '', -1, 0);
+        getContext().setExtensionPrompt(VOICE_INJECT_KEY, '', 1, 2);
         getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
         planInjectChat = '';
         getContext().setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);
@@ -1160,10 +1161,8 @@ async function openCheckBook() {
         }
         await writeChecked(target, '体检前', book => {
             const counts = applyInPlace(book, result.plan, { protagonist: result.protagonist, removedKeys: result.removedKeys });
-            if (result.style || result.pace) {
-                const rules = readRules(book);
-                if (result.style && !rules.write.includes(result.style)) rules.write = [rules.write, result.style].filter(Boolean).join('\n');
-                if (!rules.pace && PACES.includes(result.pace)) rules.pace = result.pace;
+            if (result.style || result.voice || result.pace) {
+                const rules = mergeMigrated(readRules(book), result);
                 applyRules(book, rules, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
             }
             const protectedCount = result.protect ? protectKeyEntries(book) : 0;
@@ -1172,7 +1171,7 @@ async function openCheckBook() {
                 counts.trigger ? `${counts.trigger} 条改成按关键词触发` : '',
                 counts.drop ? `删掉 ${counts.drop} 条` : '',
                 counts.keys ? `${counts.keys} 条删了关键词` : '',
-                result.style ? '写作要求并进了本书设置' : '',
+                result.style || result.voice ? '写作要求并进了本书设置' : '',
                 protectedCount ? `${protectedCount} 条关键条目设成不受预算限制` : '',
             ].filter(Boolean).join('，') || '没有要改的';
         });
@@ -1205,7 +1204,7 @@ async function writeChecked(target, label, change) {
 async function openBookRules() {
     if (autopilotBusy()) return;
     try {
-        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus(), onDefineVoice: () => void openVoice() });
+        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus(), onDefineVoice: () => void openVoice(), onSpeech: () => void openSpeech() });
     } catch (error) {
         notice(error.message || '无法打开本书设置。', 'error');
     }
@@ -1624,7 +1623,9 @@ async function openVoiceCalibrate(chapters = chatChapters(getContext())) {
     return openVoiceChat({
         kind: 'calibrate',
         after: async book => {
-            const draft = calibrationDraft(getContext(), book, picked, volumeNumber);
+            // 本书人物条目名：高频词串里去掉人名（读不到书就不去，不挡校准）
+            const names = await readBook(getContext(), book).then(loreNames).catch(() => []);
+            const draft = calibrationDraft(getContext(), book, picked, volumeNumber, names);
             if (draft.baseline) saveVoiceRecord(getContext(), book, { baseline: draft.baseline });
             const note = await voiceRulesNote(getContext);
             await insertMain(`${draft.text}\n\n${note}`, { cursorAt: firstBlank(draft.text) });
@@ -1644,6 +1645,12 @@ function openVoiceMerge() {
         .catch(error => notice(error.message || '无法整合文风。', 'error'));
 }
 
+function openSpeech() {
+    if (autopilotBusy()) return;
+    return showSpeechDialog({ getContext, notice, isBusy: autopilotBusy, onSaved: () => void refreshStatus() })
+        .catch(error => notice(error.message || '无法打开人物说话。', 'error'));
+}
+
 /** 面板「文风」：在文风对话里给参照小说和整合两个入口，别处新开文风对话 */
 function openVoice() {
     if (autopilotBusy()) return;
@@ -1655,7 +1662,7 @@ function openVoice() {
         if (chapters.length) return showVoiceStart({ getContext, chapters: chapters.length, onDefine: () => openVoiceChat(), onCalibrate: () => openVoiceCalibrate(chapters) });
         return openVoiceChat();
     }
-    return showVoiceHub({ getContext, onRef: openVoiceRef, onMerge: openVoiceMerge, onNew: () => openVoiceChat() });
+    return showVoiceHub({ getContext, onRef: openVoiceRef, onMerge: openVoiceMerge, onNew: () => openVoiceChat(), onSpeech: openSpeech });
 }
 
 /** 在重写对话里是「合并 / 放弃」，在别的对话里是「开始重写」：弹窗里选第几卷，默认本对话这一卷。 */

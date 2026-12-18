@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    BOOK_RULES_TITLE, applyRules, changedRules, findRulesEntry, formatRules, keepRules, parseRules, positionText, readRules, voiceBlock, withPlanRules, writeRulesBlock,
+    BOOK_RULES_TITLE, applyRules, changedRules, mergeMigrated, findRulesEntry, formatRules, keepRules, parseRules, positionText, readRules, voiceBlock, withPlanRules, writeRulesBlock,
 } from '../book-rules.js';
 import { isRetired } from '../planning.js';
 import { isLoreEntry } from '../lore.js';
@@ -340,5 +340,34 @@ describe('写正文时注入文风', async () => {
         setWriteRules('');
         applyInjection(context, volume);
         assert.ok(!Object.values(prompts).some(value => String(value).includes('【本书文风】')));
+    });
+
+    test('设置成深度 2 时文风单独一条（深度 2、不参与扫描），本卷注入里不再有', () => {
+        const calls = {};
+        const context = { extensionSettings: { novelWritingWorkflow: { voiceDepth: 2 } }, setExtensionPrompt: (key, value, position, depth, scan) => { calls[key] = { value, position, depth, scan }; } };
+        setWriteRules('对白短句', '叙述贴着主角');
+        applyInjection(context, volume);
+        const voice = calls['novel-writing-workflow-voice'];
+        assert.match(voice.value, /^【本书文风】/);
+        assert.equal(voice.depth, 2);
+        assert.equal(voice.scan, false);
+        assert.ok(!calls['novel-writing-workflow-outline'].value.includes('【本书文风】'));
+        applyInjection(context, { ...volume, cards: [] });
+        assert.equal(calls['novel-writing-workflow-voice'].value, '', '没有章节卡时不带');
+        setWriteRules('');
+    });
+});
+
+describe('mergeMigrated：体检整理的要求并进本书设置', () => {
+    test('规则接在正文要求后面，口吻进文风，节奏只在没设时填', () => {
+        const merged = mergeMigrated(rules({ write: '甲', pace: '舒缓' }), { style: '乙', voice: '短句为主', pace: '紧凑' });
+        assert.equal(merged.write, '甲\n乙');
+        assert.equal(merged.voice, '短句为主');
+        assert.equal(merged.pace, '舒缓');
+    });
+
+    test('同一段落两次不重复加', () => {
+        const once = mergeMigrated(rules(), { style: '乙', voice: '丙' });
+        assert.deepEqual(mergeMigrated(once, { style: '乙', voice: '丙' }), once);
     });
 });

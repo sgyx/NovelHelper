@@ -230,7 +230,9 @@ describe('剧情模式：在现成世界书上开书讨论', () => {
             4: { uid: 4, comment: '红', key: ['红', '剑灵'], content: '残损剑灵。' },
         },
     };
-    const state = readFromBook(fromBookForSave({ source: '东洲志', protagonist: '林远', plan: { 3: 'disable' }, removedKeys: { 4: new Set(['红']) }, style: '', pace: '' }));
+    const state = readFromBook(fromBookForSave({ source: '东洲志', protagonist: '林远', plan: { 3: 'disable' }, removedKeys: { 4: new Set(['红']) }, style: '', voice: '短句为主', pace: '' }));
+    assert.equal(state.voice, '短句为主');
+    assert.equal(readFromBook({ source: '旧' }).voice, '', '1.27.0 之前的体检结果没有文风，按空的');
 
     test('体检结果存成 JSON 再读回，删掉的关键词转回集合', () => {
         assert.equal(state.source, '东洲志');

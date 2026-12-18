@@ -112,6 +112,11 @@ user：`{ 定稿章节, 本章涉及的现有条目（findCandidates，最多 MA
 `parseLoreResponse`：update 只接受发出去的候选（模型没看过原文的条目改写 = 凭空覆盖）；内容和原文相同的不算改动；created 与已有标题重名、或叫「当前剧情状态」「全书总纲」的拒收；
 关键词去掉单字，一个不剩时退回条目名；「原书条目」（用现成世界书开的书）只改【近况】段（`recentChange`）。
 
+**人物说话行（1.27.0）**：人物条目开头的「说话：」「对主角：」两行（作者在本书设置「人物说话」里写，见 `doc/craft/book_style_requirement.md` 第三期）
+不发给模型：`buildLoreRequest` 发的是 `splitSpeech(content).rest`，`parseLoreResponse` 用 `withSpeech` 拼回原来的两行（模型自己写的说话行去掉）。
+模型返回的是整条新正文，代码看不出它删了哪一行，所以干脆不让它看到。拼回放在解析这一步、不放共用写回函数里：那样定稿弹窗的新旧对比会显示「说话行被删了」。
+自动写本卷走同一个 `parseLoreResponse`。
+
 ### 写回世界书的规则
 
 | 写什么 | 怎么写 |

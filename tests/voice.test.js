@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COPY_MIN, VOICE_LIMIT, checkVoice, copiedSpans, dropLines, latestSummary, mergeRequest, overlapLines, parseMerge, sampleTexts, sentencesOf, summaryIn } from '../voice.js';
+import { COPY_MIN, VOICE_LIMIT, checkVoice, copiedSpans, dropItems, latestSummary, mergeRequest, overlapItems, parseMerge, requirementItems, sampleTexts, sentencesOf, summaryIn } from '../voice.js';
 import { sampleMessage } from '../voice-ref.js';
 
 describe('summaryIn / latestSummary', () => {
@@ -70,18 +70,32 @@ describe('sentencesOf', () => {
     });
 });
 
-describe('overlapLines / dropLines', () => {
-    test('说口吻的行和字面重合多的行算疑似重复', () => {
-        const write = '主角能力有上限，靠算计赢。\n\n整体文风轻松，带吐槽。\n叙述紧贴主角视角，不跳到别人心里。';
+describe('requirementItems / overlapItems / dropItems', () => {
+    test('一行一条；一行里连着写了几条编号的按编号拆开', () => {
+        const items = requirementItems('1.第三人称。2.史实优先；3、对白短\n\n另起一行的要求');
+        assert.deepEqual(items.map(item => item.text), ['1.第三人称。', '2.史实优先；', '3、对白短', '另起一行的要求']);
+        assert.deepEqual(items.map(item => item.line), [0, 0, 0, 2]);
+    });
+
+    test('句子中间提到的数字不算编号（只有一个编号也不拆）', () => {
+        assert.equal(requirementItems('每章 3.5 千字，主角 2 号出场').length, 1);
+        assert.equal(requirementItems('1.只有一条').length, 1);
+    });
+
+    test('说口吻的条目和字面重合多的条目算疑似重复', () => {
+        const write = '1.主角能力有上限，靠算计赢。2.整体文风轻松，带吐槽。3.叙述紧贴主角视角，不跳到别人心里。';
         const voice = '叙述紧贴主角视角，不跳到别人心里；幽默从主角的吐槽里出来。';
-        const found = overlapLines(write, voice);
-        assert.deepEqual(found.map(item => item.index), [2, 3]);
-        assert.equal(found[0].reason, '说的是口吻、文风');
+        const found = overlapItems(write, voice);
+        assert.deepEqual(found.map(item => item.index), [1, 2]);
+        assert.equal(found[0].reason, '说的是口吻、叙述方式');
         assert.equal(found[1].reason, '和新文风说的差不多');
     });
 
-    test('删掉勾选的行，其余原样', () => {
-        assert.equal(dropLines('一\n二\n三', [1]), '一\n三');
+    test('删掉勾选的条目，同一行里别的条目和别的行原样', () => {
+        const write = '1.甲。2.乙。3.丙。\n另一行';
+        assert.equal(dropItems(write, [1]), '1.甲。3.丙。\n另一行');
+        assert.equal(dropItems(write, [0, 1, 2]), '另一行');
+        assert.equal(dropItems('一\n二\n三', [1]), '一\n三');
     });
 });
 
@@ -110,31 +124,76 @@ describe('sampleTexts / copiedSpans', () => {
 });
 
 describe('mergeRequest / parseMerge', () => {
-    const write = '主角能力有上限。\n\n对白多用短句。';
+    const write = '1.主角能力有上限。2.对白多用短句。\n\n别的要求';
 
-    test('请求里正文要求带行号，空行不列但行号照算', () => {
+    test('请求里正文要求按条目编号', () => {
         const request = JSON.parse(mergeRequest({ old: '', fresh: '短句为主', write }));
         assert.equal(request.现在的文风, '（空）');
-        assert.equal(request.本书正文要求, '1｜主角能力有上限。\n3｜对白多用短句。');
+        assert.equal(request.本书正文要求, '1｜1.主角能力有上限。\n2｜2.对白多用短句。\n3｜别的要求');
     });
 
-    test('读回合并稿、冲突和重复行（换成 0 起下标，越界的丢掉）', () => {
-        const raw = '好的。\n〓合并后的文风〓\n叙述贴着主角。\n〓冲突〓\n- 旧：长句多；新：短句多\n〓正文要求里重复的行〓\n3, 9\n【完】';
-        assert.deepEqual(parseMerge(raw, write), { merged: '叙述贴着主角。', conflicts: ['旧：长句多；新：短句多'], dups: [2] });
+    test('读回合并稿、冲突和重复条目（换成 0 起下标，越界的丢掉）', () => {
+        const raw = '好的。\n〓合并后的文风〓\n叙述贴着主角。\n〓冲突〓\n- 旧：长句多；新：短句多\n〓正文要求里重复的条目〓\n2, 9\n【完】';
+        assert.deepEqual(parseMerge(raw, write), { merged: '叙述贴着主角。', conflicts: ['旧：长句多；新：短句多'], dups: [1] });
     });
 
-    test('指到空行的行号不算', () => {
-        assert.deepEqual(parseMerge('〓合并后的文风〓\n甲\n〓正文要求里重复的行〓\n2', write).dups, []);
-        assert.deepEqual(parseMerge('〓合并后的文风〓\n甲\n〓正文要求里重复的行〓\n1', '').dups, []);
+    test('正文要求是空的时候模型说的编号都不算', () => {
+        assert.deepEqual(parseMerge('〓合并后的文风〓\n甲\n〓正文要求里重复的条目〓\n1', '').dups, []);
     });
 
     test('写「无」时为空', () => {
-        const parsed = parseMerge('〓合并后的文风〓\n甲\n〓冲突〓\n无\n〓正文要求里重复的行〓\n无', write);
+        const parsed = parseMerge('〓合并后的文风〓\n甲\n〓冲突〓\n无\n〓正文要求里重复的条目〓\n无', write);
         assert.deepEqual(parsed, { merged: '甲', conflicts: [], dups: [] });
     });
 
     test('没按格式回返回 null，不拿整段回复替换文风', () => {
         assert.equal(parseMerge('我觉得可以这样合并……', write), null);
         assert.equal(parseMerge('〓合并后的文风〓\n\n〓冲突〓\n无', write), null);
+    });
+});
+
+describe('人物说话行', async () => {
+    const { splitSpeech, withSpeech, setSpeech } = await import('../voice.js');
+    const { buildLoreRequest, parseLoreResponse } = await import('../lore.js');
+    const { buildRewindRequest, parseRewind } = await import('../rewind.js');
+    const content = '说话：话少，开口就是结论\n对主角：服他，但敢当面顶\n林舟，二十出头，宗门外门弟子。\n称呼：同门叫他小林';
+    const book = { entries: { 0: { uid: 0, comment: '林舟', key: ['林舟'], content } } };
+
+    test('拆出说话行，其余原样', () => {
+        const { speech, lines, rest } = splitSpeech(content);
+        assert.deepEqual(speech, { 说话: '话少，开口就是结论', 对主角: '服他，但敢当面顶' });
+        assert.equal(lines.length, 2);
+        assert.equal(rest, '林舟，二十出头，宗门外门弟子。\n称呼：同门叫他小林');
+    });
+
+    test('拼回时以原来的为准，模型自己写的说话行去掉', () => {
+        const merged = withSpeech('说话：模型乱写的\n林舟，已是内门弟子。', splitSpeech(content).lines);
+        assert.equal(merged, '说话：话少，开口就是结论\n对主角：服他，但敢当面顶\n林舟，已是内门弟子。');
+        assert.equal(withSpeech('原样', []), '原样');
+    });
+
+    test('汇总编辑窗写回：按顺序放开头，空着的不写', () => {
+        assert.equal(setSpeech(content, { 说话: '新的说法', 对主角: '' }), '说话：新的说法\n林舟，二十出头，宗门外门弟子。\n称呼：同门叫他小林');
+    });
+
+    test('定稿：发出去的条目里没有说话行，读回来时拼回，对比里看不出说话行被删', () => {
+        const request = JSON.parse(buildLoreRequest(book, '林舟进了内门。', '第3章').user);
+        assert.ok(!request.本章涉及的现有条目[0].content.includes('说话：'));
+        const { changes } = parseLoreResponse(JSON.stringify({ updates: [{ title: '林舟', content: '林舟，二十出头，宗门内门弟子。\n称呼：同门叫他小林' }] }), buildLoreRequest(book, '林舟进了内门。', '第3章').candidates, book);
+        assert.ok(changes[0].content.startsWith('说话：话少，开口就是结论\n对主角：服他，但敢当面顶\n'));
+        assert.ok(changes[0].content.includes('内门弟子'));
+    });
+
+    test('AI 倒推同样拆、拼', () => {
+        const built = buildRewindRequest(book, { target: '第2章末', before: '', ending: '', discarded: '林舟进了内门', state: '' });
+        assert.ok(!JSON.parse(built.user).相关条目[0].content.includes('对主角：'));
+        const { changes } = parseRewind(JSON.stringify({ state: '', updates: [{ title: '林舟', content: '林舟，二十出头，宗门外门弟子。' }] }), built.candidates, book);
+        assert.ok(changes[0].content.startsWith('说话：话少'));
+    });
+
+    test('没有说话行的条目，发出去和读回来都不变', () => {
+        const plain = { entries: { 0: { uid: 0, comment: '林舟', key: ['林舟'], content: '林舟，外门弟子。' } } };
+        const { changes } = parseLoreResponse(JSON.stringify({ updates: [{ title: '林舟', content: '林舟，内门弟子。' }] }), buildLoreRequest(plain, '林舟', '第1章').candidates, plain);
+        assert.equal(changes[0].content, '林舟，内门弟子。');
     });
 });

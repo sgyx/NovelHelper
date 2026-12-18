@@ -163,6 +163,19 @@ export function applyRules(book, rules, { createEntry, syncOriginal } = {}) {
 }
 
 /**
+ * 世界书体检整理出的写作要求并进本书设置：规则接在正文要求后面，口吻类进文风（1.27.0 起分开），
+ * 节奏只在没设时填。已经有的同一段不再重复加（同一次体检结果可能落两次：体检时一次、建书时一次）。
+ */
+export function mergeMigrated(rules, { style = '', voice = '', pace = '' } = {}) {
+    const value = normalize(rules);
+    const add = (old, text) => (!text || old.includes(text) ? old : [old, text].filter(Boolean).join('\n'));
+    value.write = add(value.write, String(style ?? '').trim());
+    value.voice = add(value.voice, String(voice ?? '').trim());
+    if (!value.pace && PACES.includes(pace)) value.pace = pace;
+    return value;
+}
+
+/**
  * 弹窗保存时只写作者改过的栏：opened 是打开弹窗时读到的，edited 是现在表单里的，latest 是保存前重读的。
  * 不这样的话，弹窗开着时别处写进来的内容（文风对话「整合进世界书」写的【文风】）会被表单里的旧值整份冲掉。
  */

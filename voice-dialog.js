@@ -14,12 +14,13 @@ import { chapterBody, pickChapters } from './volume-export.js';
 import { PLAN_PROMPT_SETS } from './plan-prompts.js';
 import { cutChoices, decode, hashText } from './chunking.js';
 import { bookSections, rangeOf } from './spice.js';
-import { MERGE_FORMAT, MERGE_INSTRUCTIONS, MERGE_MARKERS, VOICE_LIMIT, checkVoice, copiedSpans, dropLines, latestSummary, mergeRequest, overlapLines, parseMerge, sampleTexts } from './voice.js';
+import { MERGE_FORMAT, MERGE_INSTRUCTIONS, MERGE_MARKERS, SPEECH_KEYS, SPEECH_LIMITS, VOICE_LIMIT, checkVoice, copiedSpans, dropItems, latestSummary, mergeRequest, overlapItems, parseMerge, requirementItems, sampleTexts, setSpeech, splitSpeech } from './voice.js';
 import {
     NOTES_INSTRUCTIONS, READ_DEFAULT_SEGMENTS, READ_INSTRUCTIONS, READ_NOTES_LIMIT, notesRequest, pickSamples, readRequest, readSegmentChars, readSegments,
     calibrationMessage, compareStats, refStats, sampleAt, sampleKind, sampleMessage, statsText,
 } from './voice-ref.js';
 import { loreNames, voiceNote } from './book-rules-dialog.js';
+import { isLoreEntry } from './lore.js';
 import { ABORT_NAME, findProfile, runTask } from './llm.js';
 import { bookRegistry, getRoute, getSettings, saveVoiceRecord } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
@@ -116,7 +117,7 @@ export async function voiceRulesNote(getContext) {
 }
 
 /** 文风对话里点面板「文风」：参照小说、整合进世界书、再开一个文风对话 */
-export async function showVoiceHub({ getContext, onRef, onMerge, onNew }) {
+export async function showVoiceHub({ getContext, onRef, onMerge, onNew, onSpeech }) {
     const context = getContext();
     const root = el('div', 'novel-workflow-voice');
     root.append(el('h3', '', '文风'));
@@ -126,8 +127,9 @@ export async function showVoiceHub({ getContext, onRef, onMerge, onNew }) {
     const rows = [
         ['参照小说', '导入想参照的小说（txt），看统计、挑样段，插进对话让模型读；长篇可以换一批再读', onRef],
         ['整合进世界书', '把对话里最后一份【文风小结】和现在的文风对比，检查一遍，确认后写进本书设置', onMerge],
+        ['人物说话', '各人物条目开头的「说话」「对主角」两行放在一起改：专项调整里按人物调出来的结果写在这里，不进全书的文风', onSpeech],
         ['再开一个文风对话', '聊乱了想重来：新开一个，导入过的参照小说还在本机，不用重新选文件', onNew],
-    ];
+    ].filter(([, , run]) => run);
     for (const [label, desc, run] of rows) {
         const row = el('div', 'novel-workflow-actions');
         const go = button(label);
@@ -627,7 +629,7 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
     const checks = el('pre', 'novel-workflow-hint novel-workflow-voice-checks');
     root.append(checks);
 
-    // 让模型合并新旧文风、找正文要求里的重复（花钱，点了才发）。结果填进右边的框，冲突列出来，重复的行在下面标出
+    // 让模型合并新旧文风、找正文要求里的重复（花钱，点了才发）。结果填进右边的框，冲突列出来，重复的条目在下面标出
     const mergeBox = el('div', 'novel-workflow-section');
     const mergePicker = buildRoutePicker(getContext, ['voiceMerge'], { busy: () => merging || busy });
     const mergeActions = el('div', 'novel-workflow-actions');
@@ -639,31 +641,31 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
     conflictsBox.hidden = true;
     mergeBox.append(
         el('p', 'novel-workflow-hint', opened.voice
-            ? '可选：现在已经有文风时，可以让模型把新旧两份合成一份、列出两边冲突的地方，顺便找出正文要求里重复的行。合并结果会替换右边框里的内容，写入前还能改。'
-            : '可选：让模型找出正文要求里和新文风重复的行（现在没有旧文风，不用合并）。'),
+            ? '可选：现在已经有文风时，可以让模型把新旧两份合成一份、列出两边冲突的地方，顺便找出正文要求里重复的条目。合并结果会替换右边框里的内容，写入前还能改。'
+            : '可选：让模型找出正文要求里和新文风重复的条目（现在没有旧文风，不用合并）。'),
         mergePicker.root,
         mergeActions,
         conflictsBox,
     );
     root.append(mergeBox);
-    // 模型认为重复的行（0 起下标），和本地找的一起列，模型找的标出来；都不默认勾
+    // 模型认为重复的条目（requirementItems 的下标），和本地找的一起列，模型找的标出来；都不默认勾
     let modelDups = [];
     let merging = false;
 
-    // 【正文要求】里疑似重复的行：建书时文风多半写进了正文要求，整合后两处都有就是同一件事每章说两遍。只标出来，作者勾了才删
+    // 【正文要求】里疑似重复的条目（一行连着写了几条编号的按编号拆开）：建书时文风多半写进了正文要求，整合后两处都有就是同一件事每章说两遍。只标出来，作者勾了才删
     const dupBox = el('div', 'novel-workflow-section');
     root.append(dupBox);
     let dupChecks = [];
     function renderDuplicates() {
         dupBox.replaceChildren();
         dupChecks = [];
-        const local = overlapLines(opened.write, area.value);
-        const all = opened.write.replace(/\r\n?/g, '\n').split('\n');
+        const local = overlapItems(opened.write, area.value);
+        const all = requirementItems(opened.write);
         const lines = [...local];
         for (const index of modelDups) {
             const found = lines.find(item => item.index === index);
             if (found) found.reason = `${found.reason}；模型也认为重复`;
-            else if (all[index]?.trim()) lines.push({ index, line: all[index], reason: '模型认为重复' });
+            else if (all[index]) lines.push({ index, text: all[index].text, reason: '模型认为重复' });
         }
         lines.sort((a, b) => a.index - b.index);
         if (!lines.length) return;
@@ -673,7 +675,7 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
             const row = el('label', 'novel-workflow-change-head');
             const check = el('input');
             check.type = 'checkbox';
-            row.append(check, el('span', '', `${item.line.trim()}（${item.reason}）`));
+            row.append(check, el('span', '', `${item.text}（${item.reason}）`));
             dupBox.append(row);
             dupChecks.push({ check, index: item.index });
         }
@@ -716,7 +718,7 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
             modelDups = parsed.dups;
             conflictsBox.textContent = parsed.conflicts.length ? `新旧冲突的地方（合并稿照新的写了，要改回去就在右边框里改）：\n${parsed.conflicts.map(line => `· ${line}`).join('\n')}` : '';
             conflictsBox.hidden = !parsed.conflicts.length;
-            mergeStatus.textContent = `${opened.voice ? '合并好了，右边换成了合并稿。' : ''}${parsed.dups.length ? `模型找出正文要求里 ${parsed.dups.length} 行重复，在下面标出来了，要删的自己勾。` : '模型没找到正文要求里重复的行。'}`;
+            mergeStatus.textContent = `${opened.voice ? '合并好了，右边换成了合并稿。' : ''}${parsed.dups.length ? `模型找出正文要求里 ${parsed.dups.length} 条重复，在下面标出来了，要删的自己勾。` : '模型没找到正文要求里重复的条目。'}`;
             showChecks();
             renderDuplicates();
         } catch (error) {
@@ -755,10 +757,10 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
             }
             assertSameChat(target, getContext());
             const drop = dupChecks.filter(item => item.check.checked).map(item => item.index);
-            const rules = { ...now, voice, write: drop.length ? dropLines(now.write, drop) : now.write };
+            const rules = { ...now, voice, write: drop.length ? dropItems(now.write, drop) : now.write };
             applyRules(latest, rules, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
             await saveBookData(live, book, latest);
-            notice(`已写进《${book}》本书设置的【文风】${drop.length ? `，从正文要求里删了 ${drop.length} 行` : ''}。之后每章写正文都会带上。`, 'success');
+            notice(`已写进《${book}》本书设置的【文风】${drop.length ? `，从正文要求里删了 ${drop.length} 条` : ''}。之后每章写正文都会带上。`, 'success');
             onSaved?.();
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         } catch (error) {
@@ -873,9 +875,9 @@ export async function pickCalibrationChapters({ getContext, chapters }) {
  * 校准对话第一条消息的正文和要记的基线。基线只在第一次校准时记（之后都拿它比），
  * 由调用方在新对话开好之后再存：开对话失败的话不该留下一份没用上的基线。
  */
-export function calibrationDraft(context, book, chapters, volumeNumber) {
+export function calibrationDraft(context, book, chapters, volumeNumber, names = []) {
     const record = bookRegistry(context, book).voice;
-    const stats = refStats(chapters.map(item => item.text).join('\n'));
+    const stats = refStats(chapters.map(item => item.text).join('\n'), { exclude: names });
     const firstTime = !record.baseline?.stats;
     const span = chapters.length > 1 ? `第${chapters[0].number}～${chapters.at(-1).number}章` : `第${chapters[0].number}章`;
     const label = `${Number.isInteger(volumeNumber) ? `第${volumeNumber}卷 ` : ''}${span}`;
@@ -885,4 +887,130 @@ export function calibrationDraft(context, book, chapters, volumeNumber) {
         comparison: compareStats({ current: stats, reference: record.reference ?? null, baseline: firstTime ? null : record.baseline }),
     });
     return { text, baseline: firstTime ? { at: new Date().toISOString(), label, stats } : null };
+}
+
+/* ---- 人物说话（第三期）：各人物条目开头的「说话：」「对主角：」放在一起改 ---- */
+
+// 一次最多列这么多条：《铁与玫瑰》有五百来条，全列出来弹窗卡、也找不到人
+const SPEECH_LIST_MAX = 40;
+
+/**
+ * 汇总编辑窗。默认列出已经写了说话行的人物，用搜索框加别的人。
+ * 写回时按条目逐个核对打开时的正文：弹窗开着时定稿改过的条目跳过并提示，不拿旧正文整条覆盖。
+ */
+export async function showSpeechDialog({ getContext, notice, isBusy = () => false, onSaved }) {
+    const context = getContext();
+    const bound = context.chatMetadata?.[METADATA_KEY];
+    if (!bound) throw new Error('当前对话还没绑定作品世界书。');
+    const book = baseBookName(bound);
+    const target = activeBook(context);
+    const data = await readBook(context, book);
+    const entries = Object.values(data.entries).filter(isLoreEntry);
+    const opened = new Map(entries.map(entry => [entry.uid, String(entry.content ?? '')]));
+    // 改过的：uid → { 说话, 对主角 }
+    const edits = new Map();
+
+    const root = el('div', 'novel-workflow-voice');
+    root.append(el('h3', '', '人物说话'));
+    root.append(el('p', 'novel-workflow-hint',
+        `《${book}》各人物条目开头的两行，放在一起对比着改：「说话」写性情和说话方式（主要人物 ${SPEECH_LIMITS.说话} 字以内，其余 40 字），`
+        + `「对主角」写他此刻对主角的态度（${SPEECH_LIMITS.对主角} 字以内，只写此刻，不写以后会怎么变；这一栏模型编不准，自己填）。`
+        + '人物出场时这两行跟着人物条目带出，不进每章都发的文风。定稿、AI 倒推改人物条目时不会动这两行；剧情让态度变了，回来这里改。不算进人物条目 300 字的上限。'));
+    const search = el('input', 'text_pole');
+    search.type = 'search';
+    search.placeholder = '搜人物名或关键词，把还没写说话行的人加进来';
+    root.append(search);
+    const list = el('div', 'novel-workflow-section');
+    root.append(list);
+    const status = el('span', 'novel-workflow-hint');
+    status.setAttribute('role', 'status');
+    const save = button('保存', true);
+    const actions = el('div', 'novel-workflow-actions');
+    actions.append(save, status);
+    root.append(actions);
+
+    const hasSpeech = entry => Object.keys(splitSpeech(entry.content).speech).length > 0;
+    function row(entry) {
+        const current = { ...splitSpeech(entry.content).speech, ...(edits.get(entry.uid) ?? {}) };
+        const box = el('div', 'novel-workflow-voice-speech');
+        box.append(el('b', '', String(entry.comment ?? '').trim() || '（无名）'));
+        for (const key of SPEECH_KEYS) {
+            const field = el('label', 'novel-workflow-voice-speech-field');
+            const input = el('input', 'text_pole');
+            input.type = 'text';
+            input.value = current[key] ?? '';
+            const count = el('span', 'novel-workflow-hint');
+            const update = () => {
+                const size = [...input.value.trim()].length;
+                count.textContent = `${size} 字`;
+                count.dataset.tone = size > SPEECH_LIMITS[key] ? 'warn' : '';
+            };
+            input.addEventListener('input', () => {
+                edits.set(entry.uid, { ...splitSpeech(entry.content).speech, ...(edits.get(entry.uid) ?? {}), [key]: input.value.trim() });
+                update();
+            });
+            update();
+            field.append(el('span', '', key), input, count);
+            box.append(field);
+        }
+        return box;
+    }
+    function render() {
+        list.replaceChildren();
+        const query = search.value.trim();
+        const shown = entries.filter(entry => {
+            if (edits.has(entry.uid) || hasSpeech(entry)) return !query || String(entry.comment ?? '').includes(query) || (entry.key ?? []).some(key => String(key).includes(query));
+            return Boolean(query) && (String(entry.comment ?? '').includes(query) || (entry.key ?? []).some(key => String(key).includes(query)));
+        }).slice(0, SPEECH_LIST_MAX);
+        if (!shown.length) {
+            list.append(el('p', 'novel-workflow-hint', query ? '没找到。' : '还没有人物写了说话行。在上面搜人物名，把要写的人加进来。'));
+            return;
+        }
+        for (const entry of shown) list.append(row(entry));
+    }
+    search.addEventListener('input', render);
+    render();
+
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
+    let busy = false;
+    save.addEventListener('click', async () => {
+        if (busy || !edits.size) return;
+        busy = true;
+        save.disabled = true;
+        status.textContent = '保存中…';
+        try {
+            if (isBusy()) throw new Error('自动写本卷正在运行，停下后再改。');
+            const live = getContext();
+            assertSameChat(target, live);
+            const latest = await readBook(live, book);
+            const skipped = [];
+            let changed = 0;
+            for (const [uid, values] of edits) {
+                const entry = latest.entries[uid];
+                // 弹窗开着时定稿改过这一条：不拿打开时的旧正文覆盖，跳过让作者重开再改
+                if (!entry || String(entry.content ?? '') !== opened.get(uid)) {
+                    skipped.push(String(entry?.comment ?? uid));
+                    continue;
+                }
+                const next = setSpeech(entry.content, values);
+                if (next === entry.content) continue;
+                entry.content = next;
+                setWIOriginalDataValue(latest, uid, 'content', next);
+                changed += 1;
+            }
+            assertSameChat(target, getContext());
+            if (changed) await saveBookData(live, book, latest);
+            const note = skipped.length ? `；${skipped.join('、')} 在打开之后被改过（多半是定稿），没写，重新打开再改` : '';
+            notice(`改了 ${changed} 个人物的说话行${note}。`, skipped.length ? 'warning' : 'success');
+            onSaved?.();
+            await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+        } catch (error) {
+            status.textContent = error.message || '保存失败。';
+        } finally {
+            busy = false;
+            save.disabled = false;
+        }
+    });
+    const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
+    await popup.show();
 }

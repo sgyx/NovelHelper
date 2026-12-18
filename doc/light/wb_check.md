@@ -71,7 +71,9 @@ writeChecked：快照名 `${label}${MMDD-HHmm}`，同名加 -2、-3…；saveSna
    **只看正文不看标题**：「末日开始」「Friend」这种短标题的正经条目不能被当分隔删掉（1.9.1 修）。
 3. 标题+正文命中任一 `STRONG_ENGINE` → `engine`：`<% %>` 脚本；`{{getvar/setvar/…}}` 或 `getvar(` 这类读写变量；`stat_data|JSONPatch|UpdateVariable|StatusPlaceholder|initvar`；
    `[mvu_update]`（**只认它**，`[mvu_plot]` 标的是正常剧情条目）；思维链 / 不得输出推理；「你/AI/模型/助手 扮演」「扮演{{char}}」。
-4. 写作要求：**标题**命中 `STYLE_SIGNAL`（文风、基调、叙事风格、人称、对话格式……），或正文命中且没有弱引擎信号、标题不像引擎、并且是「常驻 + position 4（插在聊天深处）」→ `style`。
+4.（迁入本书设置时，`STYLE_MIGRATE_INSTRUCTIONS` 让模型分两部分整理：每章都要守的规则进 `write`（正文要求），口吻类进 `voice`（文风，1.27.0）；
+   体检弹窗两个框，落本书设置用 `book-rules.js` 的 `mergeMigrated`；轻量开书只有一栏「文风要求」，两段合在一起。体检结果存 `fromBook.voice`，旧结果没有按空的）
+   写作要求：**标题**命中 `STYLE_SIGNAL`（文风、基调、叙事风格、人称、对话格式……），或正文命中且没有弱引擎信号、标题不像引擎、并且是「常驻 + position 4（插在聊天深处）」→ `style`。
 5. 弱引擎信号（状态栏、输出格式、好感度/数值、插画/CG/立绘、审查流程/自检、围绕 `{{user}}` 的行动）≥ 2 个，或 1 个再加「常驻 + position 4」或标题像引擎（`ENGINE_TITLE`），或标题像引擎且常驻 + position 4 → `engine`。
 6. 其余 → `setting`。
 

@@ -17,8 +17,8 @@
 
 | 文件 | 职责 |
 |------|------|
-| `book-rules.js` | `BOOK_RULES_TITLE`、`PACES` / `STRUCTURES` / `MODES`、`parseRules` / `formatRules` / `readRules` / `applyRules`、`changedRules`（弹窗只写改过的栏）、`keepRules`、`positionText`、`withPlanRules`、`writeRulesBlock`、`voiceBlock`（1.25.0 文风）、`isLight` |
-| `book-rules-dialog.js` | 「本书设置」弹窗 `showBookRulesDialog`；`loreNames` / `voiceNote`（文风栏的本地检查提示，`voice-dialog.js` 也用） |
+| `book-rules.js` | `BOOK_RULES_TITLE`、`PACES` / `STRUCTURES` / `MODES`、`parseRules` / `formatRules` / `readRules` / `applyRules`、`changedRules`（弹窗只写改过的栏）、`mergeMigrated`（体检整理的要求并进来：规则进正文要求、口吻进文风）、`keepRules`、`positionText`、`withPlanRules`、`writeRulesBlock`、`voiceBlock`（1.25.0 文风）、`isLight` |
+| `book-rules-dialog.js` | 「本书设置」弹窗 `showBookRulesDialog`（填了文风时多一个「人物说话」按钮，1.27.0）；`loreNames` / `voiceNote`（文风栏的本地检查提示，`voice-dialog.js` 也用） |
 | `threads.js` | `THREADS_TITLE`、`THREAD_TYPES`、`MAX_ACTIVE`、解析 / 格式化 / 写回、状态与冷落判断、排纲与写正文的注入块、收卷合并、两段提示词 |
 | `threads-dialog.js` | 「故事线」弹窗 `showThreadsDialog`、`buildExtractRequest`（AI 整理） |
 | `index.js` | `planRules` / `planThreads`（排纲时现读）、`outlineTemplate` / `replanTemplate`、`readBookRules` 与面板刷新时设置注入 |

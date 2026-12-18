@@ -7,7 +7,7 @@ import { attachmentNote, loadAttachments } from './attachments.js';
 import { leakedNames } from './chunking.js';
 import { OUTLINE_KEY, RECAP_TITLE, STATE_TITLE, STYLE_TITLE } from './constants.js';
 import { ADAPT_BUILD_NOTE, ADAPT_REVISE_NOTE, parseAdaptKeep } from './adapt.js';
-import { BOOK_RULES_TITLE, PACES, formatRules, parseRules } from './book-rules.js';
+import { BOOK_RULES_TITLE, formatRules, mergeMigrated, parseRules } from './book-rules.js';
 import { readSourceBook, sourceBookProblem } from './world-state.js';
 import {
     SECRET_BATCH, SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, applySecretSplits, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
@@ -547,10 +547,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         const titles = new Set(existing);
         const kept = specs.filter(spec => spec.disable || spec.constant || spec.keys.includes(OUTLINE_KEY) || !titles.has(spec.title));
         const rules = kept.find(spec => spec.title === BOOK_RULES_TITLE);
-        if (fromBook.style || fromBook.pace) {
-            const value = rules ? parseRules(rules.content) : parseRules('');
-            if (fromBook.style && !value.write.includes(fromBook.style)) value.write = [fromBook.style, value.write].filter(Boolean).join('\n');
-            if (!value.pace && PACES.includes(fromBook.pace)) value.pace = fromBook.pace;
+        if (fromBook.style || fromBook.voice || fromBook.pace) {
+            const value = mergeMigrated(rules ? parseRules(rules.content) : parseRules(''), fromBook);
             if (rules) rules.content = formatRules(value);
             else kept.push({ title: BOOK_RULES_TITLE, content: formatRules(value), keys: [], constant: false, disable: true });
         }

@@ -140,6 +140,8 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
     let busy = false;
     let result = null;
     let styleArea = null;
+    // 口吻类要求（1.27.0）：进本书设置的【文风】，和正文要求分开
+    let voiceArea = null;
     let pace = '';
     // 关键词在多少条正文里出现：换书才重算，改下拉框时不用重扫全书（见 keywordIssues）
     let share = new Map();
@@ -193,6 +195,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
         source = null;
         // 上一本书的写作要求、节奏、关键词统计都不能带到这一本
         styleArea = null;
+        voiceArea = null;
         pace = '';
         share = new Map();
         refreshAll();
@@ -209,6 +212,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
             if (previous?.source === name) restorePrevious();
             renderBody();
             if (previous?.source === name && styleArea && previous.style) styleArea.value = previous.style;
+            if (previous?.source === name && voiceArea && previous.voice) voiceArea.value = previous.voice;
         } catch (error) {
             source = null;
             body.replaceChildren(el('p', 'novel-workflow-hint', error.message || '读取失败。'));
@@ -395,17 +399,21 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
     function renderStyle(items) {
         const box = el('div', 'novel-workflow-section');
         box.append(el('h4', '', '写作要求'));
-        box.append(el('p', 'novel-workflow-hint', '原书里讲文风、基调、对话写法的条目（选了「迁入本书设置」的）整理成下面这段，写进本书设置的正文要求，每章写正文都带上。'
-            + '可以让 AI 整理（去掉扮演专用的部分），也可以自己写；留空就不写。'));
+        box.append(el('p', 'novel-workflow-hint', '原书里讲文风、基调、对话写法的条目（选了「迁入本书设置」的）整理成下面两段，写进本书设置：每章都要守的规则进正文要求，这本书的口吻进文风，每章写正文都带上。'
+            + '可以让 AI 整理（去掉扮演专用的部分），也可以自己写；留空就不写。轻量开书时两段合在一起当「文风要求」。'));
         const picker = buildRoutePicker(getContext, ['buildBook'], { busy: () => busy });
         styleArea = el('textarea', 'text_pole');
         styleArea.rows = 5;
+        styleArea.placeholder = '正文要求：视角和人称、要避免的写法、对白格式……';
+        voiceArea = el('textarea', 'text_pole');
+        voiceArea.rows = 4;
+        voiceArea.placeholder = '文风：腔调、叙述离主角多近、幽默、句子和节奏……';
         const row = el('div', 'novel-workflow-actions');
         const run = button('让 AI 整理');
         const runStatus = el('span', 'novel-workflow-hint');
         runStatus.setAttribute('role', 'status');
         row.append(run, runStatus);
-        box.append(picker.root, row, styleArea);
+        box.append(picker.root, row, el('b', '', '正文要求'), styleArea, el('b', '', '文风'), voiceArea);
         body.append(box);
         refreshers.push(() => {
             picker.refresh();
@@ -428,14 +436,15 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
                     system: STYLE_MIGRATE_INSTRUCTIONS,
                     user: JSON.stringify({ 条目: chosen.map(item => ({ 条目名: item.entry.comment, 正文: item.entry.content })) }),
                     json: true,
-                    format: '只输出一个 JSON 对象：{"write":"","pace":""}，不要任何其他文字。',
+                    format: '只输出一个 JSON 对象：{"write":"","voice":"","pace":""}，不要任何其他文字。',
                 });
                 const data = readJson(response);
                 // 整理期间换了书：结果是上一本的，丢掉
                 if (source?.name !== started || styleArea !== area) return;
                 styleArea.value = String(data.write ?? '').trim();
+                voiceArea.value = String(data.voice ?? '').trim();
                 pace = PACES.includes(String(data.pace ?? '').trim()) ? String(data.pace).trim() : '';
-                runStatus.textContent = styleArea.value ? `已整理，可以直接改${pace ? `；节奏建议「${pace}」，会一起写进本书设置` : ''}。` : '没有整理出内容，可以自己写。';
+                runStatus.textContent = styleArea.value || voiceArea.value ? `已整理，可以直接改${pace ? `；节奏建议「${pace}」，会一起写进本书设置` : ''}。` : '没有整理出内容，可以自己写。';
             } catch (error) {
                 runStatus.textContent = error.message || '整理失败，可以重试或自己写。';
             } finally {
@@ -453,6 +462,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
             removedKeys: activeRemovals(),
             protagonist: heroInput.value.trim(),
             style: styleArea?.value.trim() ?? '',
+            voice: voiceArea?.value.trim() ?? '',
             pace,
             protect: protectBox.checked,
         };
@@ -466,7 +476,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
             state: fromBookForSave({
                 source: source.name, protagonist: heroInput.value.trim(), plan: { ...plan },
                 removedKeys: activeRemovals(),
-                style: styleArea?.value.trim() ?? '', pace,
+                style: styleArea?.value.trim() ?? '', voice: voiceArea?.value.trim() ?? '', pace,
                 titles: Object.fromEntries(entries.map(entry => [entry.uid, String(entry.comment ?? '').trim()])),
             }),
         };
@@ -486,7 +496,8 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
                 // 书名不预填原书名：新书和原书同名建不出来，留给作者起
                 name: '',
                 persona: fromBook ? `${hero}：主角。设定见原书同名条目，这里补充这本书里的身份和处境。\n` : `${hero}：主角。\n`,
-                style: styleArea?.value.trim() ?? '',
+                // 轻量开书只有一栏「文风要求」（写进正文要求）：两段合在一起
+                style: [styleArea?.value.trim(), voiceArea?.value.trim()].filter(Boolean).join('\n'),
                 pace,
             },
         };

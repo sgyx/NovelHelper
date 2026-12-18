@@ -18,6 +18,8 @@ const GRAM_SAMPLE = 200000;
 const GRAM_TOP = 20;
 // 虚词、代词：含这些字的片段几乎都是「他说」「了一」这种，不是作者的口头禅
 const FUNCTION_CHARS = new Set([...'的了是在我他她你它们着也就都而和与这那一不个有么吗呢吧啊之其被把给说道又还很没']);
+// 哪本书都高频的常用词：拿三本真实网文数过，不去掉的话前二十个里一半是它们，作者的口头禅反而挤不进来
+const COMMON_WORDS = new Set(['自己', '出来', '起来', '时候', '然后', '已经', '过来', '下来', '看看', '觉得', '可以', '感觉', '如果', '知道', '现在', '什么', '怎么', '因为', '所以', '但是', '只是', '还是', '就是', '不是', '一下', '一样', '这样', '那样', '这里', '那里', '时间', '东西', '事情', '回来', '进来', '出去', '下去', '上去', '起身', '看着', '看见', '听到', '想到', '开始', '为什么', '没有', '似乎', '仿佛', '忽然', '突然', '终于', '一直', '应该', '可能', '真的', '其实', '不过', '虽然', '而且', '一个', '一边', '之后', '以后', '之前', '之间', '这么', '那么', '多少', '有点', '一点']);
 
 const chars = text => [...String(text ?? '')];
 const isHan = char => /\p{Script=Han}/u.test(char);
@@ -120,7 +122,9 @@ function joinGrams(a, b) {
 }
 
 /** 高频 2～4 字片段。只在汉字连写的地方切，不跨标点；含虚词的、被更长片段几乎全包含的去掉 */
-export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE } = {}) {
+export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE, exclude = [] } = {}) {
+    // 本书人名（校准时数本书正文用）：人名永远排在最前面，挤掉真正的口头禅
+    const names = exclude.map(name => String(name ?? '').trim()).filter(name => [...name].length >= 2);
     const source = String(text ?? '');
     // 太长时均匀取几段，不只取开头：开头几章的写法常常和后面不一样
     let picked = source;
@@ -132,6 +136,8 @@ export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE } = {
             return source.slice(start, start + size);
         }).join('\n');
     }
+    // 先把人名从正文里挖掉再数：只排除含人名的片段的话，「林舟站在」会剩下「舟站」这种半截
+    for (const name of [...names].sort((x, y) => y.length - x.length)) picked = picked.split(name).join('\n');
     const counts = new Map();
     for (const run of picked.split(/[^\p{Script=Han}]+/u)) {
         const list = [...run];
@@ -140,6 +146,8 @@ export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE } = {
                 const gram = list.slice(index, index + n);
                 if (gram.some(char => FUNCTION_CHARS.has(char))) continue;
                 const key = gram.join('');
+                if (COMMON_WORDS.has(key)) continue;
+                if (names.some(name => name.includes(key) || key.includes(name))) continue;
                 counts.set(key, (counts.get(key) ?? 0) + 1);
             }
         }
@@ -166,7 +174,7 @@ export function frequentGrams(text, { top = GRAM_TOP, sample = GRAM_SAMPLE } = {
 }
 
 /** 本地统计：对整个范围数一遍。结果给作者看，也原样插进对话给模型当客观依据 */
-export function refStats(text) {
+export function refStats(text, { exclude = [] } = {}) {
     const f = features(text);
     const lengths = f.sentences;
     const count = lengths.length || 1;
@@ -188,7 +196,7 @@ export function refStats(text) {
         exclaim: per(f.exclaim, f.total, 1000),
         question: per(f.question, f.total, 1000),
         ellipsis: per(f.ellipsis, f.total, 1000),
-        grams: frequentGrams(text),
+        grams: frequentGrams(text, { exclude }),
     };
 }
 
@@ -205,17 +213,54 @@ export function statsText(stats) {
     return lines.join('\n');
 }
 
-/** 一段文字算哪一类样段。规则先用简单指标，实测分不开再改（见文档「还没定的」） */
-export function sampleKind(text) {
+/** 一段文字的三个分类指标：台词占比、平均句长、每千字叹号问号省略号 */
+function kindMetrics(text) {
     const f = features(text);
-    const share = f.total ? f.dialogue / f.total : 0;
-    const average = f.sentences.length ? f.sentences.reduce((sum, n) => sum + n, 0) / f.sentences.length : 0;
-    const marks = f.total ? ((f.exclaim + f.question + f.ellipsis) / f.total) * 1000 : 0;
+    return {
+        share: f.total ? f.dialogue / f.total : 0,
+        average: f.sentences.length ? f.sentences.reduce((sum, n) => sum + n, 0) / f.sentences.length : 0,
+        marks: f.total ? ((f.exclaim + f.question + f.ellipsis) / f.total) * 1000 : 0,
+    };
+}
+
+/**
+ * 单独一段文字（作者粘贴的样段）算哪一类：没有同一本书的别的段落可比，只能用固定门槛。
+ * 门槛按三本真实网文定的：叹号问号省略号每千字的中位数从 2.7 到 15.6 都有，低于 25 的不算情绪重。
+ */
+export function sampleKind(text) {
+    const { share, average, marks } = kindMetrics(text);
     if (share >= 0.45) return '对话';
-    if (marks >= 12) return '情绪';
-    if (share <= 0.15 && average >= 22) return '叙述描写';
-    if (average <= 14) return '动作';
+    if (marks >= 25) return '情绪';
+    if (share <= 0.12 && average >= 22) return '叙述描写';
+    if (average <= 13 && share < 0.3) return '动作';
     return '混合';
+}
+
+const quantile = (values, p) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0;
+};
+
+/**
+ * 一批候选段落在这本书里各算哪一类：和同一本书的别的段落比，不用固定门槛。
+ * 为什么：各书差别太大，《我家老婆来自一千年前》叹号问号省略号每千字中位数 15.6，《铁与玫瑰》只有 2.7；
+ * 固定门槛下前者六成段落都成了「情绪」，后者一段都没有。比本书大多数段落都突出的，才算那一类。
+ */
+export function relativeKinds(texts) {
+    const metrics = texts.map(kindMetrics);
+    const shareHigh = Math.max(0.3, quantile(metrics.map(item => item.share), 0.75));
+    const shareLow = Math.min(0.15, quantile(metrics.map(item => item.share), 0.25));
+    const marksHigh = Math.max(5, quantile(metrics.map(item => item.marks), 0.8));
+    const shortLine = quantile(metrics.map(item => item.average), 0.25);
+    const longLine = quantile(metrics.map(item => item.average), 0.5);
+    return metrics.map(({ share, average, marks }) => {
+        // 用严格大于：一本书里很多段一模一样（每段都这么多叹号）时，等于分位数不算突出
+        if (share > shareHigh) return '对话';
+        if (marks > marksHigh) return '情绪';
+        if (share <= shareLow && average >= longLine) return '叙述描写';
+        if (average <= shortLine && share < shareHigh) return '动作';
+        return '混合';
+    });
 }
 
 /**
@@ -292,9 +337,12 @@ export function pickSamples(text, { start = 0, end = String(text ?? '').length, 
             if (!window) continue;
             if (avoid.some(item => overlaps(item, window)) || candidates.some(item => overlaps(item, window))) continue;
             const body = source.slice(window.start, window.end);
-            candidates.push({ ...window, zone: zone.label, kind: sampleKind(body), text: body });
+            candidates.push({ ...window, zone: zone.label, kind: '', text: body });
         }
     }
+    // 候选少于 6 段时比不出分布，退回固定门槛
+    const kinds = candidates.length >= 6 ? relativeKinds(candidates.map(item => item.text)) : candidates.map(item => sampleKind(item.text));
+    candidates.forEach((item, index) => { item.kind = kinds[index]; });
     const picked = [];
     const wanted = ['对话', '叙述描写', '动作', '情绪', '混合'];
     let total = 0;
@@ -332,6 +380,15 @@ export function sampleMessage({ title, rangeLabel = '', batch = 1, stats = null,
     });
     blocks.push(read);
     return blocks.join('\n\n');
+}
+
+/**
+ * 收卷时本卷用得最多的词串（第三期）：去掉本书人名和常用词，只列给作者看。
+ * 不写进每章的注入：把用滥的字写进去会不会反而提醒了模型，还没验证（见方案「还没定的」）。
+ * texts 是本卷各章正文，names 是本书人物条目名。返回 [{ gram, count, perTenThousand }]。
+ */
+export function volumeGrams(texts, names = [], top = 15) {
+    return frequentGrams(texts.join('\n'), { exclude: names, top });
 }
 
 /* ---- 校准：本书正文和参照书、第一次校准比 ---- */

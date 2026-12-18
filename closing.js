@@ -3,7 +3,12 @@
 import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache } from './st-api.js';
 import { RECAP_TITLE } from './constants.js';
 import { assertSameChat, findState, readBook, worldRequest } from './world-state.js';
-import { diffSentences } from './lore.js';
+import { diffSentences, isLoreEntry } from './lore.js';
+import { isDiscarded } from './volume.js';
+import { chapterBody, pickChapters } from './volume-export.js';
+import { volumeGrams } from './voice-ref.js';
+import { readRules } from './book-rules.js';
+import { baseBookName } from './backup-data.js';
 import { importedUids } from './wb-check.js';
 import { findProfile, runTask } from './llm.js';
 import { END_RULE, lastSection, takeEnd } from './endmark.js';
@@ -85,6 +90,10 @@ export async function showClosingDialog({ getContext, notice, target }) {
             <span data-gen-status role="status" aria-live="polite"></span>
         </div>
         <div data-results></div>
+        <details data-grams hidden><summary>本卷用得最多的词串（只是统计）</summary>
+            <p class="novel-workflow-hint">本卷各章正文里重复最多的词串，去掉了本书人名和常用词，后面是每万字出现几次。只给你看，不发给模型：用滥的动作、口头禅可以在「校准文风」时提出来改。</p>
+            <p data-gram-list></p>
+        </details>
         <div class="novel-workflow-actions">
             <button data-save type="button" class="menu_button" disabled>写回世界书</button>
             <span data-status role="status" aria-live="polite"></span>
@@ -102,7 +111,27 @@ export async function showClosingDialog({ getContext, notice, target }) {
     const status = $('[data-status]');
 
     volumeInput.value = volume.volume ?? '';
+    // 只对填了文风的书（第三期都只对启用文风的书）；读书失败就不显示，不挡收卷
+    async function showVolumeGrams() {
+        try {
+            const data = await readBook(context, baseBookName(target.name));
+            if (!readRules(data).voice) return;
+            const texts = pickChapters((context.chat ?? [])
+                .map((message, index) => ({ message, index }))
+                .filter(({ message }) => !message.is_user && !isDiscarded(message))
+                .map(({ message, index }) => ({ index, text: messageText(context, message) })))
+                .map(item => chapterBody(item.text).split('\n').slice(1).join('\n'));
+            const names = Object.values(data.entries).filter(isLoreEntry).map(entry => String(entry.comment ?? '').trim());
+            const grams = volumeGrams(texts, names);
+            if (!grams.length) return;
+            $('[data-gram-list]').textContent = grams.map(item => `${item.gram} ${item.perTenThousand}`).join('、');
+            $('[data-grams]').hidden = false;
+        } catch (error) {
+            console.warn('[novel-writing-workflow] 统计本卷高频词串失败', error);
+        }
+    }
     summaryField.value = summaries.text;
+    void showVolumeGrams();
     $('[data-sum-hint]').textContent = summaries.missing.length
         ? `第 ${summaries.missing.join('、')} 章没有定稿摘要，暂用正文开头代替，建议改成一两句概括`
         : '来自每章定稿时存下的摘要，可修改';

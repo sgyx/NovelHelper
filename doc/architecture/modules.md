@@ -74,9 +74,9 @@
 | `book-rules.js` | 本书设置（定位 + 排纲 / 正文要求 + 文风 + 模式）的格式、读写、注入块 | ✅ |
 | `book-rules-dialog.js` | 「本书设置」弹窗 | |
 | `plan-prompts.js` | 开书 / 规划讨论用的分阶段规划提示词模板（`PLAN_PROMPT_SETS`、`promptSetFor`、`firstBlank`） | ✅ |
-| `voice.js` | 文风（1.25.0，可选）：取对话里的【文风小结】、整合前的本地检查、【正文要求】里疑似重复的行、和参照样段逐字比对、让模型合并的提示词与读回（纯逻辑）。方案见 `doc/craft/book_style_requirement.md` | ✅ |
-| `voice-ref.js` | 文风对话的参照小说：本地统计、挑样段、拼插进对话的消息；校准的统计对比和第一条消息；模型通读的分段和提示词（纯逻辑） | ✅ |
-| `voice-dialog.js` | 文风对话里的入口小窗 `showVoiceHub`、写过章的对话里选定文风还是校准 `showVoiceStart`、「参照小说」`showVoiceRefDialog`（原文存 IndexedDB `vt:` / `vm:`，模型通读进度 `vr:`）、「整合进世界书」`showVoiceMergeDialog`（含逐字比对、让模型合并）、校准的取章 `chatChapters` / 选章 `pickCalibrationChapters` / 第一条消息 `calibrationDraft`、试写附上的本书要求 `voiceRulesNote` | |
+| `voice.js` | 文风（1.25.0，可选）：取对话里的【文风小结】、整合前的本地检查、【正文要求】里疑似重复的条目（按编号拆条）、和参照样段逐字比对、让模型合并的提示词与读回、人物说话行的拆和拼（纯逻辑）。方案见 `doc/craft/book_style_requirement.md` | ✅ |
+| `voice-ref.js` | 文风对话的参照小说：本地统计、挑样段（按本书自己的分布分类）、拼插进对话的消息；校准的统计对比和第一条消息；模型通读的分段和提示词；收卷高频词串（纯逻辑） | ✅ |
+| `voice-dialog.js` | 文风对话里的入口小窗 `showVoiceHub`、写过章的对话里选定文风还是校准 `showVoiceStart`、「参照小说」`showVoiceRefDialog`（原文存 IndexedDB `vt:` / `vm:`，模型通读进度 `vr:`）、「整合进世界书」`showVoiceMergeDialog`（含逐字比对、让模型合并）、校准的取章 `chatChapters` / 选章 `pickCalibrationChapters` / 第一条消息 `calibrationDraft`、试写附上的本书要求 `voiceRulesNote`、人物说话汇总编辑窗 `showSpeechDialog` | |
 
 ### 规划
 

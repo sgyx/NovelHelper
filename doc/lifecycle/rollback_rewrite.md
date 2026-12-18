@@ -224,6 +224,9 @@ showRewriteMergeDialog
 {"state":"","recap":"","updates":[{"title":"现有条目名","content":"完整新正文","reason":""}],"remove":[{"title":"","reason":""}]}
 ```
 
+相关条目发出去时去掉开头的「说话：」「对主角：」两行，`parseRewind` 再拼回（`voice.js` 的 `splitSpeech` / `withSpeech`，和定稿一样，1.27.0）。
+倒推不会动这两行：倒回去以后人物对主角的态度要是不一样了，作者到本书设置「人物说话」里改。
+
 卷内回退时 `withRecap = false`（recap 要求留空）；没有定稿历史可用时把模型给的 state 套上首行
 `当前剧情状态｜截至第K卷第M章`（M = N-1；N-1 不在本卷时写「本卷开头」）；
 重写倒推起点时 `withRecap = true`，state 首行为 `当前剧情状态｜截至第K-1卷末`。

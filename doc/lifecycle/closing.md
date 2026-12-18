@@ -38,6 +38,7 @@
       closingOpen 锁；autopilotBusy() 拦；assertSameChat；assertWritable（回退过/作废/放弃的对话不能收卷）
   → closing.js showClosingDialog({ getContext, notice, target })
       readVolume → collectSummaries(volume, chat)  ← 摘要框预填，可改
+      填了【文风】的书：折叠一栏「本卷用得最多的词串」（voice-ref.js 的 volumeGrams，去掉本书人名和常用词，只给作者看，不发给模型，1.27.0）
       卷号框预填 volume.volume，可改
   [生成收卷整理]
       readBook → before = { review, recap, core, outline }   ← 生成时看到的旧内容，写回时比对
