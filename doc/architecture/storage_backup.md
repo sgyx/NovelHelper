@@ -31,7 +31,7 @@
 | 对话 `chat_metadata.novel_writing_workflow_finalize_draft` | `DRAFT_KEY` | 定稿弹窗生成结果，关弹窗再开不用重新请求 | 带 |
 | 对话 `chat_metadata.novel_writing_workflow_autopilot` | `RUN_KEY` | 自动写本卷的运行记录（断线后接着跑） | 带 |
 | 消息 `extra.novel_discarded` | `DISCARDED_FLAG` | 不建分支回退时作废的旧章，导出、查原文、攒章定稿都跳过 | 带 |
-| `extension_settings.novelWritingWorkflow.books[书名]` | `bookRegistry` | 重写合并记录 `{ epoch, merges: [{ epoch, from, to, at }] }` | 带（`registry`） |
+| `extension_settings.novelWritingWorkflow.books[书名]` | `bookRegistry` | 重写合并记录 `{ epoch, merges: [{ epoch, from, to, at }] }`；1.26.0 起多一个 `voice`：文风的 `{ baseline 第一次校准时的统计, reference 最近插入的参照书统计, hinted 提醒过校准 }`（`saveVoiceRecord` 浅合并写） | 带（`registry`） |
 | `extension_settings.novelWritingWorkflow` 其余 | `routes`、`limits`、`promptExtras`、`useRegex`、`showChips`、`stateInReply`、`lengthCalibration`、`finalizeEvery`、`autoReview`、`autopilotKeepAlive`、`autopilotNotify`、`autopilotMaxErrors`、`caps`、`usage` | 全局设置、按模型的续写分段上限、用量 | **不带** |
 | 浏览器 IndexedDB（`localforage` 实例 `novel_writing_workflow`） | `cj:` / `ct:` / `cc:`（续写）、`pj:` / `pt:`（原作加料，1.22.0），后接原文哈希；`sj:` / `st:` 是 1.14–1.20 旧加料留下的，现在没有代码读写 | 原作全文、续写分段进度与每段结果、加料进度（每处改动） | **不带** |
 
@@ -95,7 +95,7 @@
 
 ### 重写合并作废
 
-`recordMerge(context, book, from, to)` 每合并一次 `epoch + 1`，`to = null` 表示改了结局（从 `from` 往后全部作废）。卷对话开卷时记下当时的 `volume.epoch`；`supersededBy(registry, volume)` 找到 `merge.epoch > volume.epoch` 且卷号落在范围内的合并 → 这个对话是旧版，`index.js` 的 `blockedReason` 让它只能看不能定稿、收卷。
+`recordMerge(context, book, from, to)` 每合并一次 `epoch + 1`（整条写回时保留 `voice` 等别的字段：1.26.0 之前只写 epoch 和 merges，会冲掉新字段），`to = null` 表示改了结局（从 `from` 往后全部作废）。卷对话开卷时记下当时的 `volume.epoch`；`supersededBy(registry, volume)` 找到 `merge.epoch > volume.epoch` 且卷号落在范围内的合并 → 这个对话是旧版，`index.js` 的 `blockedReason` 让它只能看不能定稿、收卷。
 
 ## 整本备份
 
@@ -131,7 +131,7 @@
 }
 ```
 
-`parseBackup` 拒绝（宁可拒绝也不恢复半本）：不是 JSON、`format` 不对、`version` 缺失或 < 1、**`version` 大于本扩展的 `BACKUP_VERSION`**、没书名、没世界书、某本世界书没 `entries`、世界书里没有主书、某个对话没文件名或 `messages` 为空或第一条不是对象（第一条是酒馆对话文件的元数据头）。`registry` 缺失时补 `{ epoch: 0, merges: [] }`。
+`parseBackup` 拒绝（宁可拒绝也不恢复半本）：不是 JSON、`format` 不对、`version` 缺失或 < 1、**`version` 大于本扩展的 `BACKUP_VERSION`**、没书名、没世界书、某本世界书没 `entries`、世界书里没有主书、某个对话没文件名或 `messages` 为空或第一条不是对象（第一条是酒馆对话文件的元数据头）。`registry` 缺失时补 `{ epoch: 0, merges: [] }`；`registry.voice` 缺失或不是对象时补 `{}`。
 
 `version` 只在「改了已有字段的含义」时加 1，加字段不加。
 

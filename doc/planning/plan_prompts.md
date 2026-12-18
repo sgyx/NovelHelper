@@ -44,7 +44,7 @@ refreshStatus
 | `draft` | 导入大纲 | `draftReview` 通读挑刺 → `draftVolumes` 分卷 → `draftSpice` 加料 → `draftEdit` 改一处 → `draftFill` 补齐缺项 |
 | `worldbook` | 现成世界书开书 | `wbPitch` 故事方向 → `wbCast` 人物安排 → `skeleton` → `critique` → `digest`（`WB_DIGEST`） |
 | `borrow` | 借设定开书 | `reshape` 设定改造 → `pitch`（`BORROW_PITCH`）→ `cast` → `skeleton` → `critique` → `digest`（`BORROW_DIGEST`） |
-| `voice` | 定文风（1.25.0，文风对话） | `wants` 说想要什么 → `read` 读参照 → `try` 试写对比（`withBookRules`）→ `tune` 专项调整（`withBookRules`）→ `merge` 融合外部说明 → `summary` 文风小结。顺序只是建议，可以跳过、反复用 |
+| `voice` | 定文风（1.25.0，文风对话） | `wants` 说想要什么 → `read` 读参照 → `try` 试写对比（`withBookRules`）→ `tune` 专项调整（`withBookRules`）→ `merge` 融合外部说明 → `contrast` 对照正文（1.26.0，校准对话用，`withBookRules`；`voice-dialog.js` 的 `calibrationDraft` 也把它接在校准对话第一条消息末尾）→ `summary` 文风小结。顺序只是建议，可以跳过、反复用 |
 | `adapt` | 改写原作 | `adaptRetell` 复述原作 → `adaptIdea` 想怎么改 → `adaptTriage` 原作逐段过 → `adaptVolumes` 新的分卷 → `adaptCheck` 自检 |
 
 `worldbook` / `borrow` 复用 `newbook` 的条目（`pick(key)`），只替换个别阶段。
@@ -125,7 +125,7 @@ refreshStatus
 
 ### `firstBlank(text)`
 
-匹配第一个 `\n【(题材与卖点|新的题材与风格|想怎么改|我的想法|我特别担心的地方|要改的地方|想要的感觉|这次要它哪方面|场面|要调的方面|贴进来的文风说明)】(\n|$)`，返回其后的位置；没有返回 `null`。
+匹配第一个 `\n【(题材与卖点|新的题材与风格|想怎么改|我的想法|我特别担心的地方|要改的地方|想要的感觉|这次要它哪方面|场面|要调的方面|贴进来的文风说明|我自己读着不舒服的地方)】(\n|$)`，返回其后的位置；没有返回 `null`。
 空位后面不能接说明文字（「【场面】（不填就……）」认不出）：说明放在上一行。
 新加空位标题时要加进这个正则，否则光标不会停到那里。`BLANKS` 里的【必须保留】【不想要】不在列表里（光标停在【我的想法】下面）。
 
@@ -148,7 +148,7 @@ refreshStatus
 - `tests/wb-check.test.js`「建书前用『现成世界书开书』那套规划提示词，建好后回到普通开书讨论」：`promptSetFor` 的 `fromBook` 分支和 `worldbook` 套的 key 顺序。
 - `tests/adapt.test.js`「改写的底稿在别处怎么认」：`promptSetFor` 的 `adapt` 分支（普通导入大纲仍是 `draft`、建书后有 `continuation` 是 `extend`）、`adapt` 套五个 key 与顺序、`adaptIdea` 问保留前面一段、`adaptVolumes` 的「## 第N卷：卷名」与从第一卷编起、【想怎么改】能被 `firstBlank` 认出。
 - `tests/cut-book.test.js`「续写讨论的规划提示词」：续写讨论用 `extend`、卷对话不给。
-- `tests/plan-prompts.test.js`「定文风那一套」：文风对话给 `voice`、各空位能被 `firstBlank` 认出、只有试写和专项调整带 `withBookRules`、小结模板的成对标记能被 `summaryIn` 认出。
+- `tests/plan-prompts.test.js`「定文风那一套」：文风对话给 `voice`、各空位能被 `firstBlank` 认出、只有试写、专项调整、对照正文带 `withBookRules`、小结模板的成对标记能被 `summaryIn` 认出。
 - `extend` 套没有专门的单测。
 
 ## 改动时要同步

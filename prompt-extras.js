@@ -26,6 +26,8 @@ export const PROMPT_GROUPS = [
         title: '开书',
         items: [
             { id: 'digest', label: '整理定案', where: '新建小说世界书第一步：从整段讨论里挑出已确认的方案。', placeholder: '例：讨论里提到但我没明确否定的设想，也列进「未定」。' },
+            { id: 'voiceRead', label: '文风：通读参照小说', where: '文风对话的参照小说「模型通读」：每段的写法观察，以及最后合成笔记。', placeholder: '例：特别留意对话里人物之间怎么互相称呼。' },
+            { id: 'voiceMerge', label: '文风：合并新旧文风', where: '整合进世界书时「让模型合并、找重复」：合并新旧文风、列冲突、找正文要求里重复的行。', placeholder: '例：合并稿按「叙述 / 对话 / 节奏」分三段写。' },
             { id: 'buildBook', label: '生成世界书条目', where: '新建小说世界书第二步：把定案资料拆成核心设定、人物等条目和全书总纲。', placeholder: '例：人物条目里写上口头禅和说话习惯。' },
         ],
     },

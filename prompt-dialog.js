@@ -15,6 +15,8 @@ import { CHUNK_INSTRUCTIONS, PLAN_INSTRUCTIONS, borrowInstructions, continueBuil
 import { adaptCompressInstructions } from './adapt.js';
 import { SPICE_INSTRUCTIONS, SPOT_INSTRUCTIONS } from './spice.js';
 import { recapInstructions, rewindInstructions } from './rewind.js';
+import { MERGE_INSTRUCTIONS } from './voice.js';
+import { NOTES_INSTRUCTIONS, READ_INSTRUCTIONS } from './voice-ref.js';
 import { CLOSE_THREADS_INSTRUCTIONS, EXTRACT_THREADS_INSTRUCTIONS } from './threads.js';
 
 function el(tag, className, text) {
@@ -50,6 +52,8 @@ function defaultText(context, id) {
         spice: () => `（整段加料）\n${SPICE_INSTRUCTIONS}\n\n（按意见重写、自己再加一处）\n${SPOT_INSTRUCTIONS}`,
         rewind: () => rewindInstructions(limit('stateLimit'), limit('recapLimit'), true),
         recap: () => recapInstructions(limit('recapLimit')),
+        voiceRead: () => `（每段）\n${READ_INSTRUCTIONS}\n\n（合成笔记）\n${NOTES_INSTRUCTIONS}`,
+        voiceMerge: () => MERGE_INSTRUCTIONS,
     };
     return texts[id]?.() ?? null;
 }

@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BATCH_CHARS, SAMPLE_MAX, SAMPLE_MIN, features, frequentGrams, paragraphs, pickSamples, refStats, sampleAt, sampleKind, sampleMessage, statsText } from '../voice-ref.js';
+import { BATCH_CHARS, SAMPLE_MAX, SAMPLE_MIN, calibrationMessage, compareStats, features, frequentGrams, paragraphs, pickSamples, readSegmentChars, readSegments, refStats, sampleAt, sampleKind, sampleMessage, statsText } from '../voice-ref.js';
 
 const dialoguePara = '“老张，你来了？”他推开门，“坐吧，茶刚泡好。”';
 const narration = '城外的河在入冬以后就慢了下来，岸边的芦苇一层压着一层，风从北面的山口灌进来，把远处的炊烟扯成一条细线，像是谁在灰白的天上随手划了一笔。';
@@ -110,5 +110,56 @@ describe('sampleMessage', () => {
         assert.match(text, /不要把它的情节、人物搬进本书/);
         assert.match(text, /【样段1（叙述描写，前段）】/);
         assert.match(text, /【文风·读参照】/);
+    });
+});
+
+describe('校准：compareStats / calibrationMessage', () => {
+    const current = refStats(narration);
+    test('有参照书和基线时三列并排，缺的不出列', () => {
+        const all = compareStats({ current, reference: { title: '参照', stats: { ...current, sentence: 99 } }, baseline: { stats: { ...current, sentence: 7 } } });
+        assert.match(all.split('\n')[0], /^平均句长：本书这几章 \d+字｜参照书《参照》 99字｜第一次校准时 7字$/);
+        const only = compareStats({ current });
+        assert.ok(!only.includes('参照书') && !only.includes('第一次校准'));
+    });
+
+    test('第一次校准写明记为基线，正文按章附上，末尾接对照正文', () => {
+        const text = calibrationMessage({ label: '第1卷 第3～4章', chapters: [{ title: '第3章 甲', text: '正文三' }, { title: '第4章 乙', text: '正文四' }], comparison: '平均句长：……', firstTime: true, contrast: '【文风·对照正文】' });
+        assert.match(text, /^【本书最近几章】第1卷 第3～4章，/);
+        assert.match(text, /【第3章 甲】\n正文三/);
+        assert.match(text, /这是第一次校准：这几章的数记为基线/);
+        assert.ok(text.endsWith('【文风·对照正文】'));
+    });
+});
+
+describe('模型通读：readSegments / readSegmentChars', () => {
+    const book = Array.from({ length: 4000 }, (_, index) => `第${index}段，${narration}`).join('\n');
+
+    test('均匀取 count 段，在段落边界截，不重叠', () => {
+        const segments = readSegments(book, { count: 5, size: 3000 });
+        assert.equal(segments.length, 5);
+        for (const [index, item] of segments.entries()) {
+            assert.ok(item.start === 0 || book[item.start - 1] === '\n');
+            // 最后一段可能碰到范围末尾，短一点
+            assert.ok((item.end - item.start >= 3000 || item.end === book.length) && item.end - item.start < 3200);
+            if (index) assert.ok(item.start >= segments[index - 1].end);
+        }
+        assert.ok(segments.at(-1).end > book.length * 0.9, '最后一段在范围末尾附近');
+    });
+
+    test('范围小于段数乘段长时整个范围首尾相接切完', () => {
+        const segments = readSegments(book, { start: 0, end: 10000, count: 6, size: 3000 });
+        assert.equal(segments[0].start, 0);
+        assert.equal(segments.at(-1).end, 10000);
+        for (let index = 1; index < segments.length; index++) assert.equal(segments[index].start, segments[index - 1].end);
+    });
+
+    test('段长按记过的上限取一半，没记过按 2 万字', () => {
+        assert.equal(readSegmentChars(0), 20000);
+        assert.equal(readSegmentChars(30000), 15000);
+        assert.equal(readSegmentChars(1000000), 40000);
+    });
+
+    test('插入的消息可以带通读笔记', () => {
+        assert.match(sampleMessage({ title: '参照', samples: [], notes: '叙述贴得很近。' }), /【通读笔记】[^\n]*\n叙述贴得很近。/);
     });
 });

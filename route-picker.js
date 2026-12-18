@@ -22,6 +22,8 @@ const SHORT_LABELS = {
     plan: '整理进总纲',
     rewind: 'AI 倒推',
     spice: '原作加料',
+    voiceRead: '通读参照',
+    voiceMerge: '合并文风',
 };
 
 const MODE_HINTS = {

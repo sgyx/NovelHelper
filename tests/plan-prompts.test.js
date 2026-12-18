@@ -13,15 +13,15 @@ describe('定文风那一套', () => {
     });
 
     test('光标停在第一个要填的空位', () => {
-        for (const key of ['wants', 'read', 'try', 'tune', 'merge']) {
+        for (const key of ['wants', 'read', 'try', 'tune', 'merge', 'contrast']) {
             const at = firstBlank(text(key));
             assert.ok(Number.isInteger(at), key);
         }
         assert.ok(text('try').slice(0, firstBlank(text('try'))).endsWith('【场面】\n'));
     });
 
-    test('试写和专项调整插入时附上本书要求，别的不附', () => {
-        assert.deepEqual(items.filter(item => item.withBookRules).map(item => item.key), ['try', 'tune']);
+    test('试写、专项调整、对照正文插入时附上本书要求，别的不附', () => {
+        assert.deepEqual(items.filter(item => item.withBookRules).map(item => item.key), ['try', 'tune', 'contrast']);
     });
 
     test('小结模板自带成对标记，但模板本身不会被当成小结', () => {

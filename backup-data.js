@@ -93,6 +93,8 @@ export function parseBackup(text) {
     const registry = {
         epoch: Number.isInteger(data.registry?.epoch) ? data.registry.epoch : 0,
         merges: Array.isArray(data.registry?.merges) ? data.registry.merges : [],
+        // 文风记录（1.26.0）：旧备份没有，按空的恢复
+        voice: data.registry?.voice && typeof data.registry.voice === 'object' && !Array.isArray(data.registry.voice) ? data.registry.voice : {},
     };
     return {
         book,

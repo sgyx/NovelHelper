@@ -77,6 +77,8 @@
 | `spice` | side | 12288 | 原作加料：整段加料、按意见重写、自己再加一处（1.22.0 重做时沿用 1.20 以前的 id，用过旧版的人选好的模型接着用） |
 | `review` | side | 8192 | 独立审稿 |
 | `lookup` | side | 4096 | 查原文 |
+| `voiceRead` | side | 4096 | 文风（1.26.0）：参照小说的模型通读，每段一次写法观察 + 一次合成笔记（`voice-ref.js` 的 `READ_INSTRUCTIONS` / `NOTES_INSTRUCTIONS`） |
+| `voiceMerge` | side | 4096 | 文风（1.26.0）：整合进世界书时合并新旧文风、列冲突、找正文要求里重复的行（`voice.js` 的 `MERGE_INSTRUCTIONS`，按〓标记〓读回） |
 | `closeVolume` | side | 12288 | 收卷：卷回顾、前情提要、总纲修订 |
 | `retire` | side | 8192 | 收卷：退役条目 |
 | `threads` | side | 8192 | 故事线整理与收卷更新 |

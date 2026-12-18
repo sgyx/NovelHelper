@@ -56,6 +56,20 @@ export const TASKS = [
         maxTokens: 12288,
     },
     {
+        id: 'voiceRead',
+        kind: 'side',
+        label: '文风：通读参照小说',
+        hint: '可选，作者点了才跑：参照小说均匀取几段，每段一次，最后合成一份笔记。偏阅读理解，上下文大、读得准的便宜模型就够。',
+        maxTokens: 4096,
+    },
+    {
+        id: 'voiceMerge',
+        kind: 'side',
+        label: '文风：合并新旧文风、找重复',
+        hint: '可选，整合进世界书时点了才发：合并新旧两份文风，列出冲突，找正文要求里重复的行。建议用强模型。',
+        maxTokens: 4096,
+    },
+    {
         id: 'review',
         kind: 'side',
         label: '独立审稿',
@@ -170,14 +184,25 @@ export function bookRegistry(context, name) {
     return {
         epoch: Number.isInteger(saved?.epoch) ? saved.epoch : 0,
         merges: Array.isArray(saved?.merges) ? saved.merges : [],
+        // 文风（1.26.0）：{ baseline 第一次校准时本书正文的统计, reference 最近插入的参照书统计, hinted 提醒过校准 }。
+        // 放在这里而不是对话里：校准对话、卷对话都要读，整本备份也带（backup-data.js 的 registry）
+        voice: saved?.voice && typeof saved.voice === 'object' && !Array.isArray(saved.voice) ? saved.voice : {},
     };
+}
+
+/** 改这本书的文风记录（浅合并）。只动 voice，epoch 和合并记录原样留着 */
+export function saveVoiceRecord(context, name, patch) {
+    const registry = bookRegistry(context, name);
+    getSettings(context).books[name] = { ...registry, voice: { ...registry.voice, ...patch } };
+    context.saveSettingsDebounced();
 }
 
 /** 记一次合并，返回新的 epoch。to = null 表示改了结局，from 往后的卷全部作废。 */
 export function recordMerge(context, name, from, to) {
     const registry = bookRegistry(context, name);
     const epoch = registry.epoch + 1;
-    getSettings(context).books[name] = { epoch, merges: [...registry.merges, { epoch, from, to, at: new Date().toISOString() }] };
+    // 整份写回时带上别的字段（文风记录）：只写 epoch 和 merges 的话，合并一次重写就把它们冲掉了
+    getSettings(context).books[name] = { ...registry, epoch, merges: [...registry.merges, { epoch, from, to, at: new Date().toISOString() }] };
     context.saveSettingsDebounced();
     return epoch;
 }

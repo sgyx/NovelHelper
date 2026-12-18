@@ -138,3 +138,102 @@ export function dropLines(write, indexes) {
     const drop = new Set(indexes);
     return String(write ?? '').replace(/\r\n?/g, '\n').split('\n').filter((_, index) => !drop.has(index)).join('\n').trim();
 }
+
+/* ---- 整合时和参照样段逐字比对 ---- */
+
+// 连着这么多个字和样段一样，就当是抄进来的：例句、口头禅抄进每章都发的文风，模型会照着反复写
+export const COPY_MIN = 12;
+
+/**
+ * 从对话里插过的参照消息里取样段原文（voice-ref.js 的 sampleMessage 拼的格式：【样段N（…）】下一行起到下一个【…】块）。
+ * messages 同 latestSummary。只看作者发出去的那几条（参照是作者插入、作者发送的）。
+ */
+export function sampleTexts(messages) {
+    const texts = [];
+    for (const message of Array.isArray(messages) ? messages : []) {
+        if (!message?.user) continue;
+        const text = String(message.text ?? '');
+        if (!text.startsWith('【参照书】')) continue;
+        for (const match of text.matchAll(/(?:^|\n)【样段\d+[^】\n]*】\n([\s\S]*?)(?=\n\n【|$)/g)) texts.push(match[1]);
+    }
+    return texts;
+}
+
+/** 文风里和样段连着 COPY_MIN 个字以上一样的片段（去掉空白比）。返回片段列表，按出现先后，不重复 */
+export function copiedSpans(voice, sources, min = COPY_MIN) {
+    const chars = [...String(voice ?? '').replace(/\s/g, '')];
+    const pool = sources.map(text => String(text ?? '').replace(/\s/g, '')).filter(Boolean);
+    if (!pool.length || chars.length < min) return [];
+    const spans = [];
+    let index = 0;
+    while (index + min <= chars.length) {
+        const seed = chars.slice(index, index + min).join('');
+        const hit = pool.find(text => text.includes(seed));
+        if (!hit) {
+            index += 1;
+            continue;
+        }
+        // 往后扩到不再一样为止，整段算一处
+        let end = index + min;
+        while (end < chars.length && hit.includes(chars.slice(index, end + 1).join(''))) end += 1;
+        // 首尾的标点不算（去掉空白后上一句的句号会连进来），显示给作者时只留句子本身
+        const span = chars.slice(index, end).join('').replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '');
+        if ([...span].length >= min) spans.push(span);
+        index = end;
+    }
+    return spans;
+}
+
+/* ---- 整合时让模型合并新旧文风、找正文要求里的重复（花钱，作者点了才发） ---- */
+
+const MERGED_MARK = '〓合并后的文风〓';
+const CONFLICT_MARK = '〓冲突〓';
+const DUP_MARK = '〓正文要求里重复的行〓';
+export const MERGE_MARKERS = [MERGED_MARK, CONFLICT_MARK, DUP_MARK];
+
+export const MERGE_INSTRUCTIONS = `你在帮作者整理一本小说的文风说明。这份说明每章写正文时都会发给写作模型。
+请求里有：现在的文风（可能是空的）、新的文风小结、本书正文要求（带行号）。
+1. 把新旧两份合成一份：两边一致的合成一条；新的补充了的照新的；两边说法冲突的，照新的写进合并稿，同时在「冲突」里逐条列出两边各怎么说，让作者自己看要不要改回去。
+2. 合并稿只写这本书和通用写法规范不同的写法；不写剧情走向和人物以后的变化，不点名具体人物，不写例句，不用「严禁、绝不、必须」这类重话；800 字以内。
+3. 找出正文要求里和合并稿说的是同一件事的行（口吻、句子、对话写法这类），写行号。只是情节、能力、设定类的要求不算重复。`;
+
+export const MERGE_FORMAT = `${MERGED_MARK}
+（合并后的文风全文）
+${CONFLICT_MARK}
+每条一行，写明新旧各怎么说；没有就写「无」
+${DUP_MARK}
+行号，用逗号隔开；没有就写「无」`;
+
+export function mergeRequest({ old, fresh, write }) {
+    const lines = String(write ?? '').replace(/\r\n?/g, '\n').split('\n');
+    return JSON.stringify({
+        现在的文风: String(old ?? '').trim() || '（空）',
+        新的文风小结: String(fresh ?? '').trim(),
+        本书正文要求: lines.map((line, index) => (line.trim() ? `${index + 1}｜${line}` : '')).filter(Boolean).join('\n') || '（空）',
+    });
+}
+
+/**
+ * 读回合并结果。行号按请求里的 1 起算，换成 overlapLines 用的 0 起下标；超出范围的丢掉。
+ * 没有「合并后的文风」标记时返回 null：模型没按格式写，不能拿整段回复去替换作者的文风。
+ */
+export function parseMerge(raw, write) {
+    const text = String(raw ?? '').replace(/\r\n?/g, '\n');
+    const at = findMark(text, MERGED_MARK);
+    if (at < 0) return null;
+    const conflictAt = findMark(text, CONFLICT_MARK);
+    const dupAt = findMark(text, DUP_MARK);
+    const cut = (from, ...ends) => {
+        const stops = ends.filter(end => end > from);
+        return text.slice(from, stops.length ? Math.min(...stops) : text.length).replace(/【完】\s*$/, '').trim();
+    };
+    const merged = cut(at + MERGED_MARK.length, conflictAt, dupAt);
+    if (!merged) return null;
+    const conflictText = conflictAt >= 0 ? cut(conflictAt + CONFLICT_MARK.length, dupAt) : '';
+    const conflicts = conflictText.split('\n').map(line => line.replace(/^[-*•\d.、\s]+/, '').trim()).filter(line => line && !/^无[。.]?$/.test(line));
+    const lines = String(write ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const dupText = dupAt >= 0 ? cut(dupAt + DUP_MARK.length) : '';
+    // 空行、越界的行号丢掉：请求里空行没列，模型说的行号对不上就不算
+    const dups = [...new Set([...dupText.matchAll(/\d+/g)].map(match => Number(match[0]) - 1))].filter(index => index >= 0 && index < lines.length && lines[index].trim());
+    return { merged, conflicts, dups };
+}

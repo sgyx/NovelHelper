@@ -23,7 +23,7 @@ import { createAutopilot, showAutopilotDialog } from './autopilot.js';
 import { showExportDialog } from './export-dialog.js';
 import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
-import { bookRegistry, finalizeEvery, getLimit, getSettings, lengthCalibrationOn } from './settings.js';
+import { bookRegistry, finalizeEvery, getLimit, getSettings, lengthCalibrationOn, saveVoiceRecord } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { PACES, applyRules, isLight, positionText, readRules, withPlanRules } from './book-rules.js';
 import { showBookRulesDialog } from './book-rules-dialog.js';
@@ -50,7 +50,7 @@ import { showRollbackDialog } from './rollback.js';
 import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
 import { showCleanupDialog } from './cleanup-dialog.js';
 import { latestSummary } from './voice.js';
-import { showVoiceHub, showVoiceMergeDialog, showVoiceRefDialog, voiceRulesNote } from './voice-dialog.js';
+import { calibrationDraft, chatChapters, pickCalibrationChapters, showVoiceHub, showVoiceMergeDialog, showVoiceRefDialog, showVoiceStart, voiceRulesNote } from './voice-dialog.js';
 import { showPlanExtendDialog } from './plan-dialog.js';
 import { outlineHasVolume, outlineVolumeRough, planInjection } from './planning.js';
 import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
@@ -197,6 +197,18 @@ let stateCache = { chatId: null, book: '', bookTone: 'muted', state: '—', stat
  * 这个对话还能不能接着写。回退过的旧对话、被重写合并作废的旧卷、放弃了的重写，都只能看：
  * 在里面定稿或收卷，会把旧剧情写回已经换了版本的世界书。
  */
+/**
+ * 第一卷定稿到第 3～5 章时提醒一次可以校准文风（只对填了文风的书）：讨论里没有正文，口吻要对着写出来的几章才调得准。
+ * 只弹一条提示、不开弹窗：自动写本卷在跑时也不打断它。提醒过就记在这本书的全局记录里，不再弹。
+ */
+function maybeVoiceHint(context, book, rules, volume) {
+    if (!book || !rules?.voice || volume.role || volume.light || volume.volume !== 1) return;
+    if (volume.archivedThrough < 3 || volume.archivedThrough > 5) return;
+    if (bookRegistry(context, book).voice.hinted) return;
+    saveVoiceRecord(context, book, { hinted: true });
+    notice(`第一卷已经定稿到第 ${volume.archivedThrough} 章，可以校准文风了：在这个对话里点面板「文风」→「校准文风」，对着写出来的几章调。不想调就不用管，这条只提醒一次。`, 'info');
+}
+
 /** 文风对话里的消息，按 voice.js 的 latestSummary 要的格式：取页面上看到的正文，隐藏的消息标出来 */
 function voiceMessages(context) {
     return (context.chat ?? []).map(message => ({ text: messageText(context, message), user: Boolean(message.is_user), hidden: Boolean(message.is_system) }));
@@ -673,6 +685,7 @@ async function refreshStatusOnce({ readState }) {
         if (bookRules !== null) {
             setWriteRules(bookRules.write, bookRules.voice);
             writeRulesBook = rulesBook;
+            maybeVoiceHint(context, rulesBook, bookRules, volume);
             lightBook = isLight(bookRules) ? rulesBook : '';
             setBookMode();
         }
@@ -1192,7 +1205,7 @@ async function writeChecked(target, label, change) {
 async function openBookRules() {
     if (autopilotBusy()) return;
     try {
-        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus(), onDefineVoice: () => void openVoiceChat() });
+        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus(), onDefineVoice: () => void openVoice() });
     } catch (error) {
         notice(error.message || '无法打开本书设置。', 'error');
     }
@@ -1567,7 +1580,7 @@ function openCleanup() {
  * 一律绑主书：在重写对话里点时对话绑的是工作副本，文风写进副本的话，写正文只按主书读本书设置、
  * 重写合并也保留主书的那份，副本里的文风两头都用不上，而且不报错。
  */
-function openVoiceChat() {
+function openVoiceChat({ kind = 'define', after = null } = {}) {
     return runSide('无法开文风对话。', async target => {
         const context = getContext();
         const current = readVolume(context);
@@ -1584,11 +1597,38 @@ function openVoiceChat() {
             ...emptyVolume(),
             role: 'discussion',
             epoch: bookRegistry(getContext(), book).epoch,
-            styleChat: { book, kind: 'define', from: { chatId: target.chatId, volume: Number.isInteger(current.volume) ? current.volume : null }, refs: [] },
+            styleChat: { book, kind, from: { chatId: target.chatId, volume: Number.isInteger(current.volume) ? current.volume : null }, refs: [] },
         });
-        const renameNote = await nameCurrentChat(getContext, { book, kind: 'voice' });
+        const renameNote = await nameCurrentChat(getContext, { book, kind: kind === 'calibrate' ? 'voiceCalibrate' : 'voice' });
         if (renameNote) notice(renameNote, 'warning');
-        notice('已开文风对话。输入框上方「规划提示词」里有定文风的几步；要参照别的小说，点面板「文风」里的「参照小说」。定下来后用「文风小结」整理，再点「整合进世界书」。', 'success');
+        if (after) await after(book);
+        notice(kind === 'calibrate'
+            ? '已开校准文风对话：最近几章正文和统计对比已经放进输入框，看过再发。之后照常用「文风小结」整理，再点「整合进世界书」。'
+            : '已开文风对话。输入框上方「规划提示词」里有定文风的几步；要参照别的小说，点面板「文风」里的「参照小说」。定下来后用「文风小结」整理，再点「整合进世界书」。', 'success');
+    });
+}
+
+/**
+ * 校准文风：在写过章的对话里选几章，新开校准对话，把这几章和统计对比作为第一条消息放进输入框。
+ * 正文在换对话之前读出来（换了就读不到了），基线等新对话开好再记。
+ */
+async function openVoiceCalibrate(chapters = chatChapters(getContext())) {
+    if (autopilotBusy()) return;
+    if (!chapters.length) {
+        notice('这个对话里还没有写出来的章节。到写过正文的卷对话里点「文风」→「校准文风」。', 'warning');
+        return;
+    }
+    const picked = await pickCalibrationChapters({ getContext, chapters });
+    if (!picked) return;
+    const volumeNumber = readVolume(getContext()).volume;
+    return openVoiceChat({
+        kind: 'calibrate',
+        after: async book => {
+            const draft = calibrationDraft(getContext(), book, picked, volumeNumber);
+            if (draft.baseline) saveVoiceRecord(getContext(), book, { baseline: draft.baseline });
+            const note = await voiceRulesNote(getContext);
+            await insertMain(`${draft.text}\n\n${note}`, { cursorAt: firstBlank(draft.text) });
+        },
     });
 }
 
@@ -1607,9 +1647,15 @@ function openVoiceMerge() {
 /** 面板「文风」：在文风对话里给参照小说和整合两个入口，别处新开文风对话 */
 function openVoice() {
     if (autopilotBusy()) return;
-    const volume = readVolume(getContext());
-    if (!volume.styleChat) return openVoiceChat();
-    return showVoiceHub({ getContext, onRef: openVoiceRef, onMerge: openVoiceMerge, onNew: openVoiceChat });
+    const context = getContext();
+    const volume = readVolume(context);
+    if (!volume.styleChat) {
+        // 写过章的对话：问是从头定还是对着写出来的几章校准
+        const chapters = volume.role ? [] : chatChapters(context);
+        if (chapters.length) return showVoiceStart({ getContext, chapters: chapters.length, onDefine: () => openVoiceChat(), onCalibrate: () => openVoiceCalibrate(chapters) });
+        return openVoiceChat();
+    }
+    return showVoiceHub({ getContext, onRef: openVoiceRef, onMerge: openVoiceMerge, onNew: () => openVoiceChat() });
 }
 
 /** 在重写对话里是「合并 / 放弃」，在别的对话里是「开始重写」：弹窗里选第几卷，默认本对话这一卷。 */

@@ -316,7 +316,7 @@ export function pickSamples(text, { start = 0, end = String(text ?? '').length, 
  * 插进对话的那条消息：书名、范围、第几批、统计、各样段，末尾接「读参照」的要求。
  * 写明这些是参照原文：模型要拿它们学写法，不是把情节搬进本书。
  */
-export function sampleMessage({ title, rangeLabel = '', batch = 1, stats = null, samples = [] }) {
+export function sampleMessage({ title, rangeLabel = '', batch = 1, stats = null, samples = [], notes = '' }) {
     const read = PLAN_PROMPT_SETS.voice.items.find(item => item.key === 'read').text;
     const head = [
         `【参照书】《${title || '参照书'}》${rangeLabel ? `，${rangeLabel}` : ''}${samples.length ? `，第 ${batch} 批样段` : ''}`,
@@ -324,10 +324,125 @@ export function sampleMessage({ title, rangeLabel = '', batch = 1, stats = null,
     ];
     const blocks = [head.join('\n')];
     if (stats) blocks.push(`【统计】\n${statsText(stats)}`);
+    // 通读笔记（模型分段读过整个范围写的）：样段只有几千字，笔记补上样段没覆盖到的写法
+    if (String(notes ?? '').trim()) blocks.push(`【通读笔记】模型分段读过这个范围后写的，引的例子来自原文。\n${String(notes).trim()}`);
     samples.forEach((sample, index) => {
         const label = [sample.name || sample.kind, sample.where].filter(Boolean).join('，');
         blocks.push(`【样段${index + 1}${label ? `（${label}）` : ''}】\n${sample.text.trim()}`);
     });
     blocks.push(read);
     return blocks.join('\n\n');
+}
+
+/* ---- 校准：本书正文和参照书、第一次校准比 ---- */
+
+// 对比的几项。只挑有方向感、作者看得懂的；句长分布、高频词串单独列
+const COMPARE_ROWS = [
+    ['sentence', '平均句长', '字'],
+    ['paragraph', '平均段长', '字'],
+    ['dialogue', '台词占全文', '%'],
+    ['split', '台词中间插动作或「他说」', '%'],
+    ['vocative', '以称呼开头的台词', '%'],
+    ['tagged', '用「说 / 道」引出的台词', '%'],
+    ['exclaim', '每千字叹号', '个'],
+    ['question', '每千字问号', '个'],
+    ['ellipsis', '每千字省略号', '处'],
+];
+
+/**
+ * 几份统计并排：本书这几章、参照书、第一次校准。缺哪份就不出那一列。
+ * 只摆数，不下结论：哪项该像参照书、哪项是本书有意不同，作者和模型读正文再定（文档：只说有没有变，不说是哪一层起的作用）。
+ */
+export function compareStats({ current, reference = null, baseline = null }) {
+    const columns = [
+        { label: '本书这几章', stats: current },
+        reference?.stats ? { label: `参照书《${reference.title || '参照书'}》`, stats: reference.stats } : null,
+        baseline?.stats ? { label: '第一次校准时', stats: baseline.stats } : null,
+    ].filter(Boolean);
+    const lines = COMPARE_ROWS.map(([key, label, unit]) => `${label}：${columns.map(column => `${column.label} ${column.stats?.[key] ?? '—'}${unit}`).join('｜')}`);
+    if (current?.grams?.length) lines.push(`本书这几章的高频词串（每万字，人名没排除）：${current.grams.slice(0, 12).map(item => `${item.gram} ${item.perTenThousand}`).join('、')}`);
+    return lines.join('\n');
+}
+
+/**
+ * 校准对话的第一条消息：最近几章正文 + 统计对比，末尾接「对照正文」（插入时插件再附上本书现在的要求）。
+ * chapters 是 [{ title, text }]，text 已经是导出用的章节正文（chapterBody）。
+ */
+export function calibrationMessage({ label = '', chapters = [], comparison = '', firstTime = false, contrast = '' }) {
+    const blocks = [
+        `【本书最近几章】${label ? `${label}，` : ''}插件附上的正文，只用来对照文风，不要续写。`,
+        ...chapters.map(chapter => `【${chapter.title}】\n${chapter.text.trim()}`),
+    ];
+    if (comparison) {
+        blocks.push(`【统计对比】${firstTime ? '这是第一次校准：这几章的数记为基线，以后校准拿来比。' : ''}\n${comparison}`);
+    }
+    if (contrast) blocks.push(contrast);
+    return blocks.join('\n\n');
+}
+
+/* ---- 模型通读（可选，花钱） ---- */
+
+export const READ_DEFAULT_SEGMENTS = 6;
+export const READ_NOTES_LIMIT = 2000;
+
+/** 一段送多少字：记过模型上限的按上限留一半给提示词和回复，没记过按 2 万字 */
+export function readSegmentChars(cap) {
+    return cap > 0 ? Math.max(5000, Math.min(40000, Math.floor(cap * 0.5))) : 20000;
+}
+
+/**
+ * 在范围里均匀取 count 段，每段约 size 字，在段落边界截。范围比 count × size 还小时整个范围按 size 首尾相接切。
+ * 返回 [{ start, end }]。
+ */
+export function readSegments(text, { start = 0, end = String(text ?? '').length, count = READ_DEFAULT_SEGMENTS, size = 20000 } = {}) {
+    const source = String(text ?? '');
+    const limit = Math.min(end, source.length);
+    const span = limit - start;
+    if (span <= 0 || count < 1 || size < 1) return [];
+    const snap = at => {
+        if (at <= start || at >= limit) return Math.min(Math.max(at, start), limit);
+        const nl = source.indexOf('\n', at);
+        return nl < 0 || nl >= limit ? limit : nl + 1;
+    };
+    const segments = [];
+    if (span <= count * size) {
+        for (let at = start; at < limit;) {
+            const stop = snap(at + size);
+            segments.push({ start: at, end: stop });
+            at = stop;
+        }
+        return segments;
+    }
+    for (let index = 0; index < count; index++) {
+        const from = snap(start + Math.floor(((span - size) * index) / Math.max(1, count - 1)));
+        const stop = snap(from + size);
+        if (segments.length && from < segments.at(-1).end) continue;
+        segments.push({ start: from, end: stop });
+    }
+    return segments;
+}
+
+export const READ_INSTRUCTIONS = `你在帮作者研究一本参照小说的写法。请求里给出书名、这是第几段（全书均匀取的几段之一）和这一段原文。
+只写这一段的写法观察，不复述剧情：
+- 叙述离人物多近（贴着谁想、隔一层看、远远地讲），视角怎么切换；
+- 对话怎么起头、怎么收，台词和动作怎么搭配，人物说话各有什么区别；
+- 幽默、紧张、情绪从哪里来（人物嘴里、叙述里、场面安排）；
+- 详略怎么分：哪些一笔带过、哪些写足；句子长短、段落长短的习惯；
+- 反复出现的手法、句式、口头禅。
+每条观察后面括号里引一句原文作例子（逐字照抄，不超过 30 字）。600 字以内。`;
+
+export function readRequest({ title, index, total, text }) {
+    return JSON.stringify({ 书名: title || '参照书', 第几段: `第 ${index} 段，共 ${total} 段`, 原文: text });
+}
+
+export const NOTES_INSTRUCTIONS = `你在帮作者研究一本参照小说的写法。请求里是对这本书均匀取的几段分别写的写法观察。
+把它们合成一份参照书笔记，给作者定自己那本书的文风时参考：
+- 按方面分条：叙述距离与视角、对话、幽默与情绪、详略与节奏、句子与段落、反复出现的手法。
+- 几段都有的写成这本书的固定写法；只在个别段出现的注明「只在某些段落」。前后段写法明显不同的（比如开头几章和后面不一样）单独说。
+- 保留观察里引的原文例子，每条最多一个。
+- 不复述剧情，不加观察里没有的东西。
+${READ_NOTES_LIMIT} 字以内。`;
+
+export function notesRequest({ title, observations }) {
+    return JSON.stringify({ 书名: title || '参照书', 各段观察: observations.map((text, index) => ({ 段: index + 1, 观察: text })) });
 }

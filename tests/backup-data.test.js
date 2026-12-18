@@ -61,7 +61,7 @@ test('打包后能原样解析回来', () => {
     assert.equal(parsed.book, '剑');
     assert.equal(parsed.worldBooks.length, 2);
     assert.deepEqual(parsed.chats[0].messages, backup.chats[0].messages);
-    assert.deepEqual(parsed.registry, { epoch: 1, merges: [{ epoch: 1, from: 1, to: 1 }] });
+    assert.deepEqual(parsed.registry, { epoch: 1, merges: [{ epoch: 1, from: 1, to: 1 }], voice: {} });
     assert.equal(parsed.extensionVersion, '1.0.0');
 });
 
@@ -85,7 +85,7 @@ test('坏文件一律拒绝，不恢复半本', () => {
 test('没有合并记录、没有对话的备份也能解析', () => {
     const { registry, chats, ...rest } = sample();
     const parsed = parseBackup({ ...rest });
-    assert.deepEqual(parsed.registry, { epoch: 0, merges: [] });
+    assert.deepEqual(parsed.registry, { epoch: 0, merges: [], voice: {} });
     assert.deepEqual(parsed.chats, []);
 });
 
@@ -104,4 +104,20 @@ test('摘要：消息数不算对话文件的元数据头', () => {
 
 test('备份文件名带书名和时间，去掉文件名里不能用的字符', () => {
     assert.equal(backupFileName('剑/来', new Date(2026, 11, 7, 9, 5)), '剑_来_整本备份_20261207-0905.json');
+});
+
+test('备份带上文风记录：registry 里的 voice 原样往返', () => {
+    const voice = { baseline: { at: 'x', stats: { sentence: 18 } }, hinted: true };
+    const text = JSON.stringify(buildBackup({ book: '书', character: { name: 'A', avatar: 'a.png' }, worldBooks: [{ name: '书', data: { entries: {} } }], chats: [], registry: { epoch: 0, merges: [], voice } }));
+    assert.deepEqual(parseBackup(text).registry.voice, voice);
+});
+
+test('合并重写记一次 epoch 时不冲掉文风记录', async () => {
+    const { bookRegistry, recordMerge, saveVoiceRecord } = await import('../settings.js');
+    const context = { extensionSettings: {}, saveSettingsDebounced() {} };
+    saveVoiceRecord(context, '书', { hinted: true });
+    recordMerge(context, '书', 2, null);
+    const registry = bookRegistry(context, '书');
+    assert.equal(registry.epoch, 1);
+    assert.deepEqual(registry.voice, { hinted: true });
 });

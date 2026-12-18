@@ -89,13 +89,13 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
     const voice = field('文风（可选）',
         '这本书自己的写法：口吻、叙述离主角多近、幽默从哪来、句子长短，以及和通用写法规范冲突时怎么办。'
         + `填了就每章跟章节卡一起发给模型，审稿也按它查；空着就是不用这个功能。建议 ${VOICE_LIMIT} 字以内，只写和通用规范不同的，不点名具体人物，不写以后的剧情。`
-        + '想和 AI 慢慢定，点下面的「定文风」开一个文风对话。',
+        + '想和 AI 慢慢定，点下面的「文风对话」：从头定，或者写了几章后对着正文校准。',
         '例：叙述紧贴主角，吐槽从他心里和嘴里出来，旁白不抖机灵；对话短，少用「说」「道」，多直接接话。',
         saved.voice, 4);
     const voiceChecks = el('pre', 'novel-workflow-hint novel-workflow-voice-checks');
     voiceChecks.hidden = true;
     voice.box.append(voiceChecks);
-    const defineVoice = el('button', 'menu_button', '定文风（开一个文风对话）');
+    const defineVoice = el('button', 'menu_button', '文风对话（定文风 / 校准文风）');
     defineVoice.type = 'button';
     // 轻量模式的书不开文风对话（面板「文风」按钮也只在剧情模式显示）；想用文风直接在这一栏手填
     defineVoice.hidden = !onDefineVoice || saved.mode === '轻量';
