@@ -82,3 +82,9 @@ describe('finalize-draft', () => {
         assert.equal(context.saved, 2, '没有草稿时不保存');
     });
 });
+
+describe('文风对话的名字', () => {
+    test('书名 定文风', () => {
+        assert.equal(chatTitle({ book: '半山私语', kind: 'voice' }), '半山私语 定文风');
+    });
+});

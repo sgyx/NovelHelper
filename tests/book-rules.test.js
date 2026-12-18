@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    BOOK_RULES_TITLE, applyRules, findRulesEntry, formatRules, keepRules, parseRules, positionText, readRules, withPlanRules, writeRulesBlock,
+    BOOK_RULES_TITLE, applyRules, changedRules, findRulesEntry, formatRules, keepRules, parseRules, positionText, readRules, voiceBlock, withPlanRules, writeRulesBlock,
 } from '../book-rules.js';
 import { isRetired } from '../planning.js';
 import { isLoreEntry } from '../lore.js';
@@ -9,7 +9,7 @@ import { injectionText } from '../volume.js';
 
 const bookWith = (...entries) => ({ entries: Object.fromEntries(entries.map((entry, uid) => [uid, { uid, ...entry }])) });
 
-const rules = (fields = {}) => ({ mode: '', focus: '', pace: '', structure: '', plan: '', write: '', ...fields });
+const rules = (fields = {}) => ({ mode: '', focus: '', pace: '', structure: '', plan: '', write: '', voice: '', ...fields });
 
 describe('parseRules / formatRules', () => {
     test('各栏往返不变', () => {
@@ -215,6 +215,14 @@ describe('审稿带上本书设置', async () => {
         assert.equal('本书定位' in bare, false);
     });
 
+    test('有文风时带上「本书文风」，次查按它查', () => {
+        const book = bookWith();
+        const request = JSON.parse(buildReviewRequest(book, '正文', '卡', [], '', { voice: '短句为主' }).user);
+        assert.equal(request.本书文风, '短句为主');
+        assert.equal('本书文风' in JSON.parse(buildReviewRequest(book, '正文', '卡').user), false);
+        assert.match(REVIEW_INSTRUCTIONS, /五、文风：以作者的写作规范、本书文风/);
+    });
+
     test('审稿规则区分读者未知和角色未知', () => {
         assert.match(REVIEW_INSTRUCTIONS, /「读者未知」/);
         assert.match(REVIEW_INSTRUCTIONS, /「角色未知」的是读者已经知道/);
@@ -265,5 +273,72 @@ describe('新建世界书：条目容错', async () => {
         const entries = proposedEntries('{"foundation":"第一行\n第二行","outline":"","lore":[],}');
         assert.equal(entries[0].content, '第一行\n第二行');
         assert.equal(entries.skipped, undefined);
+    });
+});
+
+describe('文风栏', () => {
+    test('有文风时往返不变，排在正文要求后面', () => {
+        const value = rules({ write: '对白短句', voice: '叙述贴着主角，吐槽从他嘴里出来' });
+        const text = formatRules(value);
+        assert.ok(text.indexOf('【正文要求】') < text.indexOf('【文风】'));
+        assert.deepEqual(parseRules(text), value);
+    });
+
+    test('没填文风时条目里不多一行（没用这个功能的书一字不变）', () => {
+        assert.ok(!formatRules(rules({ write: '对白短句' })).includes('【文风】'));
+    });
+
+    test('正文要求里「【文风】轻松」这种行仍算正文要求', () => {
+        assert.deepEqual(parseRules('【正文要求】\n对白短句\n【文风】轻松一点'), rules({ write: '对白短句\n【文风】轻松一点' }));
+    });
+
+    test('只填了文风也保留条目', () => {
+        const book = bookWith();
+        assert.equal(applyRules(book, { voice: '短句为主' }), 'created');
+        assert.equal(readRules(book).voice, '短句为主');
+    });
+
+    test('voiceBlock 空着不注入，有内容时写明先后', () => {
+        assert.equal(voiceBlock(' '), '');
+        const block = voiceBlock('短句为主');
+        assert.match(block, /^【本书文风】/);
+        assert.match(block, /章节卡/);
+        assert.ok(block.endsWith('短句为主'));
+    });
+});
+
+describe('changedRules', () => {
+    test('只用改过的栏，没动的栏取保存前重读到的', () => {
+        const opened = rules({ write: '旧要求', voice: '' });
+        const latest = rules({ write: '旧要求', voice: '文风对话刚整合进来的' });
+        const edited = rules({ write: '新要求', voice: '' });
+        assert.deepEqual(changedRules(latest, opened, edited), rules({ write: '新要求', voice: '文风对话刚整合进来的' }));
+    });
+
+    test('作者清空了某栏照样清空', () => {
+        const opened = rules({ plan: '甲' });
+        assert.deepEqual(changedRules(rules({ plan: '甲', voice: '乙' }), opened, rules()), rules({ voice: '乙' }));
+    });
+});
+
+describe('写正文时注入文风', async () => {
+    const { applyInjection, setWriteRules } = await import('../volume.js');
+    const card = { number: 1, title: '开局', must: '甲', end: '乙' };
+    const volume = { cards: [card], archivedThrough: 0, writtenThrough: 0, startedThrough: 0, volume: 1, goal: '', style: '', summaries: {}, lengthSamples: [] };
+    const capture = () => {
+        const prompts = {};
+        const context = { extensionSettings: {}, setExtensionPrompt: (key, value) => { prompts[key] = value; } };
+        return { context, prompts };
+    };
+
+    test('文风在正文要求前面，换书清空时一起清掉', () => {
+        const { context, prompts } = capture();
+        setWriteRules('对白短句', '叙述贴着主角');
+        applyInjection(context, volume);
+        const text = Object.values(prompts).find(value => String(value).includes('当前章节卡'));
+        assert.ok(text.indexOf('【本书文风】') >= 0 && text.indexOf('【本书文风】') < text.indexOf('【本书正文要求】'));
+        setWriteRules('');
+        applyInjection(context, volume);
+        assert.ok(!Object.values(prompts).some(value => String(value).includes('【本书文风】')));
     });
 });

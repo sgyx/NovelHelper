@@ -44,14 +44,14 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | 入口与界面 | `index.js`、`panel.js`、`dialogs.js`、`fill-form.js` + `fill-dialog.js`（分栏填写）、`style.css` | ❌ 弹窗层（`fill-form.js` ✅） |
 | 酒馆接口 | `st-api.js`、`world-state.js`（世界书读写入口） | 部分 |
 | 模型请求 | `llm.js`、`settings.js`、`route-picker.js`、`prompt-extras.js`、`textfilter.js`、`json-repair.js` | 部分 |
-| 开书 | `newbook.js`、`book-workflow.js`、`draft.js`、`lore.js`、`book-rules.js`、`threads.js` | ✅ 纯逻辑部分 |
+| 开书 | `newbook.js`、`book-workflow.js`、`draft.js`、`lore.js`、`book-rules.js`、`threads.js`、`voice.js` + `voice-ref.js` + `voice-dialog.js`（文风） | ✅ 纯逻辑部分 |
 | 规划 | `outline-patch.js`、`planning.js`、`plan-dialog.js`、`plan-import.js`、`plan-prompts.js` | ✅ 纯逻辑部分 |
 | 每卷流程 | `volume.js`、`wordcount.js`、`length-calibration.js`、`archive-tail.js`、`discussion.js`、`review.js`、`evidence.js`、`finalize.js` | ✅ 纯逻辑部分 |
 | 收卷回退 | `closing.js`、`volume-close.js`、`autopilot.js` + `autopilot-logic.js`、`rollback.js`、`rewrite.js`、`cleanup-dialog.js`、`history.js`、`snapshot.js` | ✅ `*-logic` / 纯函数 |
 | 续写改写加料 | `continuation.js`、`chunking.js`、`adapt.js`、`spice.js` + `spice-dialog.js`（原作加料）、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
 | 轻量与体检 | `light.js`、`wb-check.js` 及各自的 `*-dialog.js` | ✅ 纯逻辑部分 |
 
-全部 76 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
+全部 79 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
 
 ## 最高频硬约束
 
@@ -96,7 +96,8 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 ## 当前进度
 
-- ✅ 当前版本 1.24.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 当前版本 1.25.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 文风（可选）第一期 1.25.0：文风对话、参照小说、整合进【文风】、写正文注入、审稿次查，见 `doc/craft/book_style_requirement.md`；只跑了单测，没在真酒馆里走过
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份
 - ✅ 续写已有小说、改写原作、查原文、轻量模式、世界书体检
 - ✅ 原作加料：1.22.0 重做成圈一段原文加料（整段返回补丁、逐条勾选、按意见重写、导出），见 `doc/continuation/spice.md`；只用假模型在本地走过，没用真模型

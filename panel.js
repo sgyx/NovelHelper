@@ -72,6 +72,14 @@ export const GROUPS = [
                 desc: '这本书的定位（核心看点、节奏、结构）和每卷都要交代的要求：排纲时按它分配主线和支线，正文要求每章写正文时带上',
             },
             {
+                id: 'voice',
+                scope: 'book',
+                mode: 'plot',
+                icon: 'fa-feather',
+                label: '文风',
+                desc: '可选：单开一个文风对话定这本书的写法，可以导入想参照的小说、试写对比，定好后整合进本书设置的【文风】，每章写正文时带上；在文风对话里点这里导入参照小说、整合进世界书',
+            },
+            {
                 id: 'threads',
                 scope: 'book',
                 mode: 'plot',

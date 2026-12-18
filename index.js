@@ -49,6 +49,8 @@ import { volumeReviews } from './rewind.js';
 import { showRollbackDialog } from './rollback.js';
 import { showRewriteDialog, showRewriteMergeDialog } from './rewrite.js';
 import { showCleanupDialog } from './cleanup-dialog.js';
+import { latestSummary } from './voice.js';
+import { showVoiceHub, showVoiceMergeDialog, showVoiceRefDialog, voiceRulesNote } from './voice-dialog.js';
 import { showPlanExtendDialog } from './plan-dialog.js';
 import { outlineHasVolume, outlineVolumeRough, planInjection } from './planning.js';
 import { PLAN_PROMPT_SETS, firstBlank, promptSetFor } from './plan-prompts.js';
@@ -195,6 +197,19 @@ let stateCache = { chatId: null, book: '', bookTone: 'muted', state: '—', stat
  * 这个对话还能不能接着写。回退过的旧对话、被重写合并作废的旧卷、放弃了的重写，都只能看：
  * 在里面定稿或收卷，会把旧剧情写回已经换了版本的世界书。
  */
+/** 文风对话里的消息，按 voice.js 的 latestSummary 要的格式：取页面上看到的正文，隐藏的消息标出来 */
+function voiceMessages(context) {
+    return (context.chat ?? []).map(message => ({ text: messageText(context, message), user: Boolean(message.is_user), hidden: Boolean(message.is_system) }));
+}
+
+/** 文风对话的「下一步」：还没有小结就引去参照小说和规划提示词，有了就整合 */
+function voiceNext(context) {
+    if (latestSummary(voiceMessages(context))) {
+        return { label: '整合进世界书', desc: '把最后一份【文风小结】和现在的文风对比，检查一遍，确认后写进本书设置的【文风】', icon: 'fa-feather', action: openVoiceMerge };
+    }
+    return { label: '参照小说', desc: '可选：导入想参照的小说，看统计、挑样段插进对话让模型读。输入框上方「规划提示词」里有定文风的几步，定下来后用「文风小结」整理', icon: 'fa-feather', action: openVoiceRef };
+}
+
 function blockedReason(context, book, volume) {
     if (volume.rolledBack) return `本对话已回退到第 ${volume.rolledBack.toChapter} 章，在分支对话里接着写（聊天列表里名字带「Branch」的那个），这里只留作参考`;
     if (volume.rewrite?.abandoned) return '这次重写已经放弃，这个对话只留作参考';
@@ -216,6 +231,7 @@ function chapterFrom(continuation) {
 function describeVolume(context, book, volume) {
     const blocked = blockedReason(context, book, volume);
     if (blocked) return { volume: blocked, volumeTone: 'warn' };
+    if (volume.styleChat) return { volume: '文风对话（不写正文；定好后用「文风小结」整理，再「整合进世界书」）', volumeTone: 'muted' };
     if (volume.role === 'discussion' && volume.continuation?.kind === 'plan') {
         const reused = Number.isInteger(volume.continuation.planFrom);
         return { volume: `规划讨论对话（${reused ? '接着前面的讨论，' : ''}已写到第 ${volume.continuation.lastVolume} 卷，新卷在新对话里写）`, volumeTone: 'muted' };
@@ -311,6 +327,8 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
     }
     const blocked = blockedReason(context, book, volume);
     if (blocked) return { label: '这个对话只留作参考', desc: blocked, icon: 'fa-lock' };
+    // 文风对话的 role 也是 discussion：不先判的话会落到下面「开第一卷」「规划后续卷」那几支
+    if (volume.styleChat) return voiceNext(context);
     if (isLightChat(context) && volume.role !== 'discussion') return lightNext(context, volume);
     // 讨论对话之后又写完了新的卷（世界书里有更靠后的卷回顾）：原来的「开第一卷 / 开续写卷 / 开第N卷」已经过时，
     // 点了会重复开卷，改成提示在这里接着规划后续卷
@@ -653,7 +671,7 @@ async function refreshStatusOnce({ readState }) {
     }
     if (bookRules !== null || threadList !== null) {
         if (bookRules !== null) {
-            setWriteRules(bookRules.write);
+            setWriteRules(bookRules.write, bookRules.voice);
             writeRulesBook = rulesBook;
             lightBook = isLight(bookRules) ? rulesBook : '';
             setBookMode();
@@ -1174,7 +1192,7 @@ async function writeChecked(target, label, change) {
 async function openBookRules() {
     if (autopilotBusy()) return;
     try {
-        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus() });
+        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus(), onDefineVoice: () => void openVoiceChat() });
     } catch (error) {
         notice(error.message || '无法打开本书设置。', 'error');
     }
@@ -1543,6 +1561,57 @@ function openCleanup() {
     return runSide('无法打开清理快照。', target => showCleanupDialog({ getContext, notice, book: baseBookName(target.name) }));
 }
 
+/**
+ * 新开一个文风对话（可选功能，见 doc/craft/book_style_requirement.md）。照开规划讨论的做法：
+ * 存当前对话 → 新开 → 绑书 → 写元数据 → 最后改名（改名后对话 id 就变了）。
+ * 一律绑主书：在重写对话里点时对话绑的是工作副本，文风写进副本的话，写正文只按主书读本书设置、
+ * 重写合并也保留主书的那份，副本里的文风两头都用不上，而且不报错。
+ */
+function openVoiceChat() {
+    return runSide('无法开文风对话。', async target => {
+        const context = getContext();
+        const current = readVolume(context);
+        assertWritable(context, current);
+        if (document.body.dataset?.generating) throw new Error('本轮回复生成完毕后再开文风对话。');
+        const book = baseBookName(target.name);
+        await context.saveChat();
+        assertSameChat(target, getContext());
+        await doNewChat();
+        const next = activeChat(getContext());
+        if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的文风对话。');
+        await bindBook(getContext, next, book);
+        await writeVolume(getContext(), {
+            ...emptyVolume(),
+            role: 'discussion',
+            epoch: bookRegistry(getContext(), book).epoch,
+            styleChat: { book, kind: 'define', from: { chatId: target.chatId, volume: Number.isInteger(current.volume) ? current.volume : null }, refs: [] },
+        });
+        const renameNote = await nameCurrentChat(getContext, { book, kind: 'voice' });
+        if (renameNote) notice(renameNote, 'warning');
+        notice('已开文风对话。输入框上方「规划提示词」里有定文风的几步；要参照别的小说，点面板「文风」里的「参照小说」。定下来后用「文风小结」整理，再点「整合进世界书」。', 'success');
+    });
+}
+
+function openVoiceRef() {
+    if (autopilotBusy()) return;
+    return showVoiceRefDialog({ getContext, notice, insert: text => insertMain(text, { cursorAt: firstBlank(text) }) })
+        .catch(error => notice(error.message || '无法打开参照小说。', 'error'));
+}
+
+function openVoiceMerge() {
+    if (autopilotBusy()) return;
+    return showVoiceMergeDialog({ getContext, notice, messages: voiceMessages, isBusy: autopilotBusy, onSaved: () => void refreshStatus() })
+        .catch(error => notice(error.message || '无法整合文风。', 'error'));
+}
+
+/** 面板「文风」：在文风对话里给参照小说和整合两个入口，别处新开文风对话 */
+function openVoice() {
+    if (autopilotBusy()) return;
+    const volume = readVolume(getContext());
+    if (!volume.styleChat) return openVoiceChat();
+    return showVoiceHub({ getContext, onRef: openVoiceRef, onMerge: openVoiceMerge, onNew: openVoiceChat });
+}
+
 /** 在重写对话里是「合并 / 放弃」，在别的对话里是「开始重写」：弹窗里选第几卷，默认本对话这一卷。 */
 function openRewrite() {
     return runSide('无法打开重写。', async target => {
@@ -1563,6 +1632,11 @@ function openPlanExtend() {
  */
 function openPlanNext() {
     const volume = readVolume(getContext());
+    // 文风对话也是讨论对话：不拦的话会走 openPlanHere，把文风对话改成规划对话
+    if (volume.styleChat) {
+        notice('这是文风对话，不在这里规划后续卷。到最近写完的那一卷的对话里点「规划后续卷」。', 'warning');
+        return;
+    }
     if (volume.role === 'discussion') {
         const plan = volume.continuation?.kind === 'plan' ? volume.continuation : null;
         if (plan && (!plan.planned || (stateCache.chatId === getContext().chatId && (stateCache.written ?? 0) <= plan.lastVolume))) return openPlanExtend();
@@ -1777,7 +1851,12 @@ function mount() {
             rollback: openRollback,
             rewrite: openRewrite,
             cleanSnapshots: openCleanup,
-            planPrompt: item => insertMain(item.text, { cursorAt: firstBlank(item.text) }),
+            voice: openVoice,
+            planPrompt: async item => {
+                // 定文风的「试写对比」「专项调整」：附上本书现在的正文要求和文风，试写照写正文时真正发出去的要求来
+                const text = item.withBookRules ? `${item.text}\n\n${await voiceRulesNote(getContext)}` : item.text;
+                await insertMain(text, { cursorAt: firstBlank(text) });
+            },
         };
         panel = buildPanel(handlers);
         autopilot = createAutopilot({

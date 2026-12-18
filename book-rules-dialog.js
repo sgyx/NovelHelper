@@ -1,9 +1,11 @@
-// 「本书设置」弹窗：定位（核心看点 / 节奏 / 结构）+ 两栏要求（排纲 / 正文）+ 保存。各栏用在哪、为什么这样分见 book-rules.js。
+// 「本书设置」弹窗：定位（核心看点 / 节奏 / 结构）+ 两栏要求（排纲 / 正文）+ 文风（可选）+ 保存。各栏用在哪、为什么这样分见 book-rules.js。
 import { METADATA_KEY, createWorldInfoEntry, setWIOriginalDataValue } from './st-api.js';
 import { activeBook, readBook } from './world-state.js';
 import { saveBookData } from './snapshot.js';
 import { baseBookName } from './backup-data.js';
-import { PACES, STRUCTURES, applyRules, readRules } from './book-rules.js';
+import { PACES, STRUCTURES, applyRules, changedRules, readRules } from './book-rules.js';
+import { isLoreEntry } from './lore.js';
+import { VOICE_LIMIT, checkVoice } from './voice.js';
 
 function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -35,7 +37,19 @@ function choice(title, options, notes, value) {
 const PACE_NOTES = { 紧凑: '主线约占七成，隔两三章一次回报', 张弛: '主线约占一半，紧张之后有缓冲', 舒缓: '主线约占三成，篇幅多给关系和日常' };
 const STRUCTURE_NOTES = { 长线: '一条主线贯穿', 单元: '副本、案件、地图一段一段来', 混合: '主线里穿插单元故事' };
 
-export async function showBookRulesDialog({ getContext, notice, onSaved }) {
+/** 本书人物条目名：文风里点名具体人物会被标出来（见 voice.js 的 checkVoice） */
+export function loreNames(book) {
+    return Object.values(book?.entries ?? {}).filter(isLoreEntry).map(entry => String(entry.comment ?? '').trim()).filter(Boolean);
+}
+
+/** 本地检查的结果写成一段提示；没问题返回空串 */
+export function voiceNote(result) {
+    const lines = result.items.map(item => `「${item.sentence}」：${item.reasons.join('、')}`);
+    if (result.over) lines.unshift(`共 ${result.count} 字，超过建议的 ${VOICE_LIMIT} 字：文风每章都发，越长越容易被忽略或过度执行。`);
+    return lines.join('\n');
+}
+
+export async function showBookRulesDialog({ getContext, notice, onSaved, onDefineVoice }) {
     const context = getContext();
     const current = activeBook(context);
     // 只认对话绑定的作品书：没绑时 activeBook 会退回角色自带的世界书，那可能是别人角色卡里的书，不能往里写
@@ -44,7 +58,9 @@ export async function showBookRulesDialog({ getContext, notice, onSaved }) {
     }
     // 重写本卷时对话绑的是工作副本；设置一律存在主书里，重写、合并、换卷都读同一份
     const book = baseBookName(current.name);
-    const saved = readRules(await readBook(context, book));
+    const savedBook = await readBook(context, book);
+    const saved = readRules(savedBook);
+    const names = loreNames(savedBook);
 
     const root = el('div', 'novel-workflow-book-rules');
     root.append(el('h3', '', '本书设置'));
@@ -70,18 +86,40 @@ export async function showBookRulesDialog({ getContext, notice, onSaved }) {
         '每章写正文时跟章节卡一起发给模型（不显示在输入框里）。只写每一章都适用的；某几章才需要的情节写在排纲要求里，让它进章节卡。',
         '例：主角能力有上限，靠信息和算计赢，不靠数值碾压；对白多用短句。',
         saved.write);
+    const voice = field('文风（可选）',
+        '这本书自己的写法：口吻、叙述离主角多近、幽默从哪来、句子长短，以及和通用写法规范冲突时怎么办。'
+        + `填了就每章跟章节卡一起发给模型，审稿也按它查；空着就是不用这个功能。建议 ${VOICE_LIMIT} 字以内，只写和通用规范不同的，不点名具体人物，不写以后的剧情。`
+        + '想和 AI 慢慢定，点下面的「定文风」开一个文风对话。',
+        '例：叙述紧贴主角，吐槽从他心里和嘴里出来，旁白不抖机灵；对话短，少用「说」「道」，多直接接话。',
+        saved.voice, 4);
+    const voiceChecks = el('pre', 'novel-workflow-hint novel-workflow-voice-checks');
+    voiceChecks.hidden = true;
+    voice.box.append(voiceChecks);
+    const defineVoice = el('button', 'menu_button', '定文风（开一个文风对话）');
+    defineVoice.type = 'button';
+    // 轻量模式的书不开文风对话（面板「文风」按钮也只在剧情模式显示）；想用文风直接在这一栏手填
+    defineVoice.hidden = !onDefineVoice || saved.mode === '轻量';
     const actions = el('div', 'novel-workflow-actions');
     const saveButton = el('button', 'menu_button', '保存');
     saveButton.type = 'button';
     const status = el('span', 'novel-workflow-hint');
     status.setAttribute('role', 'status');
-    actions.append(saveButton, status);
-    root.append(position, plan.box, write.box, actions);
+    actions.append(saveButton, defineVoice, status);
+    root.append(position, plan.box, write.box, voice.box, actions);
 
-    const inputs = { focus: focus.input, pace: pace.input, structure: structure.input, plan: plan.input, write: write.input };
+    const inputs = { focus: focus.input, pace: pace.input, structure: structure.input, plan: plan.input, write: write.input, voice: voice.input };
+    const showVoiceChecks = () => {
+        const note = voiceNote(checkVoice(voice.input.value, { names }));
+        voiceChecks.textContent = note ? `提醒（只是提醒，不影响保存）：\n${note}` : '';
+        voiceChecks.hidden = !note;
+    };
+    voice.input.addEventListener('change', showVoiceChecks);
+    showVoiceChecks();
     // 模式不在这个弹窗里改（轻量书升级成剧情模式有单独的按钮），但保存时要原样带上，不然一保存就丢了
     const values = () => ({ mode: saved.mode, ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()])) });
-    let base = values();
+    // opened：打开时读到的。保存时只写和它不同的栏，别的栏用保存前重读到的（见 changedRules）
+    const opened = values();
+    let base = opened;
     let busy = false;
     let warned = false;
     const dirty = () => Object.entries(values()).some(([key, value]) => value !== base[key]);
@@ -106,10 +144,16 @@ export async function showBookRulesDialog({ getContext, notice, onSaved }) {
             if (!now || baseBookName(now.name) !== book) throw new Error('对话或世界书已经切换，请重新打开。');
             // 保存前重读一遍：弹窗开着的时候定稿等操作可能已经改过这本书，拿旧数据整本写回会把那些改动冲掉
             const data = await readBook(live, book);
-            const rules = values();
+            const edited = values();
+            const rules = changedRules(readRules(data), base, edited);
             const result = applyRules(data, rules, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
             if (result !== 'unchanged') await saveBookData(live, book, data);
-            base = rules;
+            // 别处在弹窗开着时改过的栏（比如文风对话整合进来的文风），保存后把表单换成最新的，免得作者以为没变
+            for (const [key, input] of Object.entries(inputs)) {
+                if (input.value.trim() !== rules[key]) input.value = rules[key];
+            }
+            base = values();
+            showVoiceChecks();
             status.textContent = result === 'removed' ? '已清空，删掉了「〔本书设置〕」条目。' : '已保存。';
             onSaved?.();
         } catch (error) {
@@ -121,7 +165,18 @@ export async function showBookRulesDialog({ getContext, notice, onSaved }) {
         }
     });
 
-    const { Popup, POPUP_TYPE } = context;
+    const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
+    let leaveForVoice = false;
+    // 先关弹窗再开文风对话：开着的弹窗之后一保存，表单里的旧文风会盖掉文风对话整合进来的
+    defineVoice.addEventListener('click', async () => {
+        if (busy) return;
+        if (dirty()) {
+            status.textContent = '有改动还没保存：先保存，或撤回改动，再开文风对话。';
+            return;
+        }
+        leaveForVoice = true;
+        await popup.complete(POPUP_RESULT.AFFIRMATIVE);
+    });
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
         wide: true,
         leftAlign: true,
@@ -137,4 +192,5 @@ export async function showBookRulesDialog({ getContext, notice, onSaved }) {
         },
     });
     await popup.show();
+    if (leaveForVoice) onDefineVoice?.();
 }

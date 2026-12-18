@@ -283,7 +283,7 @@ describe('emptyVolume / readVolume', () => {
         const volume = readVolume({ chatMetadata: { [VOLUME_KEY]: {
             volume: '2', goal: 5, style: 3, tidiedThrough: '1', writtenThrough: 'x', arrange: [], cards: {}, archivedThrough: 1.5, summaries: [], stateHistory: 'x', closed: 'true',
             previousEnding: null, role: 'other', continuation: 'x', borrowed: 0, draft: { text: 5 }, startedThrough: '3', journal: null,
-            rolledBack: true, replanFrom: '4', rewrite: 'x', epoch: null,
+            rolledBack: true, replanFrom: '4', rewrite: 'x', epoch: null, styleChat: { kind: 'define' },
         } } });
         assert.deepEqual(volume, emptyVolume());
     });
@@ -294,6 +294,7 @@ describe('emptyVolume / readVolume', () => {
             closed: true, previousEnding: '结尾', role: 'discussion', continuation: { title: '原作' }, borrowed: { names: [] }, draft: { title: '栖迟', text: '# 大纲' },
             newBook: { name: '栖迟' }, fromBook: { source: '苍玄界' }, startedThrough: 12, journal: [{ chapter: 1 }], rolledBack: { at: 'x' }, replanFrom: 3, rewrite: { mode: 'keep' }, epoch: 2,
             lengthCalibration: { auto: true, factor: 0.6, samples: [] },
+            styleChat: { book: '栖迟', kind: 'define', from: null, refs: [] },
         };
         assert.deepEqual(readVolume({ chatMetadata: { [VOLUME_KEY]: saved } }), saved);
     });

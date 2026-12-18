@@ -1160,3 +1160,72 @@
     flex: 1 1 12rem;
     min-width: 0;
 }
+
+/* 文风（可选功能）：文风对话里的入口小窗、参照小说、整合进世界书，以及本书设置里的文风栏提醒 */
+.novel-workflow-voice {
+    display: grid;
+    gap: 0.6rem;
+}
+
+.novel-workflow-voice h3,
+.novel-workflow-voice h4,
+.novel-workflow-voice p {
+    margin: 0;
+}
+
+.novel-workflow-voice label {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.novel-workflow-voice textarea {
+    width: 100%;
+    resize: vertical;
+}
+
+.novel-workflow-voice .novel-workflow-actions .menu_button {
+    flex: none;
+    width: max-content;
+}
+
+.novel-workflow-voice .novel-workflow-actions input[type="text"] {
+    flex: 1 1 12rem;
+}
+
+/* 现在的文风和新的并排对比，窄屏上下排 */
+.novel-workflow-voice-columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: 0.6rem;
+}
+
+/* 标黄的提醒保留换行：一句一行，方便对着改 */
+.novel-workflow-voice-checks {
+    margin: 0;
+    white-space: pre-wrap;
+    font-family: inherit;
+}
+
+.novel-workflow-voice-checks:not(:empty) {
+    color: var(--SmartThemeQuoteColor);
+    opacity: 1;
+}
+
+.novel-workflow-voice-checks[data-tone=""] {
+    color: inherit;
+    opacity: 0.8;
+}
+
+.novel-workflow-voice-sample {
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    padding: 0.3rem 0.5rem;
+}
+
+.novel-workflow-voice-sample summary {
+    cursor: pointer;
+}
+
+.novel-workflow-voice-sample .menu_button {
+    margin-top: 0.3rem;
+}

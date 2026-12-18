@@ -17,15 +17,16 @@
 
 | 文件 | 职责 |
 |------|------|
-| `book-rules.js` | `BOOK_RULES_TITLE`、`PACES` / `STRUCTURES` / `MODES`、`parseRules` / `formatRules` / `readRules` / `applyRules`、`keepRules`、`positionText`、`withPlanRules`、`writeRulesBlock`、`isLight` |
-| `book-rules-dialog.js` | 「本书设置」弹窗 `showBookRulesDialog` |
+| `book-rules.js` | `BOOK_RULES_TITLE`、`PACES` / `STRUCTURES` / `MODES`、`parseRules` / `formatRules` / `readRules` / `applyRules`、`changedRules`（弹窗只写改过的栏）、`keepRules`、`positionText`、`withPlanRules`、`writeRulesBlock`、`voiceBlock`（1.25.0 文风）、`isLight` |
+| `book-rules-dialog.js` | 「本书设置」弹窗 `showBookRulesDialog`；`loreNames` / `voiceNote`（文风栏的本地检查提示，`voice-dialog.js` 也用） |
 | `threads.js` | `THREADS_TITLE`、`THREAD_TYPES`、`MAX_ACTIVE`、解析 / 格式化 / 写回、状态与冷落判断、排纲与写正文的注入块、收卷合并、两段提示词 |
 | `threads-dialog.js` | 「故事线」弹窗 `showThreadsDialog`、`buildExtractRequest`（AI 整理） |
 | `index.js` | `planRules` / `planThreads`（排纲时现读）、`outlineTemplate` / `replanTemplate`、`readBookRules` 与面板刷新时设置注入 |
-| `volume.js` | `setWriteRules` / `setThreads` 缓存 + `applyInjection`：写正文时的注入 |
+| `volume.js` | `setWriteRules(write, voice)` / `setThreads` 缓存 + `applyInjection`：写正文时的注入 |
 | `closing.js` | 收卷时更新故事线进度 |
 | `planning.js` / `plan-dialog.js` | 规划后续卷：讨论注入带故事线；「整理进总纲」时合并线的变化 |
-| `review.js` | 审稿带上定位与正文要求（`bookSettings`） |
+| `review.js` | 审稿带上定位、正文要求和文风（`bookSettings`） |
+| `voice.js` / `voice-dialog.js` | 文风对话「整合进世界书」写【文风】栏，见 `doc/craft/book_style_requirement.md` |
 
 ## 本书设置
 
@@ -48,9 +49,13 @@
 每章 3000 字左右；每卷安排一段扮猪吃虎
 
 【正文要求】
+
+【文风】
+叙述紧贴主角，吐槽从他嘴里出来
 ```
 
 - `【模式】` 是 optional 栏，排在最前，只有轻量书才写一行 `【模式】轻量`（`MODES = ['轻量']`）；空 = 剧情模式（老书都是）。
+- `【文风】`（`voice`，1.25.0）也是 optional 栏，排在最后：空着不写这一行，没用文风功能的书条目一字不变。有内容就算这本书启用了文风。
 - `formatRules` 对非 optional 栏**空着也写标记**（上例的 `【结构】`、`【正文要求】`）。
 - 合法值：`PACES = ['紧凑', '张弛', '舒缓']`，`STRUCTURES = ['长线', '单元', '混合']`。不在列表里的值 `normalize` 成空串，不把怪值塞进提示词。
 
@@ -58,10 +63,11 @@
 
 作者可能在酒馆世界书界面里直接改这个条目，所以解析宽容，但有两条防误吞规则：
 
-1. 标记正则 `^\s*【(模式|核心看点|节奏|结构|排纲要求|正文要求)】(.*)$`，前后空格、CRLF 都认。
+1. 标记正则 `^\s*【(模式|核心看点|节奏|结构|排纲要求|正文要求|文风)】(.*)$`，前后空格、CRLF 都认。
 2. **只认按固定顺序往后走的标记**：排纲要求里冒出来的 `【节奏】前三卷慢` 是倒回去了，算正文。
 3. **单行栏目的值必须是合法选项或空**：`【节奏】前三卷慢` 不是选项，算正文。
 4. 一个标记都没认出来：整段当排纲要求（1.1.0 之前手写的、只写了一段话的）。
+5. **`【文风】` 只认独占一行的**（`SECTIONS` 里 `bare: true`）：它排在正文要求后面，按顺序规则老书【正文要求】里一行「【文风】轻松一点」会被划进新栏，正文要求就悄悄少一行。
 
 不加 2、3 的话，那几行会被当成节奏栏、又因不合法被丢掉，保存一次就悄悄没了（CHANGELOG 1.6.3 修过）。
 反例：把 `【核心看点】` 写在 `【节奏】` 后面，它会被当成节奏栏之后的正文，而不是核心看点。
@@ -78,8 +84,9 @@
 | 场合 | 用哪几栏 | 怎么进提示词 |
 |---|---|---|
 | 开卷排纲、回退后重排（`index.js` 的 `outlineTemplate` / `replanTemplate`） | 定位 + `plan` | `withPlanRules`：插在指令里第一个 `\n\n【`（作者要填的卷号、调整等栏）之前，块名 `【本书定位】`、`【本书排纲要求】`；作者在输入框里看得到、可以临时改 |
-| 写正文（`volume.js` 的 `applyInjection`） | `write` | `writeRulesBlock` → `【本书正文要求】…`，和章节卡一起注入（`setExtensionPrompt`，深度 1） |
-| 审稿（`review.js` 的 `bookSettings`） | 定位、`write`、是否轻量 | 舒缓的书不把「冲突不够」当问题 |
+| 写正文（`volume.js` 的 `applyInjection`） | `voice`、`write` | `voiceBlock` → `【本书文风】…` 在前，`writeRulesBlock` → `【本书正文要求】…` 在后，和章节卡一起注入（`setExtensionPrompt`，深度 1）；只在有当前章节卡时带。文风放深度 1 是第一期的选择，方案里写的是深度 1 / 2 要实测 |
+| 审稿（`review.js` 的 `bookSettings`） | 定位、`write`、`voice`、是否轻量 | 舒缓的书不把「冲突不够」当问题；`voice` 进请求的「本书文风」，只当次查「文风」的标准 |
+| 文风对话的试写（`voice-dialog.js` 的 `voiceRulesNote`） | `write`、`voice` | 「试写对比」「专项调整」插入时附在末尾：讨论对话没有章节卡，不注入正文要求 |
 | 轻量模式排一批（`index.js` 的 `batchPrompt`） | 定位、`plan` | 见轻量模式文档 |
 | 模式判断 | `mode` | `isLight` 决定面板 / 自动写作走轻量流程 |
 
@@ -89,7 +96,7 @@
 `positionText` 把节奏换算成比例（`PACE_RULES`）：只说「节奏放慢、多写支线」模型照样一路推主线，给出「主线章节约占七成 / 一半 / 三成」才压得住。
 结构选「长线」时不多写一行（`STRUCTURE_RULES` 里没有长线）。
 
-优先级写在注入文字里：和本卷主线或调整冲突时以调整为准；正文要求让位于当前章节卡和本章补充。
+优先级写在注入文字里：和本卷主线或调整冲突时以调整为准；正文要求让位于当前章节卡和本章补充；文风压过通用写法规范（写作角色主世界书），让位于章节卡和本章补充。
 
 ### 读哪本书
 
@@ -103,6 +110,8 @@
 - 只认对话**绑定**的作品书（`chatMetadata[METADATA_KEY]`）：没绑时 `activeBook` 会退回角色卡自带的世界书，那可能是别人的书，不能往里写。
 - 模式不在弹窗里改，但保存时原样带上 `saved.mode`，否则一保存轻量书就变回剧情模式。
 - 保存前重读整本书再 `applyRules`：弹窗开着时定稿等操作可能改过这本书，拿旧数据整本写回会冲掉那些改动。保存时还核对主书名没变。
+- **只写改过的栏**（`changedRules(latest, base, edited)`，1.25.0）：和打开时（上次保存后）一样的栏用重读到的最新值。原来整份写回表单值，开着的旧弹窗一保存就冲掉文风对话刚整合进来的【文风】。保存后把表单换成最新值。
+- 文风栏下面显示本地检查（`checkVoice`：重话、卷号和轨迹词、本书人物名、超 800 字），只提醒。「定文风」按钮：有未保存的改动时不让走；先关弹窗再开文风对话。
 - 改了没保存点关闭：拦一次提示，再点一次才放弃。
 - 自动写本卷运行中，`index.js` 会拦下打开（`autopilotBusy`）。
 
@@ -184,11 +193,13 @@
    一条线名是另一条的子串（「顾言」与「顾言与林溪」）会同时命中两条。
 6. **弹窗保存要先重读再写**：两个弹窗都是「读 → 改 → 整本写回」，自动写作运行中由 `index.js` 拦下。
 7. **`formatRules` 空栏也写标记**：手改条目时删掉空标记无害，但解析器靠顺序认标记，栏目顺序不能乱。
+8. **`setWriteRules` 一次设正文要求和文风两样**：各处清空都调 `setWriteRules('')`，两样一起清；分开设的话哪处漏清，上一本书的文风就跟进别的对话。
 
 ## 相关单测
 
 - `tests/book-rules.test.js`：往返、旧格式、空格与 CRLF、无标记整段当排纲要求、选项校验、`applyRules` 四种返回、旧名改新名、
-  `keepRules`、`withPlanRules` 插入位置与比例、`writeRulesBlock`、不进退役和人物更新、建书带出设置、审稿带上设置。
+  `keepRules`、`withPlanRules` 插入位置与比例、`writeRulesBlock`、不进退役和人物更新、建书带出设置、审稿带上设置；
+  「文风栏」（往返、空着不多一行、正文要求里「【文风】轻松」不被划走、`voiceBlock`）、`changedRules`、「写正文时注入文风」（在正文要求前面、清空时一起清）。
 - `tests/parser-edges.test.js`「本书设置：要求正文里像标记的行不被吞掉」：排纲要求里的 `【节奏】【结构】` 行保留、单行栏目只认合法值。
 - `tests/threads.test.js`：往返、走样写法、同名去重与状态归一、`parseLast`、`applyThreads` 建 / 改 / 删、暂停恢复与冷落、
   排纲块与插入位置、写正文只给线索提到的线、章节卡线索栏、`advanceFromCards` 只算已定稿、`mergeThreads` 的 `allowNew`、`jsonList`、

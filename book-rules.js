@@ -32,6 +32,10 @@ const SECTIONS = [
     { key: 'structure', mark: '结构', inline: true },
     { key: 'plan', mark: '排纲要求' },
     { key: 'write', mark: '正文要求' },
+    // 文风（可选功能）：有内容就算这本书启用了文风，空着不写这一行，没用这个功能的书条目一字不变。
+    // bare：只认独占一行的「【文风】」。老书【正文要求】里可能有「【文风】轻松」这种行，
+    // 它排在正文要求后面、按顺序会被当成新栏目划走，作者的正文要求就悄悄少了一行
+    { key: 'voice', mark: '文风', optional: true, bare: true },
 ];
 const MARK_RE = new RegExp(`^\\s*【(${SECTIONS.map(section => section.mark).join('|')})】(.*)$`);
 const KEYS = SECTIONS.map(section => section.key);
@@ -92,7 +96,8 @@ export function parseRules(content) {
         const section = SECTIONS[index];
         const value = match ? match[2].trim() : '';
         const validInline = !section?.inline || !value || pick(value, OPTIONS[section.key]) === value;
-        if (match && index > order && validInline) {
+        const validBare = !section?.bare || !value;
+        if (match && index > order && validInline && validBare) {
             current = section.key;
             order = index;
             marked = true;
@@ -155,6 +160,17 @@ export function applyRules(book, rules, { createEntry, syncOriginal } = {}) {
     }
     Object.assign(created, { comment: BOOK_RULES_TITLE, content, key: [], keysecondary: [], constant: false, disable: true, addMemo: true });
     return 'created';
+}
+
+/**
+ * 弹窗保存时只写作者改过的栏：opened 是打开弹窗时读到的，edited 是现在表单里的，latest 是保存前重读的。
+ * 不这样的话，弹窗开着时别处写进来的内容（文风对话「整合进世界书」写的【文风】）会被表单里的旧值整份冲掉。
+ */
+export function changedRules(latest, opened, edited) {
+    const now = normalize(latest);
+    const before = normalize(opened);
+    const after = normalize(edited);
+    return Object.fromEntries(KEYS.map(key => [key, after[key] !== before[key] ? after[key] : now[key]]));
 }
 
 /**
@@ -222,4 +238,14 @@ export function writeRulesBlock(write) {
     const rules = String(write ?? '').trim();
     if (!rules) return '';
     return `【本书正文要求】作者对整本书写法的固定要求，每章都要遵守；当前章节卡或本章补充明确另有安排时，以章节卡和补充为准。\n${rules}`;
+}
+
+/**
+ * 本书文风，写正文时跟章节卡一起注入（放在正文要求前面：正文要求是作者的硬要求，离生成点越近越管用）。
+ * 冲突时的先后写进包装：本书文风只压过通用的写法规范（写作角色主世界书），不压过这一章专门的安排。
+ */
+export function voiceBlock(voice) {
+    const text = String(voice ?? '').trim();
+    if (!text) return '';
+    return `【本书文风】这本书自己的写法。和通用的写法规范冲突时以它为准；当前章节卡或本章补充明确另有安排时，以章节卡和补充为准。\n${text}`;
 }

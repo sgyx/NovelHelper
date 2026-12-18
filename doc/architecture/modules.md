@@ -71,9 +71,12 @@
 | `discussion.js` | 讨论整理、审稿请求的拼装（纯逻辑） | ✅ |
 | `draft.js` | 导入已有大纲：底稿存取、分节、落修改、底稿注入文本（纯逻辑） | ✅ |
 | `draft-dialog.js` | 「导入已有大纲」弹窗（`adapt: true` 时是改写原作的「导入原作的大纲」）；`askAdaptSource`：面板「改写原作」先问有没有原作大纲 | |
-| `book-rules.js` | 本书设置（定位 + 排纲 / 正文要求 + 模式）的格式、读写、注入块 | ✅ |
+| `book-rules.js` | 本书设置（定位 + 排纲 / 正文要求 + 文风 + 模式）的格式、读写、注入块 | ✅ |
 | `book-rules-dialog.js` | 「本书设置」弹窗 | |
 | `plan-prompts.js` | 开书 / 规划讨论用的分阶段规划提示词模板（`PLAN_PROMPT_SETS`、`promptSetFor`、`firstBlank`） | ✅ |
+| `voice.js` | 文风（1.25.0，可选）：取对话里的【文风小结】、整合前的本地检查、【正文要求】里疑似重复的行（纯逻辑）。方案见 `doc/craft/book_style_requirement.md` | ✅ |
+| `voice-ref.js` | 文风对话的参照小说：本地统计、挑样段、拼插进对话的消息（纯逻辑） | ✅ |
+| `voice-dialog.js` | 文风对话里的入口小窗 `showVoiceHub`、「参照小说」`showVoiceRefDialog`（原文存 IndexedDB `vt:` / `vm:`）、「整合进世界书」`showVoiceMergeDialog`、试写附上的本书要求 `voiceRulesNote` | |
 
 ### 规划
 
@@ -172,7 +175,7 @@ index.js（唯一装配点，谁都不 import 它）
 
 ## 核心设计（为什么这样做）
 
-- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 76 个文件在一层，靠这张表导航。
+- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 79 个文件在一层，靠这张表导航。
 - **纯逻辑能在 Node 里跑**：`st-api.js` 在 Node 里加载时所有内部文件都 import 失败、全部走顶替（不打日志），所以依赖它的纯逻辑文件照样能被 `node --test` 导入。`llm.js` 也能测：上下文是参数，测试传一个只有 `generateRaw` / `extensionSettings` 的假对象（见 `tests/llm-empty.test.js`）。
 - **`st-api.js` 用了顶层 `await`**（`await Promise.all([load(...)])`）：所有直接或间接依赖它的模块都要等这几个内部文件加载完才执行。动态 import 失败返回 `{}`，不会让整个扩展起不来。
 

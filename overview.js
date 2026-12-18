@@ -116,7 +116,9 @@ export async function showOverviewDialog({ getContext }) {
         if (volume.goal) pages.volume.append(el('p', 'novel-workflow-hint', `本卷目标：${volume.goal}`));
         pages.volume.append(block('各章', chapterTable(volume), { open: true, note: '已定稿的写本章摘要，没写的写必达' }));
     } else {
-        pages.volume.append(el('p', 'novel-workflow-hint', volume.role === 'discussion'
+        pages.volume.append(el('p', 'novel-workflow-hint', volume.styleChat
+            ? '这是文风对话，没有本卷大纲；下面是世界书里写到现在的状态。各卷的逐章大纲在「全书」页。'
+            : volume.role === 'discussion'
             ? '这是讨论对话，没有本卷大纲；下面是世界书里写到现在的状态。各卷的逐章大纲在「全书」页。'
             : '这个对话还没有保存本卷大纲；下面是世界书里写到现在的状态。'));
     }

@@ -51,7 +51,7 @@ async function bookSettings(context, name, book) {
         const data = base === name ? book : await readBook(context, base);
         const rules = readRules(data);
         // 轻量模式：审稿换一套标准（看点写足、不重复、人设），要带上已用的花样
-        return { position: positionText(rules), write: rules.write, light: isLight(rules), used: isLight(rules) ? readLooks(data).used : '' };
+        return { position: positionText(rules), write: rules.write, voice: rules.voice, light: isLight(rules), used: isLight(rules) ? readLooks(data).used : '' };
     } catch (error) {
         console.warn('[novel-writing-workflow] 读取本书设置失败，审稿不带它。', error);
         return {};

@@ -35,7 +35,7 @@ refreshStatus
 
 ### `PLAN_PROMPT_SETS`
 
-每套是 `{ title, hint, items: [{ key, label, desc, text }] }`：
+每套是 `{ title, hint, items: [{ key, label, desc, text, withBookRules? }] }`。`withBookRules`（1.25.0，只有定文风那套的两条有）：`index.js` 的 `planPrompt` 插入前调 `voice-dialog.js` 的 `voiceRulesNote`，在模板末尾附上本书现在的正文要求和文风。
 
 | key | title | 阶段（按顺序） |
 |-----|-------|---------------|
@@ -44,6 +44,7 @@ refreshStatus
 | `draft` | 导入大纲 | `draftReview` 通读挑刺 → `draftVolumes` 分卷 → `draftSpice` 加料 → `draftEdit` 改一处 → `draftFill` 补齐缺项 |
 | `worldbook` | 现成世界书开书 | `wbPitch` 故事方向 → `wbCast` 人物安排 → `skeleton` → `critique` → `digest`（`WB_DIGEST`） |
 | `borrow` | 借设定开书 | `reshape` 设定改造 → `pitch`（`BORROW_PITCH`）→ `cast` → `skeleton` → `critique` → `digest`（`BORROW_DIGEST`） |
+| `voice` | 定文风（1.25.0，文风对话） | `wants` 说想要什么 → `read` 读参照 → `try` 试写对比（`withBookRules`）→ `tune` 专项调整（`withBookRules`）→ `merge` 融合外部说明 → `summary` 文风小结。顺序只是建议，可以跳过、反复用 |
 | `adapt` | 改写原作 | `adaptRetell` 复述原作 → `adaptIdea` 想怎么改 → `adaptTriage` 原作逐段过 → `adaptVolumes` 新的分卷 → `adaptCheck` 自检 |
 
 `worldbook` / `borrow` 复用 `newbook` 的条目（`pick(key)`），只替换个别阶段。
@@ -52,7 +53,7 @@ refreshStatus
 
 按顺序判断（`volume` 是 `readVolume` 的结果）：
 
-1. `volume` 为空 → `null`；
+1. `volume` 为空 → `null`；有 `styleChat`（文风对话，1.25.0）→ `voice`。要排在最前：文风对话的 role 也是 discussion，没有卷号和别的字段，不先判就落到最后的 `newbook`；
 2. 有卷号（`volume.volume != null`）或有章节卡 → `null`（卷对话用开卷排纲、写本章；重写副本也算）。轻量模式的段对话有卷号，所以也是 `null`；
 3. 有 `continuation`（规划讨论、续写讨论、改写原作保留了前面一段且已建书的讨论）→ `extend`。1.19～1.20 改走向建的书（`kind: 'fork'`）也落在这里；
 4. 有 `borrowed` → `borrow`（建了世界书之后也还是它）；
@@ -124,7 +125,8 @@ refreshStatus
 
 ### `firstBlank(text)`
 
-匹配第一个 `\n【(题材与卖点|新的题材与风格|想怎么改|我的想法|我特别担心的地方|要改的地方)】(\n|$)`，返回其后的位置；没有返回 `null`。
+匹配第一个 `\n【(题材与卖点|新的题材与风格|想怎么改|我的想法|我特别担心的地方|要改的地方|想要的感觉|这次要它哪方面|场面|要调的方面|贴进来的文风说明)】(\n|$)`，返回其后的位置；没有返回 `null`。
+空位后面不能接说明文字（「【场面】（不填就……）」认不出）：说明放在上一行。
 新加空位标题时要加进这个正则，否则光标不会停到那里。`BLANKS` 里的【必须保留】【不想要】不在列表里（光标停在【我的想法】下面）。
 
 ## 不变量与易错点
@@ -136,6 +138,7 @@ refreshStatus
 - **不再出现打怪升级专用的说法**：测试断言全部模板里没有「对手太弱 / 爽点间隔太长 / 主要对手」，`skeleton` 里没有「压力｜」。
 - **`skeleton` 的 `desc` 文案过时**：仍写着「每卷固定字段（目标/压力/升级/反转/高潮/钩子）」，而 `VOLUME_FIELDS` 已经没有「压力」、升级等只给冲突为主的书。`desc` 是用户在菜单里看到的说明，没有测试守着。
 - **卷对话不给模板**：`promptSetFor` 先判卷号和章节卡，重写副本等卷对话即使带着别的字段也返回 `null`。
+- **「文风小结」模板里写着成对标记 `【文风小结】` / `【文风小结完】`**（告诉模型格式）：`voice.js` 的 `latestSummary` 跳过作者自己的消息，模板本身才不会被当成小结。改标记要连 `VOICE_START` / `VOICE_END` 一起改。
 - **`adaptCheck` 最后一行和建书的 keep 是一对**：改了「保留到第几章」的说法，要对照 `adapt.js` 的 `ADAPT_BUILD_NOTE` 看模型还认不认得出。
 
 ## 相关单测
@@ -145,6 +148,7 @@ refreshStatus
 - `tests/wb-check.test.js`「建书前用『现成世界书开书』那套规划提示词，建好后回到普通开书讨论」：`promptSetFor` 的 `fromBook` 分支和 `worldbook` 套的 key 顺序。
 - `tests/adapt.test.js`「改写的底稿在别处怎么认」：`promptSetFor` 的 `adapt` 分支（普通导入大纲仍是 `draft`、建书后有 `continuation` 是 `extend`）、`adapt` 套五个 key 与顺序、`adaptIdea` 问保留前面一段、`adaptVolumes` 的「## 第N卷：卷名」与从第一卷编起、【想怎么改】能被 `firstBlank` 认出。
 - `tests/cut-book.test.js`「续写讨论的规划提示词」：续写讨论用 `extend`、卷对话不给。
+- `tests/plan-prompts.test.js`「定文风那一套」：文风对话给 `voice`、各空位能被 `firstBlank` 认出、只有试写和专项调整带 `withBookRules`、小结模板的成对标记能被 `summaryIn` 认出。
 - `extend` 套没有专门的单测。
 
 ## 改动时要同步

@@ -6,7 +6,7 @@ import { activeFactor, readCalibration, recordSamples, toldWords, writerCard } f
 import { OUTLINE_KEY } from './constants.js';
 import { getLimit, getSettings, lengthCalibrationOn } from './settings.js';
 import { isChapterRequest, tailRule } from './archive-tail.js';
-import { writeRulesBlock } from './book-rules.js';
+import { voiceBlock, writeRulesBlock } from './book-rules.js';
 import { writeThreadsBlock } from './threads.js';
 
 export const VOLUME_KEY = 'novel_writing_workflow';
@@ -313,7 +313,7 @@ export function emptyVolume() {
     return {
         volume: null, light: false, goal: '', style: '', arrange: '', cards: [], archivedThrough: 0, writtenThrough: 0, tidiedThrough: 0, summaries: {}, stateHistory: [], closed: false, previousEnding: '',
         role: '', continuation: null, borrowed: null, draft: null, newBook: null, fromBook: null, startedThrough: 0, journal: [], rolledBack: null, replanFrom: null, rewrite: null, epoch: 0,
-        lengthCalibration: null,
+        lengthCalibration: null, styleChat: null,
     };
 }
 
@@ -358,6 +358,9 @@ export function readVolume(context) {
         epoch: Number.isInteger(saved.epoch) ? saved.epoch : 0,
         // 字数自动校准（length-calibration.js）：{ auto, factor, samples }。原样存，读的时候由 readCalibration 归一
         lengthCalibration: saved.lengthCalibration && typeof saved.lengthCalibration === 'object' ? saved.lengthCalibration : null,
+        // 文风对话才有（role 仍是 discussion，借现成的「讨论对话里不能写正文、不能回退」）：{ book, kind, from, refs }，见 voice-chat.js。
+        // 不叫 style：style 是上面的「本卷写法」，是字符串
+        styleChat: saved.styleChat && typeof saved.styleChat === 'object' && typeof saved.styleChat.book === 'string' ? saved.styleChat : null,
     };
 }
 
@@ -570,12 +573,15 @@ export function mergeCards(oldCards, newCards, through) {
     return [...kept, ...newCards].sort((a, b) => a.number - b.number);
 }
 
-// 本书正文要求（book-rules.js）。存在世界书里、读要异步，而注入要在切对话的那一刻同步设好，
+// 本书正文要求和文风（book-rules.js）。存在世界书里、读要异步，而注入要在切对话的那一刻同步设好，
 // 所以由面板刷新读到后放在这里；换了书先清空，免得上一本书的要求跟进别的对话。
+// 两样放在一个函数里设：分开设的话，哪处清空时漏了文风，上一本书的文风就跟进了别的对话
 let writeRules = '';
+let voiceRules = '';
 
-export function setWriteRules(text) {
+export function setWriteRules(text, voice = '') {
     writeRules = String(text ?? '').trim();
+    voiceRules = String(voice ?? '').trim();
 }
 
 // 故事线表（threads.js），和正文要求一样由面板刷新读到后放这里。跟着对话绑的书走（重写时是工作副本：进度属于剧情）
@@ -610,6 +616,8 @@ export function applyInjection(context, volume) {
     // 定稿资料的规则要放最后：它管的是回复末尾怎么写
     const extra = [
         writeThreadsBlock(threads, nextCard(volume)),
+        // 文风在正文要求前面：正文要求是作者的硬要求，离生成点越近越管用。都只在有当前章节卡时带（见 injectionText）
+        voiceBlock(voiceRules),
         writeRulesBlock(writeRules),
         getSettings(context).stateInReply ? tailRule(getLimit(context, 'stateLimit')) : '',
     ].filter(Boolean).join('\n\n');
