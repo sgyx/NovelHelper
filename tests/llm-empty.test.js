@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SETTINGS_KEY } from '../settings.js';
-import { EMPTY_REPLY, EMPTY_RETRIES, runTask } from '../llm.js';
+import { EMPTY_REPLY, EMPTY_RETRIES, emptyBodyMessage, runTask } from '../llm.js';
 import { classifyError, looksLikeReview } from '../autopilot-logic.js';
+import { isTooLongError } from '../chunking.js';
 
 // 只带 runTask 用得到的那几样；预设条目走 none，免得去读酒馆的预设
 function fakeContext(replies) {
@@ -79,4 +80,26 @@ test('指定了连接配置时回空同样重发', async () => {
     };
     assert.match(await runTask(context, 'review', task), /可以定稿/);
     assert.equal(calls, 2);
+});
+
+test('只剩思考：按截断、思考完没写、被去卡片清空分开报（测试里没有正则引擎，被正则清空的走不到）', async () => {
+    const reasons = [
+        ['<think>一直在想', 'cut', /思考还没写完.*最大长度 \d+/],
+        ['<think>想完了</think>', 'thinking', /调大最大长度没用/],
+        ['<div>整段卡片</div>', 'html', /HTML 标签里/],
+    ];
+    for (const [reply, reason, pattern] of reasons) {
+        const context = fakeContext([reply]);
+        await assert.rejects(runTask(context, 'review', task), error => pattern.test(error.message) && error.emptyReason === reason, reason);
+        assert.equal(context.sent.length, 1, '非空就不重发');
+    }
+});
+
+test('三种报错在自动写本卷里都算可重试，补档也不当成请求太长', () => {
+    for (const reason of ['cut', 'thinking', 'html', 'regex']) {
+        const message = emptyBodyMessage(reason, 16384);
+        assert.equal(classifyError(message).kind, 'retry', reason);
+        assert.equal(classifyError(message).label, '', reason);
+        assert.equal(isTooLongError(message), false, reason);
+    }
 });

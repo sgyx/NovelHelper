@@ -2,10 +2,10 @@
 // 否则新建世界书、备份在老酒馆上一律报「HTTP 404」。
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { listCharacterChats, needsMetadataFallback, worldRequest } from '../world-state.js';
+import { listCharacterChats, needsMetadataFallback, readSourceBook, sourceBookProblem, worldRequest } from '../world-state.js';
 
 const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+afterEach(() => { globalThis.fetch = realFetch; delete globalThis.SillyTavern; });
 
 const context = { getRequestHeaders: () => ({}) };
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -31,6 +31,15 @@ test('老酒馆 /list 404：改用设置里的 world_names，形状和 /list 一
 test('两头都取不到：报列出失败并提示更新酒馆', async () => {
     globalThis.fetch = async () => json(404, null);
     await assert.rejects(worldRequest(context, 'list', {}), /列出世界书失败.*更新/);
+});
+
+test('老酒馆兜底时登录过期、服务器出错不说成版本太旧', async () => {
+    for (const [status, pattern] of [[403, /登录过期/], [500, /服务器出错/]]) {
+        globalThis.fetch = async url => (url === '/api/worldinfo/list' ? json(404, null) : json(status, null));
+        await assert.rejects(worldRequest(context, 'list', {}), error => pattern.test(error.message) && !/更新/.test(error.message));
+    }
+    globalThis.fetch = async url => (url === '/api/worldinfo/list' ? json(404, null) : json(200, { settings: '{}' }));
+    await assert.rejects(worldRequest(context, 'list', {}), /版本可能太旧/, '设置里没有 world_names 才是版本问题');
 });
 
 test('/list 的其他错误不兜底，按原样报', async () => {
@@ -109,4 +118,50 @@ test('needsMetadataFallback：只在非空且一项都没带元数据时为真',
     assert.equal(needsMetadataFallback([]), false);
     assert.equal(needsMetadataFallback([{ file_name: 'a' }, { file_name: 'b', chat_metadata: {} }]), false);
     assert.equal(needsMetadataFallback([{ file_name: 'a' }, { file_name: 'b' }]), true);
+});
+
+// 原书：酒馆读不存在的书也给一本空书，要再查名单分清「没了」和「本来就空」
+function withBooks(books, { loadFails = false } = {}) {
+    globalThis.SillyTavern = { getContext: () => ({
+        loadWorldInfo: async name => {
+            if (loadFails) throw new Error('网络断了');
+            return books[name] ?? { entries: {} };
+        },
+    }) };
+    globalThis.fetch = async () => json(200, Object.keys(books).map(name => ({ file_id: name, name })));
+}
+
+test('读原书：有条目就正常返回', async () => {
+    withBooks({ 原书: { entries: { 1: { comment: '设定' } } } });
+    const read = await readSourceBook(context, '原书');
+    assert.equal(read.problem, null);
+    assert.ok(read.data.entries[1]);
+});
+
+test('读原书：名单里没有是改名或删了，名单里有却空是空书，读失败单说', async () => {
+    withBooks({ 别的书: { entries: {} } });
+    assert.equal((await readSourceBook(context, '原书')).problem, 'gone');
+    withBooks({ 原书: { entries: {} } });
+    assert.equal((await readSourceBook(context, '原书')).problem, 'empty');
+    withBooks({}, { loadFails: true });
+    const failed = await readSourceBook(context, '原书');
+    assert.equal(failed.problem, 'error');
+    assert.match(sourceBookProblem('原书', failed.problem, failed.error).text, /网络断了/);
+});
+
+test('读原书：名单也列不出来时退回原来的笼统说法', async () => {
+    withBooks({});
+    globalThis.fetch = async () => json(500, null);
+    assert.equal((await readSourceBook(context, '原书')).problem, 'unknown');
+    assert.match(sourceBookProblem('原书', 'unknown').text, /可能被改名、删除了，或者是空的/);
+});
+
+test('三种原书问题的说法和办法各不相同', () => {
+    const gone = sourceBookProblem('原书', 'gone');
+    const empty = sourceBookProblem('原书', 'empty');
+    assert.match(gone.text, /没有叫《原书》/);
+    assert.match(gone.fix, /改回这个名字/);
+    assert.match(empty.text, /还在.*一条条目都没有/);
+    assert.match(empty.fix, /重新导入/);
+    assert.doesNotMatch(empty.fix, /改回这个名字/);
 });

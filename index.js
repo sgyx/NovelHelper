@@ -1,7 +1,7 @@
 import { installWheelPassThrough } from './wheel.js';
 import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, hideChatMessageRange, hostName, loadWorldInfo, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
 import {
-    STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook,
+    STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook, readSourceBook, sourceBookProblem,
 } from './world-state.js';
 import { OUTLINE_KEY, assertWritingChat, bindBook, nameCurrentChat } from './book-workflow.js';
 import { showUsageDialog, watchMainUsage } from './usage.js';
@@ -61,7 +61,7 @@ const DRAFT_INJECT_KEY = 'novel-writing-workflow-draft';
 // 用现成世界书开书（剧情模式）的讨论对话：原书设定按需带上，见 wb-check.js 的 discussionContext
 const WB_INJECT_KEY = 'novel-writing-workflow-worldbook';
 // missing：原书读不到（被改名、删除，或者是空的）。酒馆读不存在的世界书不报错，给一本空书
-let fromBookCache = { name: '', data: null, missing: false };
+let fromBookCache = { name: '', data: null, missing: false, problem: null, error: null };
 
 /** 最近几条讨论消息（找讨论里提到了哪些条目用） */
 function recentDiscussion(context, count = 6) {
@@ -231,7 +231,8 @@ function describeVolume(context, book, volume) {
     }
     if (volume.fromBook && volume.role !== 'discussion') {
         if (fromBookCache.name === volume.fromBook.source && fromBookCache.missing) {
-            return { volume: `读不到原书《${volume.fromBook.source}》：它可能被改名、删除了，或者是空的。原书设定现在没有附在请求里，建书也建不出来；把原书改回这个名字，或者新开对话重新「用现成世界书开书」`, volumeTone: 'warn' };
+            const { text, fix } = sourceBookProblem(volume.fromBook.source, fromBookCache.problem, fromBookCache.error);
+            return { volume: `${text}。原书设定现在没有附在请求里，建书也建不出来；${fix}`, volumeTone: 'warn' };
         }
         return { volume: `在《${volume.fromBook.source}》的设定上开书：在这里聊故事，聊定了点「新建小说世界书」`, volumeTone: 'muted' };
     }
@@ -577,14 +578,10 @@ async function refreshStatusOnce({ readState }) {
     const fromBook = readFromBook(volume.fromBook);
     if (fromBook && !context.chatMetadata?.[METADATA_KEY] && volume.role !== 'discussion') {
         // 每次刷新都读（酒馆自己有缓存，不费事）：讨论途中作者可能重新导入了原书
-        try {
-            const data = await loadWorldInfo(fromBook.source);
-            const missing = !Object.keys(data?.entries ?? {}).length;
-            fromBookCache = { name: fromBook.source, data: missing ? null : data, missing };
-        } catch (error) {
-            fromBookCache = { name: fromBook.source, data: null, missing: true };
-            console.warn('[novel-writing-workflow] 读取原书失败', error);
-        }
+        // 读到空书时 readSourceBook 会再列一次名单分清「没了」和「本来就空」；只在出问题时多这一个请求
+        const read = await readSourceBook(context, fromBook.source);
+        if (read.error) console.warn('[novel-writing-workflow] 读取原书失败', read.error);
+        fromBookCache = { name: fromBook.source, data: read.data, missing: !!read.problem, problem: read.problem, error: read.error ?? null };
         // 读原书的时候作者可能已经切到别的对话：这次刷新作废，不能把这本书的设定注入到那个对话里
         if (token !== statusToken) return;
     }

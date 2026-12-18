@@ -15,7 +15,21 @@ const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * 开头有开始标记却一直没结束的（多半是思考写到一半被截断）从标记删到结尾。
  */
 export function cleanModelOutput(raw, extraPairs = [], { keepShell = false } = {}) {
+    let { text } = stripThinking(raw, extraPairs);
+    // 预设常用的 HTML 注释（状态栏、备注）也不该进世界书。
+    text = text.replace(/<!--[\s\S]*?-->/g, '');
+    // 有的预设要求把正式回答包在 <content> 里：有就只取里面的。
+    // keepShell：找正文结尾的【定稿资料】时不剥外壳 —— 模型常把它写在 </content> 后面，剥了就没了。
+    if (keepShell) return text.trim();
+    const wrapped = [...text.matchAll(/<content>([\s\S]*?)<\/content>/gi)];
+    if (wrapped.length) text = wrapped.at(-1)[1];
+    return text.trim();
+}
+
+/** 去思考的那几步。cut = 开头有开始标记却一直没结束、整段删掉了 —— 思考没写完回复就停了 */
+function stripThinking(raw, extraPairs) {
     let text = String(raw ?? '');
+    let cut = false;
     const pairs = [
         ...extraPairs.filter(([open, close]) => open && close),
         ...THINK_TAGS.map(tag => [`<${tag}>`, `</${tag}>`]),
@@ -31,14 +45,22 @@ export function cleanModelOutput(raw, extraPairs = [], { keepShell = false } = {
             text = text.slice(last.index + last[0].length);
         }
         const openAtStart = new RegExp(`^\\s*${escape(open)}`, 'i');
-        if (openAtStart.test(text)) text = '';
+        if (openAtStart.test(text)) {
+            text = '';
+            cut = true;
+        }
     }
-    // 预设常用的 HTML 注释（状态栏、备注）也不该进世界书。
-    text = text.replace(/<!--[\s\S]*?-->/g, '');
-    // 有的预设要求把正式回答包在 <content> 里：有就只取里面的。
-    // keepShell：找正文结尾的【定稿资料】时不剥外壳 —— 模型常把它写在 </content> 后面，剥了就没了。
-    if (keepShell) return text.trim();
-    const wrapped = [...text.matchAll(/<content>([\s\S]*?)<\/content>/gi)];
-    if (wrapped.length) text = wrapped.at(-1)[1];
-    return text.trim();
+    return { text, cut };
+}
+
+/**
+ * 回复非空、清理后却没剩正文时，是哪一种：三种的解决办法完全不同，混成一句「可能被截断」作者只能挨个试。
+ * - cut：思考没写完就停了，多半是撞上最大长度，调大才有用；
+ * - thinking：思考写完了（或只剩注释、空的 <content>），后面没写正文，调大没用，要去掉要求思考的条目或换模型；
+ * - filtered：内置清理后还有字，是后面的步骤（酒馆正则、去 HTML 卡片）清空的；textfilter.js 的 emptyReasonOf 再分是哪一步。
+ * 只看文字判断：两条路拿到的都只是回复文字，拿不到接口的 finish_reason。
+ */
+export function emptyReason(raw, extraPairs = []) {
+    if (cleanModelOutput(raw, extraPairs)) return 'filtered';
+    return stripThinking(raw, extraPairs).cut ? 'cut' : 'thinking';
 }

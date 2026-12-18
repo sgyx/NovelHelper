@@ -1,6 +1,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    splitFailure, splitFailureMessage,
     decode, hashText, findChapters, tailOf, bookInfo, makeChunks, tailStart, isTooLongError, isGenericError, isBlockedError,
     limitRatio, learnCap, chunkCharsForCap, composeChunkBody, seedArchive, splitReply, doubtsOf, composeMaterial,
     parseContinuation, borrowInstructions, composeBorrowMaterial, parseBorrow, leakedNames, borrowMessage,
@@ -504,5 +505,37 @@ describe('archiveForChunk', () => {
     test('上一段的结果读不到（被丢弃、清了浏览器数据）时报错，不拿空档案接着跑', () => {
         assert.throws(() => archiveForChunk({ idx: 3 }, null, '起始'), /第 3 段的整理结果不在浏览器里/);
         assert.throws(() => archiveForChunk({ idx: 3 }, { text: '没拆出来' }, '起始'), /从头重来/);
+    });
+});
+
+describe('splitFailure：补档拆不出档案时分清是哪一种', () => {
+    const O = MARK_OUTLINE;
+    const A = MARK_ARCHIVE;
+    test('只写了大纲、没有【完】：写到一半停了，缺档案', () => {
+        assert.deepEqual(splitFailure(`${O}\n第一章……第三章写到一半`, false), { kind: 'cut', missing: 'archive' });
+    });
+    test('档案标记写出来后就停了，也算截断缺档案', () => {
+        assert.deepEqual(splitFailure(`${O}\n大纲\n${A}\n`, false), { kind: 'cut', missing: 'archive' });
+    });
+    test('有【完】却缺一块：漏写，不是截断', () => {
+        assert.deepEqual(splitFailure(`${O}\n大纲`, true), { kind: 'skipped', missing: 'archive' });
+        assert.deepEqual(splitFailure(`${A}\n档案\n${O}\n`, true), { kind: 'skipped', missing: 'outline' });
+    });
+    test('两个标记都没有：没按格式写', () => {
+        assert.deepEqual(splitFailure('第一章 风起\n他推开门……', false), { kind: 'offTask', missing: null });
+    });
+    test('splitReply 照旧：两块都有才拆得出', () => {
+        assert.deepEqual(splitReply(`${O}\n大纲\n${A}\n档案`), { outline: '大纲', archive: '档案' });
+        assert.deepEqual(splitReply(`前言当大纲\n${A}\n档案`), { outline: '前言当大纲', archive: '档案' });
+        assert.equal(splitReply(`${O}\n大纲`), null);
+    });
+    test('三种提示各给各的办法，都不会被当成请求太长去切段', () => {
+        const cut = splitFailureMessage(1, { kind: 'cut', missing: 'archive' }, 16384);
+        const skipped = splitFailureMessage(1, { kind: 'skipped', missing: 'outline' }, 16384);
+        const off = splitFailureMessage(1, { kind: 'offTask', missing: null }, 16384);
+        assert.match(cut.text, /写到一半.*最大长度 16384.*每段正文最多/);
+        assert.match(skipped.text, /大纲.*调大最大长度没用/);
+        assert.match(off.text, /两个标记一个都没有.*预设/);
+        for (const item of [cut, skipped, off]) assert.equal(isTooLongError(item.text), false, item.text);
     });
 });

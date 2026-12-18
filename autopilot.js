@@ -206,7 +206,11 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const reply = latestChapterReply(context, number);
         if (!reply || reply.index < baseLength) {
             const answered = context.chat.slice(baseLength).some(message => !message.is_user && !message.is_system);
-            return { reason: answered ? `回复开头不是第 ${number} 章的章号标题（可能写错了章、没写标题，或者回的是报错）` : '模型没有回复' };
+            if (!answered) return { reason: '模型没有回复' };
+            // 写错了章号和根本认不出章号是两回事：前者是模型跑偏了章，后者多半是回的不是正文（拒绝、报错、只写了说明）
+            const other = latestChapterReply(context);
+            if (other && other.index >= baseLength) return { reason: `回复写成了第 ${other.number} 章，不是第 ${number} 章` };
+            return { reason: `回复开头认不出第 ${number} 章的章号标题，看起来不是一章正文（可能是拒绝、报错或说明文字）` };
         }
         const count = countChars(reply.text);
         if (count < MIN_REPLY_CHARS) return { reason: `回复只有 ${count} 字，不像一章正文（可能被拦截或中途断了）` };

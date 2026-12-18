@@ -4,7 +4,7 @@
 // 「仅提示词」的脚本在发给模型前去掉它们，「仅显示」的脚本在页面上把它们藏起来或渲染成卡片。
 // 你在页面上看到的正文 = 两类都处理过的结果，这里按同样的口径取，而不是自己去猜每个预设的格式。
 // （这和「AI 大纲」扩展踩过的坑一致：只用仅提示词脚本时，被显示正则藏掉的状态栏还会混进结果。）
-import { cleanModelOutput } from './clean.js';
+import { cleanModelOutput, emptyReason } from './clean.js';
 import { getSettings } from './settings.js';
 import { chapterReplyText, isDiscarded, leadingChapter, parseOutline } from './volume.js';
 import { isChapterRequest, splitTail, stripTail } from './archive-tail.js';
@@ -72,14 +72,14 @@ export function stripHtml(text) {
  * 思考标签要在显示正则和去 HTML 之前处理：去 HTML 会把 <think> 标签抹掉、只留下里面的思考内容。
  * 不走 Markdown 渲染：那样剧情状态里的「- 」列表符号、序号都会丢。
  */
-function pipeline(context, raw, { fresh }) {
+function pipeline(context, raw, { fresh, keepHtml = false }) {
     let text = String(raw ?? '');
     const useRegex = regexOn(context);
     if (useRegex && fresh) text = applyRegex(text, {});
     if (useRegex) text = applyRegex(text, { isPrompt: true });
     text = cleanModelOutput(text, reasoningPairs(context));
     if (useRegex) text = applyRegex(text, { isMarkdown: true });
-    return stripHtml(text);
+    return keepHtml ? text.trim() : stripHtml(text);
 }
 
 /**
@@ -148,6 +148,17 @@ export function filterOutput(context, raw, { json = false, markers = null } = {}
     const text = pipeline(context, raw, { fresh: true });
     if (markers?.length && !markers.some(mark => text.includes(mark)) && markers.some(mark => basic.includes(mark))) return basic;
     return text;
+}
+
+/**
+ * filterOutput 清空了非空回复时是哪一种（见 clean.js 的 emptyReason）；要和 filterOutput 用同一组推理格式分隔符。
+ * 后面步骤清空的再分两种：去 HTML 卡片之前还有字 = 'html'（正文整段包在卡片标签里，关酒馆正则也没用），
+ * 否则 = 'regex'（酒馆正则清空的）。两种的办法不同，混成一句作者会去关正则、关了照样空。
+ */
+export function emptyReasonOf(context, raw) {
+    const reason = emptyReason(raw, reasoningPairs(context));
+    if (reason !== 'filtered') return reason;
+    return pipeline(context, raw, { fresh: true, keepHtml: true }) ? 'html' : 'regex';
 }
 
 /**

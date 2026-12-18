@@ -584,7 +584,8 @@ export async function showSourceUpdateDialog({ getContext, target }) {
             const source = await loadWorldInfo(name);
             // 读的时候又换了一本：以最后选的为准
             if (select.value !== name) return;
-            if (!Object.keys(source?.entries ?? {}).length) throw new Error(`《${name}》是空的，或者读不到。`);
+            // 书名是刚从名单里选的，空就是真的空；读失败的已经在上面抛错了，原来那句「或者读不到」只会让人去查不存在的问题
+            if (!Object.keys(source?.entries ?? {}).length) throw new Error(`《${name}》里一条条目都没有，没法对比。确认选对了书，或者先把原书内容导入这本世界书。`);
             const diff = compareSource(target.data, source);
             picked = {
                 name,

@@ -1,4 +1,4 @@
-import { METADATA_KEY } from './st-api.js';
+import { METADATA_KEY, loadWorldInfo } from './st-api.js';
 
 import { STATE_TITLE } from './constants.js';
 import { END_MARK, findMark } from './endmark.js';
@@ -148,6 +148,13 @@ async function listBooksFromSettings(context) {
         body: JSON.stringify({}),
     });
     const names = response.ok ? (await response.json())?.world_names : null;
+    // 原来一律说「版本太旧」：登录过期、服务器出错时照着去升级酒馆也没用
+    if (response.status === 401 || response.status === 403) {
+        throw new Error(`列出世界书失败（HTTP ${response.status}）：酒馆拒绝了请求，多半是登录过期了。刷新页面重新登录后再试。`);
+    }
+    if (response.status >= 500) {
+        throw new Error(`列出世界书失败（HTTP ${response.status}）：酒馆服务器出错了。看一眼酒馆后台的报错，或者重启酒馆后再试。`);
+    }
     if (!Array.isArray(names)) {
         throw new Error(`列出世界书失败（HTTP ${response.status}）。酒馆版本可能太旧，请更新到 1.19 或更新的版本。`);
     }
@@ -223,4 +230,35 @@ export async function readBook(context, name) {
         if (!names.some(item => item.file_id === name)) throw new Error('选中的世界书文件不存在，请重新选择。');
     }
     return data;
+}
+
+/**
+ * 读原书（「用现成世界书开书」借设定的那本）。酒馆读不存在的书不报错、给一本空书，
+ * 所以读到空书再查一遍名单，分清「没了」和「本来就空」：前者要改回名字，后者要重新导入，
+ * 原来混成一句「可能被改名、删除了，或者是空的」，作者只能挨个试。
+ * 返回 { data, problem, error }：problem 为 null / 'gone' / 'empty' / 'error'，名单也查不到时为 'unknown'。
+ */
+export async function readSourceBook(context, name) {
+    let data;
+    try {
+        data = await loadWorldInfo(name);
+    } catch (error) {
+        return { data: null, problem: 'error', error };
+    }
+    if (Object.keys(data?.entries ?? {}).length) return { data, problem: null };
+    try {
+        const list = await worldRequest(context, 'list', {});
+        return { data: null, problem: list.some(item => item.file_id === name) ? 'empty' : 'gone' };
+    } catch (error) {
+        return { data: null, problem: 'unknown', error };
+    }
+}
+
+/** readSourceBook 的问题说成一句话：text 是出了什么事，fix 是怎么办（调用方在两句中间可以插自己的后果） */
+export function sourceBookProblem(name, problem, error = null) {
+    const again = '或者新开对话重新「用现成世界书开书」';
+    if (problem === 'gone') return { text: `酒馆里已经没有叫《${name}》的世界书了（被改名或删掉了）`, fix: `把原书改回这个名字，${again}` };
+    if (problem === 'empty') return { text: `原书《${name}》还在，但里面一条条目都没有`, fix: `把原书内容重新导入这本世界书，${again}` };
+    if (problem === 'error') return { text: `读取原书《${name}》时出错：${error?.message || error || '未知错误'}`, fix: '刷新页面后再试' };
+    return { text: `读不到原书《${name}》：它可能被改名、删除了，或者是空的`, fix: `把原书改回这个名字，${again}` };
 }

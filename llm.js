@@ -1,7 +1,7 @@
 // 插件后台调 AI 的唯一入口：按任务查设置，决定走哪个连接配置、带哪些预设条目。
 import { getRoute } from './settings.js';
 import { getPromptExtra, withSystemExtra } from './prompt-extras.js';
-import { filterOutput } from './textfilter.js';
+import { emptyReasonOf, filterOutput } from './textfilter.js';
 import { currentModel, recordTask } from './usage.js';
 
 // 回空不报错的话，下游会把空串当成「没意见 / 没变化」：自动写本卷就因此把空审稿当成通过直接定稿了。
@@ -10,6 +10,17 @@ export const EMPTY_REPLY = '模型返回了空内容（多半是接口偶发问�
 /** 回空时自动重发几次。空回复多是接口偶发（Gemini 尤其常见），重发一般就有了；只多一次，免得接口真出问题时白等 */
 export const EMPTY_RETRIES = 1;
 
+// 回复非空、清理后没正文的三种报错（见 clean.js 的 emptyReason），各给各的解决办法。
+// 措辞避开「太长」「过长」「超出…长度」「超时」：补档按 chunking.js 的 isTooLongError 认「请求太长」后会自动切小段重发，
+// 自动写本卷按 classifyError 分类；这三种都该落到默认的「可重试」，被认成太长就白白切段。
+const PRESET_ROW = '弹窗里「模型」一行下的「预设条目与回复长度」';
+export function emptyBodyMessage(reason, maxTokens) {
+    if (reason === 'cut') return `模型的思考还没写完回复就停了，没有正文，多半是撞上了最大长度 ${maxTokens}。请点开${PRESET_ROW}把最大长度调大（比如翻一倍）；也可以去掉要求输出思考的预设条目，或者一次少给它一些内容，再重试。`;
+    if (reason === 'html') return '模型返回了正文，但整段包在 HTML 标签里（<div>、<details> 这类卡片），插件去掉卡片时连正文一起去掉了，结果是空的。请点开' + PRESET_ROW + '，去掉要求用卡片、状态栏这类格式输出的预设条目后重试；总是这样的话换个模型。';
+    if (reason === 'regex') return '模型返回了正文，但被酒馆正则整段清掉了，结果是空的。请检查酒馆「正则」扩展里作用于 AI 输出的脚本（包括预设自带的），或者在面板底部「设置」→「常规」→「文本清理」里先关掉用酒馆正则清理，再重试。';
+    return `模型写完思考后没有接着写正文，这种情况调大最大长度没用。请点开${PRESET_ROW}，去掉要求先思考、或者规定了回复格式的预设条目后重试；总是这样的话换个模型。`;
+}
+
 /**
  * 所有后台任务的输出都在这里清理一遍（酒馆正则 + 思考标签），下游拿到的都是干净正文。
  * 只剩思考、没有正文时报错，而不是把空内容写进世界书；整个回空也报错（见 EMPTY_REPLY）。
@@ -17,9 +28,10 @@ export const EMPTY_RETRIES = 1;
 function finish(context, raw, taskId, options) {
     if (!String(raw ?? '').trim()) throw new Error(EMPTY_REPLY);
     const text = filterOutput(context, raw, options);
-    if (!text && String(raw ?? '').trim()) {
-        const { maxTokens } = getRoute(context, taskId);
-        throw new Error(`模型只返回了思考过程，没有正文（可能被最大长度 ${maxTokens} 截断）。请点开弹窗里「模型」一行下的「预设条目与回复长度」调大最大长度，或去掉要求输出思考的预设条目后重试。`);
+    if (!text) {
+        const reason = emptyReasonOf(context, raw);
+        // 带上种类：调用方决定要不要重试（截断、被正则或去卡片清空，原样重发结果一样，补档一段几万字重发一次就是一次大请求的钱）
+        throw Object.assign(new Error(emptyBodyMessage(reason, getRoute(context, taskId).maxTokens)), { emptyReason: reason });
     }
     return text;
 }

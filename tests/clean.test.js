@@ -2,7 +2,7 @@
 // 测试里不调用 loadRegexEngine，正则引擎状态是 'missing'，管线只走内置清理。
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanModelOutput } from '../clean.js';
+import { cleanModelOutput, emptyReason } from '../clean.js';
 import { stripHtml, regexStatus, messageText, tailText, filterOutput, latestChapterReply } from '../textfilter.js';
 
 describe('cleanModelOutput', () => {
@@ -130,5 +130,24 @@ describe('textfilter（没有正则引擎）', () => {
         chat.push({ is_user: true, mes: '按下面的审稿意见修改本章。第一行写章号与章名作为标题，之后只输出修改后的完整正文。' }, { mes: body });
         assert.equal(latestChapterReply(context(chat)).index, 6);
         assert.equal(latestChapterReply(context(chat)).number, 3);
+    });
+});
+
+describe('emptyReason：清理后没正文时是哪一种', () => {
+    test('开始标记没结束（思考写到一半停了）算截断', () => {
+        assert.equal(emptyReason('<think>一直在想，没写完'), 'cut');
+        assert.equal(emptyReason('<think>想完了</think>\n<thinking>又开始想'), 'cut', '前一段闭合、后一段没闭合');
+        assert.equal(emptyReason('<|begin|>推理到一半', [['<|begin|>', '<|end|>']]), 'cut', '酒馆推理格式的分隔符');
+    });
+
+    test('思考闭合了、后面没写正文', () => {
+        assert.equal(emptyReason('<think>想完了</think>\n'), 'thinking');
+        assert.equal(emptyReason('开头被吃掉</think>'), 'thinking');
+        assert.equal(emptyReason('<think>想完了</think><!-- 状态栏 --><content></content>'), 'thinking', '只剩注释和空外壳');
+    });
+
+    test('内置清理后还有字，是后面的步骤清空的', () => {
+        assert.equal(emptyReason('<think>想完了</think>正文'), 'filtered');
+        assert.equal(emptyReason('<div>整段包在卡片里</div>'), 'filtered');
     });
 });

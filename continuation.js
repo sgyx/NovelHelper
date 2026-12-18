@@ -18,7 +18,7 @@ import { findOutlineEntry } from './volume-close.js';
 import {
     CHUNK_INSTRUCTIONS, DEFAULT_CHUNK, MARK_ARCHIVE, MARK_OUTLINE, MIN_CHUNK, PLAN_INSTRUCTIONS, bookInfo, chunkCharsForCap, composeChunkBody,
     composeMaterial, continueBuildInstructions, decode, doubtsOf, hashText, isTooLongError, learnCap, makeChunks,
-    isBlockedError, isGenericError, parseContinuation, cutAt, cutChoices, seedArchive, splitReply, tailStart, archiveForChunk,
+    isBlockedError, isGenericError, parseContinuation, cutAt, cutChoices, seedArchive, splitFailure, splitFailureMessage, splitReply, tailStart, archiveForChunk,
     borrowInstructions, borrowMessage, composeBorrowMaterial, leakedNames, parseBorrow,
 } from './chunking.js';
 import { adaptCompressInstructions, adaptCompressRequest, adaptGroups, adaptMessage, assembleAdaptDraft } from './adapt.js';
@@ -735,6 +735,12 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
                     runStatus.textContent = `接口只回了「${message.split('：').pop()}」，没说原因；按内容可能太长处理，从第 ${chunk.idx} 段起改成每段最多 ${wan(job.size)} 字重试`;
                     continue;
                 }
+                // 回复被最大长度截断、或被正则 / 去卡片整段清空：同样的请求重发结果一样，白花两次大请求的钱，直接停下让作者改设置
+                if (['cut', 'regex', 'html'].includes(error?.emptyReason)) {
+                    chunk.status = 'failed';
+                    chunk.note = message;
+                    return `第 ${chunk.idx} 段失败（没有自动重试，原样重发结果一样）：${message}`;
+                }
                 tries++;
                 if (tries <= RETRIES && !stopRequested) {
                     runStatus.textContent = `第 ${chunk.idx} 段失败（${message}），${tries}/${RETRIES} 次重试…`;
@@ -750,9 +756,10 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
             const split = splitReply(end.text);
             await store().setItem(chunkKey(job.hash, chunk.idx), { text: result, split });
             if (!split) {
+                const failure = splitFailureMessage(chunk.idx, splitFailure(end.text, end.complete), getRoute(getContext(), 'continueChunk').maxTokens);
                 chunk.status = 'failed';
-                chunk.note = '找不到标记';
-                return `第 ${chunk.idx} 段的回复里找不到「${MARK_ARCHIVE}」标记，拆不出档案。展开「查看各段结果」看模型回了什么：多半是没按要求分两段，或被预设带去写正文了（可点开「模型」一行下的「预设条目与回复长度」，改成只带勾选的、只留破限）`;
+                chunk.note = failure.note;
+                return failure.text;
             }
             const entryOk = capEntry(getContext(), model);
             entryOk.ok = Math.max(entryOk.ok || 0, body.length);

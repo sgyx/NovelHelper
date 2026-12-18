@@ -492,25 +492,57 @@ function lastMark(text, mark) {
 
 const tidy = t => String(t ?? '').replace(/\n{3,}/g, '\n\n').trim();
 
-/** 拆成 { outline, archive }，拆不出来返回 null。取每个标记最后一次出现的位置，两段先后不强求。 */
+/** 按两个标记切出两块（缺标记的那块为空串）。取每个标记最后一次出现的位置，两段先后不强求。 */
+function pieces(t) {
+    const a = lastMark(t, MARK_ARCHIVE);
+    const o = lastMark(t, MARK_OUTLINE);
+    if (!a) return { outline: tidy(o ? t.slice(o.index + o[0].length) : ''), archive: '', marked: !!o };
+    const aEnd = a.index + a[0].length;
+    if (o && o.index > a.index) return { archive: tidy(t.slice(aEnd, o.index)), outline: tidy(t.slice(o.index + o[0].length)), marked: true };
+    return { outline: tidy(t.slice(o ? o.index + o[0].length : 0, a.index)), archive: tidy(t.slice(aEnd)), marked: true };
+}
+
+/** 拆成 { outline, archive }，拆不出来返回 null。 */
 export function splitReply(text) {
     const t = String(text ?? '');
-    const a = lastMark(t, MARK_ARCHIVE);
-    if (!a) return null;
-    const o = lastMark(t, MARK_OUTLINE);
-    const aEnd = a.index + a[0].length;
-    let outline;
-    let archive;
-    if (o && o.index > a.index) {
-        archive = t.slice(aEnd, o.index);
-        outline = t.slice(o.index + o[0].length);
-    } else {
-        outline = t.slice(o ? o.index + o[0].length : 0, a.index);
-        archive = t.slice(aEnd);
-    }
-    outline = tidy(outline);
-    archive = tidy(archive);
+    if (!lastMark(t, MARK_ARCHIVE)) return null;
+    const { outline, archive } = pieces(t);
     return outline && archive ? { outline, archive } : null;
+}
+
+/**
+ * splitReply 拆不出来时是哪一种。三种的办法不一样，混成一句「多半是没分两段或被带去写正文」作者只能挨个试：
+ * - cut：有标记、缺一块，回复也没有【完】—— 写到一半停了，多半撞上最大长度，调大或把每段改小；
+ * - skipped：缺一块，但回复有【完】—— 模型漏写了，重跑一般就好；
+ * - offTask：两个标记一个都没有 —— 没按任务写（被预设带去写正文、扮演，或被拦），要改预设条目或换模型。
+ * missing：缺的是 'archive' 还是 'outline'（offTask 时为 null）。complete 是 takeEnd 的结果。
+ */
+export function splitFailure(text, complete) {
+    const { outline, archive, marked } = pieces(String(text ?? ''));
+    if (!marked) return { kind: 'offTask', missing: null };
+    return { kind: complete ? 'skipped' : 'cut', missing: archive ? 'outline' : 'archive' };
+}
+
+const PIECE_NAMES = { archive: `「${MARK_ARCHIVE}」那块档案`, outline: `「${MARK_OUTLINE}」那块大纲` };
+const PRESET_ROW = '「模型」一行下的「预设条目与回复长度」';
+
+/**
+ * 补档某段拆不出来时给作者看的话（note 是「查看各段结果」里那一行的短说明）。
+ * 措辞避开「太长」「超出…长度」这类词：isTooLongError 认到会当成请求太长去自动切段。
+ */
+export function splitFailureMessage(idx, { kind, missing }, maxTokens) {
+    if (kind === 'cut') return {
+        note: `写到一半停了，缺${missing === 'archive' ? '档案' : '大纲'}`,
+        text: `第 ${idx} 段的回复写到一半就停了：没有${PIECE_NAMES[missing]}，末尾也没有结束标记【完】，多半是撞上了最大长度 ${maxTokens}。点开${PRESET_ROW}调大最大长度，或者把「每段正文最多」改小，再点「重跑这一段」`,
+    };
+    if (kind === 'skipped') return {
+        note: `漏写了${missing === 'archive' ? '档案' : '大纲'}`,
+        text: `第 ${idx} 段的回复写完了（有结束标记【完】），但漏了${PIECE_NAMES[missing]}，不是被截断，调大最大长度没用。点「重跑这一段」一般就好；总是这样的话换个模型`,
+    };
+    return {
+        note: '没按格式写',
+        text: `第 ${idx} 段的回复里「${MARK_OUTLINE}」「${MARK_ARCHIVE}」两个标记一个都没有，模型没按补档的格式写。展开「查看各段结果」看它回了什么：多半是被预设带去写正文或扮演了（点开${PRESET_ROW}，改成只带勾选的、只留破限），也可能是被拦了，换个模型再试`,
+    };
 }
 
 /** 三条可疑检查（照搬 AI 大纲）：档案坏了，后面每一段都会跟着坏，所以要停下来让人看一眼。 */

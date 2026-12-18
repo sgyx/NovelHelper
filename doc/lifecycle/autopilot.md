@@ -1,6 +1,6 @@
 # 自动写本卷
 
-> 类别：lifecycle · 更新：2026-12-13 · 状态：已实现
+> 类别：lifecycle · 更新：2026-12-18 · 状态：已实现
 
 按本卷大纲一章接一章地「写正文 →（审稿 → 按意见改一轮）→ 定稿」，写到指定章或本卷最后一章就停，
 **不自动收卷**。给不想每章手动点四五下的作者用，手机上要能后台跑、刷新页面后能接着跑。
@@ -89,8 +89,9 @@ checkReply 不合格或 generate 报过错 → 删掉这一步的消息 → mode
 合格 → pending=null，返回 { reply, count }
 ```
 
-`checkReply`：`latestChapterReply(context, n)` 找不到或在 `baseLength` 之前 → 「模型没有回复」或「回复开头不是
-第 N 章的章号标题」；`countChars < MIN_REPLY_CHARS (200)` → 「不像一章正文」。
+`checkReply`：`latestChapterReply(context, n)` 找不到或在 `baseLength` 之前 → 「模型没有回复」；有回复时再不带章号找一次，
+新回复认得出别的章号 → 「回复写成了第 X 章，不是第 N 章」，认不出章号 → 「回复开头认不出第 N 章的章号标题，看起来不是一章正文」
+（1.22.3 起分开，原来是一句「可能写错了章、没写标题，或者回的是报错」）；`countChars < MIN_REPLY_CHARS (200)` → 「不像一章正文」。
 
 ### 循环与重试 `loop()`
 

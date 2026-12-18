@@ -8,7 +8,7 @@ import { leakedNames } from './chunking.js';
 import { OUTLINE_KEY, RECAP_TITLE, STATE_TITLE, STYLE_TITLE } from './constants.js';
 import { ADAPT_BUILD_NOTE, ADAPT_REVISE_NOTE, parseAdaptKeep } from './adapt.js';
 import { BOOK_RULES_TITLE, PACES, formatRules, parseRules } from './book-rules.js';
-import { loadWorldInfo } from './st-api.js';
+import { readSourceBook, sourceBookProblem } from './world-state.js';
 import {
     SECRET_BATCH, SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, applySecretSplits, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
 } from './wb-check.js';
@@ -519,12 +519,14 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     // ───── 用现成世界书开书：只补缺的、秘密拆分 ─────
     let sourceData = null;
     async function loadSource() {
-        if (!sourceData) sourceData = await loadWorldInfo(fromBook.source);
+        if (sourceData) return sourceData;
         // 酒馆读不存在的世界书不报错，给一本空书：不拦的话会建出一本一条原书设定都没有的书
-        if (!Object.keys(sourceData?.entries ?? {}).length) {
-            sourceData = null;
-            throw new Error(`读不到原书《${fromBook.source}》：它可能被改名、删除了，或者是空的。把原书改回这个名字再试，或者在新对话里重新「用现成世界书开书」。`);
+        const read = await readSourceBook(getContext(), fromBook.source);
+        if (read.problem) {
+            const { text, fix } = sourceBookProblem(fromBook.source, read.problem, read.error);
+            throw new Error(`${text}。${fix}。`);
         }
+        sourceData = read.data;
         return sourceData;
     }
     /** 按体检结果复制出来的副本（{{user}} 已换成主角名）；建书时在它上面加生成的条目 */
