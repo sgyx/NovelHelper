@@ -41,6 +41,7 @@
 | 改原作加料（1.22.0 重做：范围、补丁解析与定位、按意见重写、导出、加料进度） | `doc/continuation/spice.md`；方案与需求原话见 `doc/continuation/adapt_redesign.md`「一、加料」、`doc/continuation/adapt_review.md` |
 | 改查原文 | `doc/continuation/lookup_recall.md` |
 | 改轻量模式、世界书体检 | `doc/light/` 下对应篇 |
+| 改排纲模板、章节卡栏目、写本章指令这类影响文风和章节结构的提示词；作者反馈正文不顺、AI 味重 | `doc/craft/reading_synthesis.md`；针对《铁与玫瑰》的诊断看 `doc/craft/case_tieyumeigui.md` |
 | 发版、跑检查、在真酒馆里验证 | `doc/conventions/release_and_testing.md` |
 
 ## 变更 → 必须同步
