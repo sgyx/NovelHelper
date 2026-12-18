@@ -192,6 +192,8 @@ entry.learned = true
 
 ## 不变量与易错点
 
+- **性能（1.27.2）**：`findChapters` 缓存最近两份文本的结果，每次返回新数组、新对象（调用方改了不影响缓存），切分规则一行没动；续写、加料、参照小说弹窗关闭时调 `forgetChapters()` 放掉整本原文。`decode` 数替换符改成 `indexOf` 循环、超过门槛提前停（判定条件不变，11MB 的 GBK 文件峰值内存 214MB → 97MB）。`cutAt` 去末尾空白用 `trimEnd()`（字符集和 `\s` 一致）。`onlyTitleLines` 先数非空行、超过三行直接返回。这几处的等价性由 `tests/chunking-perf.test.js` 拿原写法对照。
+
 - **`makeChunks` 不丢字、不重复、每段不超过 size**：段与段首尾相接（下一段 start = 上一段 end），覆盖 `[from, len)`。破坏它 = 档案里少一截剧情，且不报错。（`tests/chunking.test.js`「不丢字、不重复、每段不超过上限」）
 - **`findChapters` 的 5 个门槛**同时影响补档切段、`bookInfo`、`tailStart`、`cutAtChapter`、`cutChoices`。改门槛或正则，五处一起变。
 - **章号里的「万」被直接删掉再解析**（`chapter[2].replace(/万/g, '')`），因为 `parseNumber` 不认「万」。汉字写的万位章号解析出的数不准；阿拉伯数字不受影响。
@@ -200,6 +202,8 @@ entry.learned = true
 - **`TOO_LONG_RE` 里的 `\b413\b` 和 `isGenericError` 里的 413 都会命中**：同一条「413」先走超长分支（会记上限），轮不到通用分支。
 
 ## 相关单测
+
+- `tests/chunking-perf.test.js`：`findChapters` 缓存、`decode`、`cutAt` 和原写法逐项对照（1.27.2）。
 
 `tests/chunking.test.js`：
 - `decode`、「decode：零星坏字节」：长 UTF-8 里一个坏字节仍按 UTF-8；BOM 去掉；GBK 能认出

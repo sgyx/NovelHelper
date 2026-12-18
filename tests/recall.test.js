@@ -61,6 +61,21 @@ describe('关键词', () => {
         assert.deepEqual([...pickByKeywords(sources, [])], []);
         assert.deepEqual([...pickByKeywords(sources, ['苏晴'])], []);
     });
+
+    test('传入数好的命中次数，挑出来的和自己数的一样', () => {
+        const sources = [
+            { number: 1, text: '玉佩林岚', chars: 400 },
+            { number: 2, text: '玉佩玉佩玉佩', chars: 700 },
+            { number: 3, text: '林岚玉佩林岚', chars: 400 },
+            { number: 4, text: '无关', chars: 10 },
+        ];
+        for (const words of [['玉佩'], ['林岚'], ['玉佩', '林岚'], ['无'], []]) {
+            const counted = new Map(sources.map(source => [source.number, words.length ? keywordHits(source.text, words) : 0]));
+            for (const budget of [100, 800, 1000, 1500, undefined]) {
+                assert.deepEqual([...pickByKeywords(sources, words, budget, counted)], [...pickByKeywords(sources, words, budget)]);
+            }
+        }
+    });
 });
 
 describe('buildLookupRequest / lookupNote', () => {

@@ -141,6 +141,7 @@ while !aborted:
   另外 `recoverPending` 只在「消息变多了且第 N 章回复不合格」时才考虑删；合格的回复保留下来继续用。
 - **定稿两部分一成一败只补失败的那部分**：`finalizeCache` 以 `JSON.stringify([章号, 正文, 旧剧情状态])` 为键，
   正文或旧状态变了缓存作废。
+- **运行记录能不存就不存**（1.27.2）：`stageRun` 只改内存和对话元数据，跟紧接着必然发生的那次保存一起落盘。发指令前的 `pending` 靠酒馆发用户消息时自己那次保存（1.14、1.19 的 `sendMessageAsUser` 都会存）；成功后清 `pending`、审稿记录、定稿前清审稿记录都只改内存，分别跟着存 revised、`writeFinalize` 那次保存走；写短重写、轻量记为写完和卷数据合成一次。失败、停下的分支照旧马上存。刷新页面落在中间时磁盘上可能还留着 `pending`：`recoverPending` 先 `checkReply`，合格就只清记录。一章下来插件自己的整对话保存从约 10 次降到 2～3 次
 - **运行日志只改内存**（`log`），跟下一次 `saveRun` 一起存：每次 `saveMetadata` 都要上传整个聊天，一章记十来条
   日志的话卷写到后半手机上每章要传几十 MB。停下时 `lastStop` 那次保存会带上全部日志。
 - **运行记录为什么单独一个元数据键**：`RUN_KEY = 'novel_writing_workflow_autopilot'`，不放进本卷数据

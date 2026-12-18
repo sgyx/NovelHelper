@@ -26,8 +26,16 @@ const wan = n => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n));
  * 所以按 UTF-8 宽松解码数替换符：只有零星几个（一本书里占比极低）仍按 UTF-8；多了才是真的 GBK 文件。
  * 导入大纲（draft-dialog.js）也用这个，两处规则一致。
  */
-const REPLACEMENT_RE = /\uFFFD/g;
-const countReplacements = text => (text.match(REPLACEMENT_RE) || []).length;
+// 数替换符用 indexOf 一个个数，不用 match(/\uFFFD/g)：GBK 的书按 UTF-8 解出来有几百万个替换符，
+// match 要先生成同样长的数组，11MB 的 txt 峰值多占 100MB 以上，手机上能直接崩。
+// limit：数到超过它就停（结果已经定了），返回 limit + 1
+function countReplacements(text, limit = Infinity) {
+    let count = 0;
+    for (let at = text.indexOf('\uFFFD'); at >= 0; at = text.indexOf('\uFFFD', at + 1)) {
+        if (++count > limit) return count;
+    }
+    return count;
+}
 
 export function decode(buffer) {
     const bytes = new Uint8Array(buffer);
@@ -38,8 +46,9 @@ export function decode(buffer) {
     // 「≤3 个」只对够长的文本成立：短短一句 GBK 按 UTF-8 解也就两三个替换符，不加长度条件会被当成 UTF-8
     if (!bad || bad / utf8.length < 0.0001 || (bad <= 3 && utf8.length >= 3000)) return { text: utf8, charset: 'UTF-8' };
     const gb = new TextDecoder('gb18030').decode(buffer);
-    // GB18030 几乎什么字节都能映射，替换符一般比 UTF-8 少得多；两边都很多（多半不是文本文件）时取少的那个
-    return countReplacements(gb) <= bad ? { text: gb, charset: 'GB18030' } : { text: utf8, charset: 'UTF-8' };
+    // GB18030 几乎什么字节都能映射，替换符一般比 UTF-8 少得多；两边都很多（多半不是文本文件）时取少的那个。
+    // 只要知道它多不多于 bad，数到 bad + 1 就够
+    return countReplacements(gb, bad) <= bad ? { text: gb, charset: 'GB18030' } : { text: utf8, charset: 'UTF-8' };
 }
 
 /** 断点续跑用的书的指纹。不用 crypto.subtle：云酒馆走 http 时那不是安全上下文，取不到。 */
@@ -76,6 +85,8 @@ function chapterName(title) {
         .replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+const NON_SPACE_RE = /\S/g;
+
 // 一章标题里「第几章」那一截，比较夹在中间的行用
 const NUMBER_PART_RE = /第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[章回节]/;
 
@@ -87,6 +98,15 @@ const TITLE_LINE_REST = 8;
  * 最多三行，每行写着同一个章号或同一个章名，去掉它们以后只剩几个字。有一行是正文就不算重复。
  */
 function onlyTitleLines(gap, prev) {
+    // 先数非空行，超过三行就不用往下比了：gap 常常是上一章的整章正文，整章按行拆开再逐行 trim，
+    // 一本几百万字的书认一次章节就把全书拆一遍。非空行 = trim 后不空 = 含 \S（两者认的空白是同一组字符）
+    NON_SPACE_RE.lastIndex = 0;
+    for (let lines = 0; NON_SPACE_RE.exec(gap);) {
+        if (++lines > 3) return false;
+        const nl = gap.indexOf('\n', NON_SPACE_RE.lastIndex);
+        if (nl < 0) break;
+        NON_SPACE_RE.lastIndex = nl + 1;
+    }
     const name = chapterName(prev.title);
     const number = toHalf(prev.title).match(NUMBER_PART_RE)?.[0].replace(/\s+/g, '') ?? '';
     const lines = gap.split('\n').map(line => line.trim()).filter(Boolean);
@@ -116,8 +136,31 @@ function repeatsPrevious(text, prev, chapter) {
     return Boolean(name) && name === chapterName(prev.title);
 }
 
-/** 章节标题的位置。认出来的不到 5 个就当作没有章节（免得把正文里偶然一句「第三章」当成分界）。 */
+// 最近认过的两份文本和结果。续写、加料、文风参照一次操作里会对同一本书认好几遍章节
+// （选截法 cutChoices、bookInfo、tailStart、makeChunks，切小重切时又一遍），几百万字的书每遍都要几百毫秒。
+// 留两份：截过的书在「全书」和「截出来的那段」之间来回认。弹窗关掉时调 forgetChapters 放掉，不让整本原文一直占着内存
+let chapterCache = [];
+
+export function forgetChapters() {
+    chapterCache = [];
+}
+
+/**
+ * 章节标题的位置。认出来的不到 5 个就当作没有章节（免得把正文里偶然一句「第三章」当成分界）。
+ * 同一份文本直接用上次的结果；每次都返回新的数组和新的对象，调用方改了也不会弄脏缓存。
+ */
 export function findChapters(text) {
+    const hit = chapterCache.find(item => item.text === text);
+    if (hit) {
+        if (chapterCache[0] !== hit) chapterCache = [hit, chapterCache[0]];
+        return hit.chapters.map(chapter => ({ ...chapter }));
+    }
+    const chapters = scanChapters(text);
+    chapterCache = [{ text, chapters }, ...chapterCache].slice(0, 2);
+    return chapters.map(chapter => ({ ...chapter }));
+}
+
+function scanChapters(text) {
     const out = [];
     // 上一个认出来的标题（含被当成重复跳过的那行）：连着重复两遍时，第三行要和第二行比空白
     let prev = null;
@@ -255,7 +298,8 @@ function locator(source) {
  */
 export function cutAt(text, end) {
     const source = String(text ?? '');
-    return end >= source.length ? source : source.slice(0, end).replace(/\s*$/, '\n');
+    // trimEnd 去掉的空白和 /\s*$/ 是同一组字符；正则在几百万字的文本上要从头试到尾，慢得多
+    return end >= source.length ? source : `${source.slice(0, end).trimEnd()}\n`;
 }
 
 /** 从结尾往前截一段，尽量从段落开头截，免得开头是半句话。 */

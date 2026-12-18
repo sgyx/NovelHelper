@@ -92,16 +92,30 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
         runStatus.dataset.tone = total > LOOKUP_WARN_CHARS ? 'warn' : '';
     }
 
-    keywords.addEventListener('input', () => {
+    // 每章的命中次数只数一遍（显示和自动勾选共用）；停手 150ms 再数，整卷几十章、几十万字时每敲一个字都数会顿。
+    // 点「查」、离开关键词框时立刻补上，勾选状态不会落后于框里的关键词
+    let keywordTimer = null;
+    function applyKeywords() {
+        clearTimeout(keywordTimer);
+        keywordTimer = null;
         const words = splitKeywords(keywords.value);
-        const chosen = pickByKeywords(sources, words);
+        const counted = new Map(sources.map(source => [source.number, words.length ? keywordHits(source.text, words) : 0]));
+        const chosen = pickByKeywords(sources, words, undefined, counted);
         for (const source of sources) {
-            const hits = words.length ? keywordHits(source.text, words) : 0;
+            const hits = counted.get(source.number);
             hitLabels.get(source.number).textContent = hits ? `· 命中 ${hits} 次` : '';
             if (words.length) boxes.get(source.number).checked = chosen.has(source.number);
         }
         refreshTotal();
+    }
+    const flushKeywords = () => {
+        if (keywordTimer !== null) applyKeywords();
+    };
+    keywords.addEventListener('input', () => {
+        clearTimeout(keywordTimer);
+        keywordTimer = setTimeout(applyKeywords, 150);
     });
+    keywords.addEventListener('blur', flushKeywords);
 
     let busy = false;
     let asked = '';
@@ -143,6 +157,7 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
     }
 
     run.addEventListener('click', async () => {
+        flushKeywords();
         const text = question.value.trim();
         const chosen = picked();
         if (!text) {

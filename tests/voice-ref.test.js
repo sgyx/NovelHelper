@@ -213,3 +213,86 @@ describe('nameMatcher', () => {
         assert.equal(nameMatcher([])('林舟'), false);
     });
 });
+
+// 1.27.2 提速前的 features 原写法（每两段引号之间都把整段重新拆一遍），留作对照
+describe('features：和原写法一致', () => {
+    const QUOTE_OPEN = '“「『"';
+    const QUOTE_CLOSE = '”」』"';
+    const SENTENCE_END = '。！？!?…';
+    const chars = text => [...String(text ?? '')];
+    function sentenceLengths(text) {
+        const lengths = [];
+        let current = 0;
+        let ended = false;
+        for (const char of String(text ?? '')) {
+            if (/\s/.test(char)) continue;
+            if (SENTENCE_END.includes(char)) {
+                ended = true;
+                continue;
+            }
+            if (ended && current) {
+                lengths.push(current);
+                current = 0;
+            }
+            ended = false;
+            if (!QUOTE_OPEN.includes(char) && !QUOTE_CLOSE.includes(char)) current += 1;
+        }
+        if (current) lengths.push(current);
+        return lengths;
+    }
+    function quotes(paragraph) {
+        const found = [];
+        let open = -1;
+        const list = chars(paragraph);
+        list.forEach((char, index) => {
+            if (open < 0 && QUOTE_OPEN.includes(char)) open = index;
+            else if (open >= 0 && QUOTE_CLOSE.includes(char) && index > open) {
+                found.push({ start: open, end: index, text: list.slice(open + 1, index).join('') });
+                open = -1;
+            }
+        });
+        return found;
+    }
+    function oldFeatures(text) {
+        const paras = paragraphs(text);
+        let total = 0; let dialogue = 0; let lines = 0; let split = 0; let vocative = 0; let tagged = 0; let exclaim = 0; let question = 0; let ellipsis = 0;
+        for (const para of paras) {
+            const list = chars(para).filter(char => !/\s/.test(char));
+            total += list.length;
+            for (const char of list) {
+                if (char === '！' || char === '!') exclaim += 1;
+                else if (char === '？' || char === '?') question += 1;
+            }
+            ellipsis += (para.match(/…+|\.{3,}/g) ?? []).length;
+            const found = quotes(para);
+            for (const quote of found) {
+                dialogue += chars(quote.text).length;
+                lines += 1;
+                if (/^[^，,！!？?。…]{2,4}[，,！!]/.test(quote.text.trim()) && !/^[^，,！!]*[吧吗呢啊呀了啦哦嘛][，,！!]/.test(quote.text.trim())) vocative += 1;
+            }
+            for (let index = 1; index < found.length; index++) {
+                const between = chars(para).slice(found[index - 1].end + 1, found[index].start).join('').trim();
+                if (between && !/^[，,。]$/.test(between)) split += 1;
+            }
+            tagged += (para.match(/[说道][：:，,]?\s*[“「『"]/g) ?? []).length;
+            tagged += (para.match(/[”」』"][^。！？\n“「『"]{0,6}[说道][。，,：:]/g) ?? []).length;
+        }
+        const sentences = sentenceLengths(paras.join('\n'));
+        return { total, paragraphs: paras.length, dialogue, lines, split, vocative, tagged, exclaim, question, ellipsis, sentences };
+    }
+
+    test('随机文本（台词、空白、扩展区汉字和 emoji、很少换行）逐项一致', () => {
+        let seed = 11;
+        const random = () => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            return seed / 2147483648;
+        };
+        const pieces = ['“', '”', '「', '」', '"', '老张，', '你来了？', '他说：', '笑道，', '……', '...', '！', '？', '。', ' ', '\u3000', '\n', '\r\n', '𠀀', '😀', '坐吧，', '茶刚泡好', '\t'];
+        for (let round = 0; round < 1500; round++) {
+            const text = Array.from({ length: Math.floor(random() * 60) }, () => pieces[Math.floor(random() * pieces.length)]).join('');
+            assert.deepEqual(features(text), oldFeatures(text), JSON.stringify(text));
+        }
+        const long = `${dialoguePara}`.repeat(300);
+        assert.deepEqual(features(long), oldFeatures(long));
+    });
+});

@@ -12,9 +12,9 @@
 // 中途停下、刷新页面、甚至手动补写了一章，再点开始都能接着跑。
 import { isSendPress } from './st-api.js';
 import { assertSameChat, chapterFromHeading, findState, readBook, activeBook } from './world-state.js';
-import { applyInjection, chapterLabel, chapterTexts, formatCard, nextCard, readVolume, unfinalized, withLengthSamples, writeVolume } from './volume.js';
+import { VOLUME_KEY, applyInjection, chapterLabel, chapterTexts, formatCard, nextCard, readVolume, unfinalized, withLengthSamples, writeVolume } from './volume.js';
 import { needsRewrite, raiseFactor, readCalibration } from './length-calibration.js';
-import { latestChapterReply, messageText } from './textfilter.js';
+import { latestChapterReply, messageText, textReader } from './textfilter.js';
 import { buildLoreRequest, parseLoreResponse } from './lore.js';
 import { parseStateReply, requestLore, requestState, writeFinalize } from './finalize.js';
 import { runReview } from './review.js';
@@ -141,14 +141,23 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     }
 
     async function saveRun(patch = {}) {
+        if (stageRun(patch)) await getContext().saveMetadata();
+    }
+
+    /**
+     * 只改运行记录（内存和对话元数据），不保存：跟着紧接着必然发生的那次保存一起落盘。
+     * 每次 saveMetadata 都要把整个卷对话（几 MB）上传一遍，以前一章下来插件自己要存十来次。
+     * 用在两种地方：酒馆马上会自己存（发消息时酒馆先存一次对话，1.14、1.19 都是），或者下一步插件本来就要存。
+     * 返回这次是不是写进了目标对话（切走了对话就只改内存）
+     */
+    function stageRun(patch = {}) {
         run = { ...run, ...patch };
         const context = getContext();
         // 切走了对话就不往别的对话里写运行记录
-        if (target && activeBook(context)?.chatId === target.chatId) {
-            context.updateChatMetadata({ [RUN_KEY]: run });
-            await context.saveMetadata();
-        }
+        const here = Boolean(target && activeBook(context)?.chatId === target.chatId);
+        if (here) context.updateChatMetadata({ [RUN_KEY]: run });
         changed();
+        return here;
     }
 
     /**
@@ -179,13 +188,14 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     async function trimTo(length) {
         const context = getContext();
         // 切走了对话就一条都不能删：这时的 chat 是别的对话。留下的半截由 pending 记着，回到这个对话再开始时清理
-        if (activeBook(context)?.chatId !== target?.chatId) return;
+        if (activeBook(context)?.chatId !== target?.chatId) return 0;
         let removed = 0;
         while (context.chat.length > length && removed < 20) {
             await context.deleteLastMessage();
             removed++;
         }
         if (removed) await context.saveChat();
+        return removed;
     }
 
     /** 包住一次后台模型调用：被停止就转成停止，其余错误都算模型那一侧的、可以重试。 */
@@ -228,7 +238,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         // 酒馆没连上接口时 generate 直接返回、什么都不发，只会表现成「模型没有回复」，这里先说清楚
         if (context.onlineStatus === 'no_connection') throw new RetryableError('酒馆显示没有连接到接口（顶部「API 连接」里点连接，或切一次连接配置）');
         const baseLength = context.chat.length;
-        await saveRun({ pending: { kind, chapter: card.number, baseLength, sent: sentKey(text) } });
+        // 不单独存：酒馆把这条指令作为用户消息发出去时会先存一次对话，pending 跟着它落盘。
+        // 刷新页面、断线时磁盘上照样有 pending，recoverPending 照常清理半截；没发出去就失败的，下面各分支会清掉并保存
+        stageRun({ pending: { kind, chapter: card.number, baseLength, sent: sentKey(text) } });
         let failure = null;
         // 生成中途被停下、但不是自动写作自己停的：多半是作者点了酒馆输入框旁的停止键。
         // 这时聊天里留着半截正文，开头有章号、也过了 200 字，不拦的话会被当成完整一章拿去审稿、定稿
@@ -276,7 +288,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             const reason = failure ? `生成失败${result.reply ? '（已经写出来的半截删掉了）' : ''}：${failure?.message || failure?.error?.message || '酒馆报错'}` : result.reason;
             throw modelError(reason, release());
         }
-        await saveRun({ pending: null });
+        // 成功了只在内存里清掉，下一次保存（审稿记录、定稿）一起落盘。刷新页面落在这中间时磁盘上还留着 pending：
+        // recoverPending 先 checkReply，回复合格就只清记录、不删消息，结果一样
+        stageRun({ pending: null });
         return result;
     }
 
@@ -312,10 +326,11 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         if (lengthCalibrationOn(context) && needsRewrite(calibration, count, words) && !run.lengthRewrites[key]) {
             const factor = raiseFactor(calibration.factor);
             const next = { ...current, lengthCalibration: { ...calibration, factor } };
-            await writeVolume(context, next);
+            // 卷数据、运行记录先改内存，删消息那次保存一起带上（以前这里连着存三次）；没删掉消息时自己存一次
+            context.updateChatMetadata({ [VOLUME_KEY]: next });
             applyInjection(context, next);
-            await saveRun({ lengthRewrites: { ...run.lengthRewrites, [key]: true } });
-            await trimTo(before);
+            stageRun({ lengthRewrites: { ...run.lengthRewrites, [key]: true } });
+            if (!await trimTo(before)) await getContext().saveMetadata();
             await log(`只写了约 ${count} 字，比目标 ${words} 字短：字数比例从 ${Math.round(calibration.factor * 100)}% 调到 ${Math.round(factor * 100)}%，删掉这一版重写`, 'warn', card.number);
         }
     }
@@ -334,7 +349,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             const verdict = parseVerdict(result.text);
             const cleaned = dropEchoLines(result.text, futureEchoes(result.text, result.futureSources));
             saved = { text: cleaned.text, verdict, dropped: cleaned.dropped, hash: textKey(reply.text), at: new Date().toISOString() };
-            await saveRun({
+            // 审稿记录先改内存：没问题时紧接着存 revised 那次一起落盘；要改时发修改指令那一下酒馆会存对话，也带上了
+            stageRun({
                 reviews: { ...run.reviews, [key]: saved },
                 reviewLog: appendReviewLog(run.reviewLog, { chapter: card.number, verdict, sent: cleaned.text, raw: result.raw, dropped: cleaned.dropped }),
             });
@@ -431,7 +447,9 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             delete revised[String(number)];
             delete lengthRewrites[String(number)];
         }
-        await saveRun({ reviews, revised, lengthRewrites });
+        // 不单独存：下面 writeFinalize 写完世界书后会把整个对话（连同这份运行记录）存一次。
+        // 它没走到保存那步时（写世界书失败、切了对话），内存里也已经清掉了，和以前先存再失败时下一轮看到的一样
+        stageRun({ reviews, revised, lengthRewrites });
         const notes = [...result.report];
         if (cache.state.fromTail) notes.unshift('剧情状态取自正文结尾的定稿资料');
         if (!changes.length) notes.push(`条目没有改动（本章涉及 ${candidates.length} 个现有条目）`);
@@ -443,7 +461,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     /** 写完还没定稿的几章一起定稿：正文从聊天里按章取（每章最后一版） */
     async function finalizeWaiting(volume, waiting) {
         const context = getContext();
-        const chapters = chapterTexts(context.chat, waiting.from, waiting.to, message => messageText(context, message));
+        const chapters = chapterTexts(context.chat, waiting.from, waiting.to, textReader(context));
         if (!chapters.length) throw new Error(`聊天里找不到第 ${waiting.from}～${waiting.to} 章的正文，没法定稿。在「本卷大纲」里把进度改对再开始。`);
         const last = chapters.at(-1).number;
         const card = volume.cards.find(item => item.number === last) ?? { number: last, title: '' };
@@ -457,7 +475,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const current = readVolume(context);
         // 记为写完时就记字数校准：攒章时下一章马上要写，等到定稿才调就晚了几章
         if (card.number > (current.writtenThrough ?? 0)) {
-            await writeVolume(context, withLengthSamples({ ...current, writtenThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message), lengthCalibrationOn(context)));
+            await writeVolume(context, withLengthSamples({ ...current, writtenThrough: card.number }, context.chat, card.number, card.number, textReader(context), lengthCalibrationOn(context)));
         }
         await log(`记为写完，每 ${every} 章一起定稿`, '', card.number);
         onChange();
@@ -468,7 +486,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const context = getContext();
         const current = readVolume(context);
         if (card.number > current.archivedThrough) {
-            await writeVolume(context, withLengthSamples({ ...current, archivedThrough: card.number }, context.chat, card.number, card.number, message => messageText(context, message), lengthCalibrationOn(context)));
+            // 只改内存，和下面清审稿记录那次一起存（以前连着存两次）
+            context.updateChatMetadata({ [VOLUME_KEY]: withLengthSamples({ ...current, archivedThrough: card.number }, context.chat, card.number, card.number, textReader(context), lengthCalibrationOn(context)) });
         }
         const chapterKey = String(card.number);
         const { [chapterKey]: _review, ...reviews } = run.reviews;

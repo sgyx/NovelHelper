@@ -163,3 +163,17 @@ describe('emptyReason：清理后没正文时是哪一种', () => {
         assert.equal(emptyReason('<div>整段包在卡片里</div>'), 'filtered');
     });
 });
+
+import { textReader } from '../textfilter.js';
+import { test as readerTest } from 'node:test';
+import readerAssert from 'node:assert/strict';
+
+readerTest('textReader：和逐条 messageText 结果一样，同一条消息只算一次', () => {
+    const ask = '按【本卷大纲·写作进度】里的当前章节卡写第3章 雨夜。第一行写章号与章名作为标题，之后只输出正文。';
+    const body = '　　雨下了一整夜。'.repeat(30);
+    const chat = [{ mes: `第2章 旧事\n${body}` }, { is_user: true, mes: ask }, { mes: body }, { mes: '<think>想想</think>第3章 雨夜\n正文' }];
+    const ctx = { chat, extensionSettings: {}, powerUserSettings: { reasoning: {} } };
+    const read = textReader(ctx);
+    for (const message of chat) readerAssert.equal(read(message), messageText(ctx, message));
+    readerAssert.equal(read(chat[2]), read(chat[2]));
+});

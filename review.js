@@ -3,7 +3,7 @@
 import { loadWorldInfo } from './st-api.js';
 import { assertSameChat, readBook } from './world-state.js';
 import { REVIEW_INSTRUCTIONS, buildReviewRequest, futurePlan, reviewContext, reviewLength, revisionPrompt } from './discussion.js';
-import { messageText } from './textfilter.js';
+import { messageText, textReader } from './textfilter.js';
 import { futureEchoes, normalizeForMatch, quoteFound, reviewQuotes } from './evidence.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
@@ -79,7 +79,8 @@ export async function runReview(context, target, chapterText, cardText, signal =
     const number = leadingChapter(chapterText) ?? nextCard(volume)?.number ?? null;
     const future = futurePlan(book, volume, number);
     const settings = await bookSettings(context, target.name, book);
-    const continuity = reviewContext({ chat: context.chat, volume, number, textOf: message => messageText(context, message) });
+    // 衔接资料要按章扫两遍对话：正文只清理一次
+    const continuity = reviewContext({ chat: context.chat, volume, number, textOf: textReader(context) });
     const request = buildReviewRequest(book, chapterText, cardText, guide, future.text, {
         ...settings, style: volume.style, setting: future.setting,
         previousEnding: continuity.previousEnding, recent: continuity.recent, pending: continuity.pending,

@@ -209,6 +209,83 @@ describe('diffSentences', () => {
         assert.deepEqual(diffSentences('旧句子！', null), [{ type: 'removed', text: '旧句子！' }]);
         assert.deepEqual(diffSentences('', ''), []);
     });
+
+    // 1.27.2 提速前的原写法，原样留作对照：新写法必须逐项一致
+    function oldDiff(before, after) {
+        const split = text => String(text ?? '').split(/(?<=[。！？；!?;\n])/).filter(part => part.length);
+        const a = split(before);
+        const b = split(after);
+        const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+        for (let i = a.length - 1; i >= 0; i--) {
+            for (let j = b.length - 1; j >= 0; j--) {
+                dp[i][j] = a[i].trim() === b[j].trim() ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+            }
+        }
+        const parts = [];
+        let i = 0;
+        let j = 0;
+        while (i < a.length && j < b.length) {
+            if (a[i].trim() === b[j].trim()) {
+                parts.push({ type: 'same', text: b[j] });
+                i++;
+                j++;
+            } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                parts.push({ type: 'removed', text: a[i++] });
+            } else {
+                parts.push({ type: 'added', text: b[j++] });
+            }
+        }
+        while (i < a.length) parts.push({ type: 'removed', text: a[i++] });
+        while (j < b.length) parts.push({ type: 'added', text: b[j++] });
+        return parts;
+    }
+
+    function rng(seed) {
+        let x = seed >>> 0 || 1;
+        return () => {
+            x ^= x << 13; x >>>= 0;
+            x ^= x >>> 17;
+            x ^= x << 5; x >>>= 0;
+            return x / 2 ** 32;
+        };
+    }
+
+    test('和原写法逐项一致（随机输入，重复句、空白差异、相同开头结尾）', () => {
+        const random = rng(20261218);
+        // 字母表很小，重复句子多；带空白变体和空行，专门考 trim 后相同、文字不同时取哪边的原文
+        const pool = ['甲。', '乙。', ' 甲。', '丙！', '\n', ' \n', '丁；', '戊?', '甲。 '];
+        const make = length => Array.from({ length }, () => pool[Math.floor(random() * pool.length)]).join('');
+        for (let round = 0; round < 3000; round++) {
+            const base = make(Math.floor(random() * 12));
+            const left = make(Math.floor(random() * 6)) + base + make(Math.floor(random() * 4));
+            let right;
+            const style = round % 4;
+            if (style === 0) right = make(Math.floor(random() * 14));
+            else if (style === 1) right = base + make(Math.floor(random() * 5));
+            else if (style === 2) right = make(Math.floor(random() * 3)) + base;
+            else right = base.slice(0, Math.floor(random() * base.length)) + make(2) + base.slice(Math.floor(random() * base.length));
+            assert.deepEqual(diffSentences(left, right), oldDiff(left, right), JSON.stringify([left, right]));
+            assert.deepEqual(diffSentences(right, left), oldDiff(right, left), JSON.stringify([right, left]));
+        }
+    });
+
+    test('和原写法逐项一致（长文本，改动分散在两头和中间）', () => {
+        const random = rng(7);
+        const sentences = Array.from({ length: 400 }, (_, index) => `第${index % 97}句。`);
+        const before = sentences.join('');
+        for (let round = 0; round < 20; round++) {
+            const copy = sentences.slice();
+            for (let edit = 0; edit < 6; edit++) {
+                const at = Math.floor(random() * copy.length);
+                const kind = random();
+                if (kind < 0.33) copy.splice(at, 1);
+                else if (kind < 0.66) copy.splice(at, 0, `新${edit}。`);
+                else copy[at] = `${copy[at]} `;
+            }
+            const after = copy.join('');
+            assert.deepEqual(diffSentences(before, after), oldDiff(before, after));
+        }
+    });
 });
 
 describe('applyLoreChanges', () => {

@@ -8,16 +8,44 @@
 // - 「创建并绑定」成功后整个删掉：内容都进了世界书，对话绑定后这个弹窗也打不开了，留着只是让对话文件变大；
 // - 重新导入或移除底稿时一起清掉，不会把旧底稿生成的条目套到新底稿上。
 //
+// 「按哪份资料生成的」只存指纹（sourceHash），不存资料原文：原文已经在 material 或 draft.revised 里存着一份，
+// 再存一份只是让讨论对话每次保存都多传一遍整份大纲（1.27.2 起）。老数据里存的是原文（source），照样认，下次保存时换成指纹。
+// 比对口径不变：都先 trim 再比，原来是比 trim 后的原文，现在比 trim 后原文的指纹。
+//
 // 纯逻辑，方便单独测试。
+
+/**
+ * 资料的指纹：trim 后的文字算两路 32 位哈希再加长度。只用来判断「资料改没改过」，
+ * 不用 crypto.subtle（云酒馆走 http 时取不到），两路加长度撞上的概率可以忽略。
+ */
+export function sourceKey(text) {
+    const value = String(text ?? '').trim();
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        h1 = Math.imul(h1 ^ code, 2654435761);
+        h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return `${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16).padStart(8, '0')}-${value.length}`;
+}
+
+/** 存着的指纹；老数据存的是原文，按同样的口径现算 */
+function storedKey(value) {
+    if (typeof value?.sourceHash === 'string') return value.sourceHash;
+    return typeof value?.source === 'string' ? sourceKey(value.source) : null;
+}
 
 export function readNewBook(saved) {
     const value = saved && typeof saved === 'object' ? saved : {};
-    const build = value.build && typeof value.build === 'object' && typeof value.build.source === 'string'
+    const build = value.build && typeof value.build === 'object' && storedKey(value.build) !== null
         && Array.isArray(value.build.specs) && value.build.specs.length ? value.build : null;
     // 用现成世界书开书时的秘密拆分结果（见 wb-check.js 的 parseSecretSplit），和条目一样只对生成它的那份资料有效
-    const split = value.split && typeof value.split === 'object' && typeof value.split.source === 'string' && Array.isArray(value.split.items)
+    const split = value.split && typeof value.split === 'object' && storedKey(value.split) !== null && Array.isArray(value.split.items)
         ? {
-            source: value.split.source,
+            sourceHash: storedKey(value.split),
             items: value.split.items.filter(item => item && Number.isInteger(item.uid) && typeof item.surface === 'string' && Array.isArray(item.secrets)),
             // 拆过的条目编号和还没拆的条数（带秘密的多于一批时分几次拆）。老数据没有 tried：按拆出来的算
             tried: Array.isArray(value.split.tried) ? value.split.tried.filter(Number.isInteger) : value.split.items.map(item => item?.uid).filter(Number.isInteger),
@@ -31,7 +59,7 @@ export function readNewBook(saved) {
         open: typeof value.open === 'string' ? value.open : '',
         count: Number.isFinite(Number(value.count)) ? Number(value.count) : 0,
         build: build ? {
-            source: build.source,
+            sourceHash: storedKey(build),
             specs: build.specs.filter(spec => spec && typeof spec === 'object' && typeof spec.title === 'string')
                 .map(spec => ({ ...spec, keys: Array.isArray(spec.keys) ? spec.keys : [], content: String(spec.content ?? '') })),
             map: Array.isArray(build.map) ? build.map.filter(item => Array.isArray(item) && item.length === 2) : null,
@@ -46,7 +74,31 @@ export function readNewBook(saved) {
 export function buildFor(state, source) {
     const build = state?.build;
     if (!build || !build.specs.length) return null;
-    return build.source.trim() === String(source ?? '').trim() ? build : null;
+    return build.sourceHash === sourceKey(source) ? build : null;
+}
+
+/**
+ * 要存进 draft.revised 的那份：「改之前」和底稿原文（draft.text）一样时不存，
+ * draft.js 的 readRevision 读不到 before 时就拿 draft.text，读出来一样。建书后 draft.text 要留着，所以只能省 before 这一份
+ */
+export function packRevision(revised, draftText) {
+    if (revised?.before !== draftText) return revised;
+    const { before: _before, ...rest } = revised;
+    return rest;
+}
+
+/**
+ * 讨论记录有几条，和 discussion.js 的 discussionTranscript(...).count 一样（跳过规则逐条照抄），
+ * 只是不拼文字：整理完只要条数时，不用把整段讨论再拼一遍。tests/newbook-state.test.js 拿 discussionTranscript 对照
+ */
+export function discussionCount(chat, textOf = message => message.mes, { from = 0, to = chat.length, files = null } = {}) {
+    let count = 0;
+    chat.forEach((message, index) => {
+        if (index < from || index >= to) return;
+        if (message.is_system || (index === 0 && !message.is_user)) return;
+        if ((files?.get(message) ?? []).some(file => String(file.text ?? '').trim()) || String(textOf(message) ?? '').trim()) count++;
+    });
+    return count;
 }
 
 /** 重开弹窗时第一步那一行的说明（普通开书的整理定案） */

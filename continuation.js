@@ -9,7 +9,7 @@ import { ABORT_NAME, findProfile, runTask } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
 import { END_RULE, takeEnd } from './endmark.js';
 import { getLimit, getRoute, getSettings } from './settings.js';
-import { readVolume, writeVolume } from './volume.js';
+import { VOLUME_KEY, readVolume, writeVolume } from './volume.js';
 import { firstBlank } from './plan-prompts.js';
 import { messageText } from './textfilter.js';
 import { discussionTranscript } from './discussion.js';
@@ -19,7 +19,7 @@ import {
     CHUNK_INSTRUCTIONS, DEFAULT_CHUNK, MARK_ARCHIVE, MARK_OUTLINE, MIN_CHUNK, PLAN_INSTRUCTIONS, bookInfo, chunkCharsForCap, composeChunkBody,
     composeMaterial, continueBuildInstructions, decode, doubtsOf, hashText, isTooLongError, learnCap, makeChunks,
     isBlockedError, isGenericError, parseContinuation, cutAt, cutChoices, seedArchive, splitFailure, splitFailureMessage, splitReply, tailStart, archiveForChunk,
-    borrowInstructions, borrowMessage, composeBorrowMaterial, leakedNames, parseBorrow,
+    borrowInstructions, borrowMessage, composeBorrowMaterial, forgetChapters, leakedNames, parseBorrow,
 } from './chunking.js';
 import { adaptCompressInstructions, adaptCompressRequest, adaptGroups, adaptMessage, assembleAdaptDraft } from './adapt.js';
 
@@ -401,19 +401,58 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
             + (cutNote ? `　${cutNote}` : '');
     }
 
+    // 「查看各段结果」每一行：{ hash, idx, item, summary, version }。
+    // 原来每跑完一段就把全部段的结果从 IndexedDB 读一遍、整个重画：九十段的书跑一整轮要读四千来次、
+    // 反序列化几百 MB，后期每段往页面里塞几 MB 文字。现在摘要行只用进度里本来就有的字段，
+    // 段的结果等作者展开那一行才读；之后再画时只改摘要文字，展开过的行按最新结果重读（一段重跑后内容会变）
+    let partRows = [];
+    const partSummary = chunk => `${{ done: '✓', suspect: '？', failed: '✗', pending: '…' }[chunk.status] ?? '…'} 第 ${chunk.idx}/${job.chunks.length} 段 · ${chunk.range} · ${wan(chunk.chars)} 字${chunk.note ? ` · ${chunk.note}` : ''}`;
+
+    /** 读这一段的结果填进那一行；读的工夫里又重画过（version 变了）就不填，免得填进旧内容 */
+    async function fillPart(row) {
+        const version = ++row.version;
+        const rec = await store().getItem(chunkKey(row.hash, row.idx));
+        if (version !== row.version) return;
+        row.item.querySelector('pre')?.remove();
+        if (rec) row.item.append(el('pre', 'novel-workflow-diff', rec.split ? `${MARK_OUTLINE}\n${rec.split.outline}\n\n${MARK_ARCHIVE}\n${rec.split.archive}` : rec.text));
+    }
+
     async function renderParts() {
         const list = $('[data-parts-list]');
-        list.replaceChildren();
         $('[data-parts]').hidden = !job;
-        if (!job) return;
-        for (const chunk of job.chunks) {
-            const rec = await store().getItem(chunkKey(job.hash, chunk.idx));
-            const item = el('details');
-            const mark = { done: '✓', suspect: '？', failed: '✗', pending: '…' }[chunk.status] ?? '…';
-            item.append(el('summary', '', `${mark} 第 ${chunk.idx}/${job.chunks.length} 段 · ${chunk.range} · ${wan(chunk.chars)} 字${chunk.note ? ` · ${chunk.note}` : ''}`));
-            if (rec) item.append(el('pre', 'novel-workflow-diff', rec.split ? `${MARK_OUTLINE}\n${rec.split.outline}\n\n${MARK_ARCHIVE}\n${rec.split.archive}` : rec.text));
-            list.append(item);
+        // 换了书、切段变了（切小重切、从头重来）：整个重画。没变就只改各行的摘要
+        const same = job && partRows.length === job.chunks.length && partRows.every((row, i) => row.hash === job.hash && row.idx === job.chunks[i].idx);
+        if (!same) {
+            list.replaceChildren();
+            partRows = [];
+            if (!job) return;
+            for (const chunk of job.chunks) {
+                const item = el('details');
+                const summary = el('summary', '', partSummary(chunk));
+                item.append(summary);
+                const row = { hash: job.hash, idx: chunk.idx, item, summary, version: 0, loaded: false };
+                item.addEventListener('toggle', () => {
+                    if (!item.open || row.loaded) return;
+                    row.loaded = true;
+                    void fillPart(row);
+                });
+                partRows.push(row);
+                list.append(item);
+            }
+            return;
         }
+        const reload = [];
+        job.chunks.forEach((chunk, i) => {
+            const row = partRows[i];
+            row.summary.textContent = partSummary(chunk);
+            if (!row.loaded) return;
+            // 展开过的行内容可能变了：开着的现在重读，收着的等下次展开再读
+            row.version++;
+            row.item.querySelector('pre')?.remove();
+            row.loaded = row.item.open;
+            if (row.loaded) reload.push(row);
+        });
+        await Promise.all(reload.map(fillPart));
     }
 
     async function saveJob() {
@@ -823,20 +862,20 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         }
     }
 
-    /** 各段的大纲和档案，带原文位置 */
-    async function readParts() {
+    /**
+     * 各段的大纲（带原文位置）和最后一段的档案。档案是滚动的，每段都是到那一段为止的整份，用到的只有最后一份
+     * （生成条目、提取设定、生成原作大纲、下载资料都只拿 archive）；九十段每段都留一份几万字的档案只是白占内存
+     */
+    async function material() {
         const parts = [];
+        let archive = '';
         for (const chunk of job.chunks) {
             const rec = await store().getItem(chunkKey(job.hash, chunk.idx));
             if (!rec?.split) throw new Error(`第 ${chunk.idx} 段的结果不在浏览器里了，请点「从头重来」。`);
-            parts.push({ idx: chunk.idx, range: chunk.range, start: chunk.start, end: chunk.end, outline: rec.split.outline, archive: rec.split.archive });
+            parts.push({ idx: chunk.idx, range: chunk.range, start: chunk.start, end: chunk.end, outline: rec.split.outline });
+            archive = rec.split.archive;
         }
-        return parts;
-    }
-
-    async function material() {
-        const parts = await readParts();
-        return { parts, archive: parts.at(-1)?.archive ?? '' };
+        return { parts, archive: archive ?? '' };
     }
 
     // 默认填 6 万而不是「当前模型能放的」：输入框是你想要的字数，模型放不下时插件自己按模型切小，换模型时不会被上一个模型拖住
@@ -1111,10 +1150,10 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
                 const entries = rows.map(({ spec, field }) => ({ ...spec, content: field.value.trim() })).filter(entry => entry.content);
                 savedName = await createNovelBook(getContext, chat, titleInput.value.trim() || job.title, entries);
             }
-            await bindBook(getContext, chat, savedName);
             const point = meta;
-            // 这个对话从此是续写讨论对话：记下原作接到哪，「开续写卷」时用
-            await writeVolume(getContext(), {
+            // 这个对话从此是续写讨论对话：记下原作接到哪，「开续写卷」时用。
+            // 卷数据和绑书一起写、只存一次（见 bindBook 的 extra），改名前也不用再存
+            await bindBook(getContext, chat, savedName, { [VOLUME_KEY]: {
                 ...readVolume(getContext()),
                 role: 'discussion',
                 continuation: {
@@ -1128,14 +1167,14 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
                     ending: point.ending,
                     planned: false,
                 },
-            });
+            } });
             // 先停掉还没存的第三步结果：不然清完进度它又把进度写回去
             clearTimeout(resultsTimer);
             resultsTimer = null;
             await clearJob(job.hash);
             // 进度已经清掉：记下来，关弹窗时 persistResults 就不会把它写回去（job 本身留着，「重试绑定」还要用书名）
             jobCleared = true;
-            const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'continuation' });
+            const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'continuation' }, { saved: true });
             notice(`已创建「${savedName}」并绑定当前对话。在这里和 AI 讨论续写方向，然后点面板上的「整理续写方向」。${renameNote}`, renameNote ? 'warning' : 'success');
             saving = false;
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
@@ -1192,6 +1231,8 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
     }
     refresh();
     await popup.show();
+    // 认章节的缓存里留着整本原文，弹窗关了就放掉
+    forgetChapters();
 }
 
 /** 续写讨论之后：把讨论里定下的续写方向整理成全书总纲，写进世界书。 */

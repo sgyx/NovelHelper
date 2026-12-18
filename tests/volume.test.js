@@ -574,3 +574,16 @@ describe('本卷写法与本卷安排', () => {
     });
 });
 
+
+import { withoutClosedJournal } from '../volume.js';
+import { test as plainTest } from 'node:test';
+import plainAssert from 'node:assert/strict';
+
+plainTest('收过卷的卷写回时清掉撤销记录，没收卷的原样不动', () => {
+    const journal = [{ chapter: 3 }];
+    const open = { closed: false, journal };
+    plainAssert.equal(withoutClosedJournal(open), open);
+    plainAssert.deepEqual(withoutClosedJournal({ closed: true, journal, volume: 2 }), { closed: true, journal: [], volume: 2 });
+    const empty = { closed: true, journal: [] };
+    plainAssert.equal(withoutClosedJournal(empty), empty);
+});

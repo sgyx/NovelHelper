@@ -1,10 +1,10 @@
 // 轻量模式的几个弹窗：轻量开书、整理并排下一批、看点、升级成剧情模式。为什么这样分步见 light.js。
 // 界面刻意只放必要的东西：大文本框只给作者要写的内容，小选项并成一行，核对用的对比收进可折叠的区块。
-import { METADATA_KEY, createWorldInfoEntry, hideChatMessageRange, setWIOriginalDataValue } from './st-api.js';
+import { METADATA_KEY, createWorldInfoEntry, hideChatMessageRange, markMessagesHidden, setWIOriginalDataValue } from './st-api.js';
 import { activeBook, activeChat, assertSameChat, findState, readBook, updateState } from './world-state.js';
 import { saveBookData } from './snapshot.js';
 import { bindBook, createNovelBook, nameCurrentChat } from './book-workflow.js';
-import { emptyVolume, leadingChapter, readVolume, writeVolume } from './volume.js';
+import { VOLUME_KEY, emptyVolume, leadingChapter, readVolume, writeVolume } from './volume.js';
 import { messageText } from './textfilter.js';
 import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
@@ -148,9 +148,9 @@ export async function showLightBookDialog({ getContext, notice, onCreated, base 
                 { title: LOOKS_TITLE, content: formatLooks(spec.looks), keys: [], constant: false, disable: true },
             ];
             const saved = await createNovelBook(getContext, chat, name.input.value.trim(), entries, { base });
-            await bindBook(getContext, chat, saved);
-            await writeVolume(getContext(), { ...emptyVolume(), volume: 1, light: true });
-            const renameNote = await nameCurrentChat(getContext, { book: saved, kind: 'segment', volume: 1 });
+            // 卷数据和绑书一起写、只存一次；改名不用再存（见 bindBook 的 extra）
+            await bindBook(getContext, chat, saved, { [VOLUME_KEY]: { ...emptyVolume(), volume: 1, light: true } });
+            const renameNote = await nameCurrentChat(getContext, { book: saved, kind: 'segment', volume: 1 }, { saved: true });
             notice(`已建好「${saved}」，就在这个对话里写。下一步：排第一批章节。${renameNote}`, renameNote ? 'warning' : 'success');
             busy = false;
             onCreated?.();
@@ -216,7 +216,9 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
 
     async function finish(note) {
         const live = getContext();
-        await writeVolume(live, { ...readVolume(live), tidiedThrough: Math.max(to, readVolume(live).tidiedThrough) });
+        // 用 saveChat 而不是 writeVolume 的 saveMetadata：上面可能刚在内存里藏了旧章（TauriTavern 的 saveMetadata 不存消息）
+        live.updateChatMetadata({ [VOLUME_KEY]: { ...readVolume(live), tidiedThrough: Math.max(to, readVolume(live).tidiedThrough) } });
+        await live.saveChat();
         busy = false;
         await popup.complete(live.POPUP_RESULT.AFFIRMATIVE);
         notice(note, 'success');
@@ -286,7 +288,8 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
             // 和定稿一样只留最近几章发给 AI：剧情状态已经接住了前面的内容
             const keep = getLimit(live, 'keepChapters');
             const end = hideEndFor(live.chat, to - keep + 1, message => messageText(live, message));
-            if (end >= 0) await hideChatMessageRange(0, end, false);
+            // 只改内存：下面 finish 记整理进度时那次保存一起带上（以前隐藏一次、记进度一次，整个对话传两遍）
+            if (end >= 0) markMessagesHidden(live, [[0, end]]);
             await finish('已写回剧情状态和看点记录。接着写上接下来想看什么，插入排一批的指令发送后，保存这批章节卡。');
         } catch (error) {
             saveStatus.textContent = error.message || '写回失败。';

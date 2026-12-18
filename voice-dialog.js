@@ -12,7 +12,7 @@ import { isDiscarded, readVolume, writeVolume } from './volume.js';
 import { messageText } from './textfilter.js';
 import { chapterBody, pickChapters } from './volume-export.js';
 import { PLAN_PROMPT_SETS } from './plan-prompts.js';
-import { cutChoices, decode, hashText } from './chunking.js';
+import { cutChoices, decode, forgetChapters, hashText } from './chunking.js';
 import { bookSections, rangeOf } from './spice.js';
 import { MERGE_FORMAT, MERGE_INSTRUCTIONS, MERGE_MARKERS, SPEECH_KEYS, SPEECH_LIMITS, VOICE_LIMIT, checkVoice, copiedSpans, dropItems, latestSummary, mergeRequest, overlapItems, parseMerge, requirementItems, sampleTexts, setSpeech, splitSpeech } from './voice.js';
 import {
@@ -171,6 +171,20 @@ async function savedBooks() {
 }
 
 const nextFrame = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// 参照小说的统计按「全文指纹 + 范围」记在内存里：来回改范围、关了弹窗再开同一本同一段，不用把几百万字再数一遍。
+// 只留最近几份，统计结果只有几 KB。给出去的是副本，插进对话、存进设置的那份被改了也不影响缓存
+const STATS_CACHE_SIZE = 8;
+const statsCache = new Map();
+function cachedStats(hash, start, end, compute) {
+    const key = `${hash}:${start}-${end}`;
+    let value = statsCache.get(key);
+    if (value) statsCache.delete(key);
+    else value = compute();
+    statsCache.set(key, value);
+    while (statsCache.size > STATS_CACHE_SIZE) statsCache.delete(statsCache.keys().next().value);
+    return structuredClone(value);
+}
 
 export async function showVoiceRefDialog({ getContext, notice, insert }) {
     const context = getContext();
@@ -370,7 +384,7 @@ export async function showVoiceRefDialog({ getContext, notice, insert }) {
         statsBox.textContent = '统计中…';
         // 几百万字要数一两秒：先让「统计中」显示出来
         await nextFrame();
-        stats = refStats(text.slice(range.start, range.end));
+        stats = cachedStats(hash, range.start, range.end, () => refStats(text.slice(range.start, range.end)));
         statsBox.textContent = statsText(stats);
         refresh();
     }
@@ -385,12 +399,16 @@ export async function showVoiceRefDialog({ getContext, notice, insert }) {
         renderSamples();
     }
 
-    async function loadText(raw, { title, charset = '' }) {
+    /**
+     * stored：从「本机导入过的书」选回来的，就是存在 vt:<指纹> 下的那份（存的时候已经换好了换行，指纹就是键里的那个）。
+     * 这种不重算指纹、不把几百万字原样再写一遍 IndexedDB，只更新书名记录里的使用时间
+     */
+    async function loadText(raw, { title, charset = '', stored = '' }) {
         text = String(raw ?? '').replace(/\r\n?/g, '\n');
-        hash = hashText(text);
+        hash = stored || hashText(text);
         sections = bookSections(text);
         const meta = { hash, title: title || '参照书', size: text.length, charset, usedAt: Date.now() };
-        await store().setItem(textKey(hash), text);
+        if (!stored) await store().setItem(textKey(hash), text);
         await store().setItem(metaKey(hash), meta);
         titleInput.value = meta.title;
         // 这个对话里用过这本书：接着上次的范围
@@ -422,7 +440,7 @@ export async function showVoiceRefDialog({ getContext, notice, insert }) {
             info.textContent = '本机找不到这本的原文了，重新选一次 txt 文件。';
             return;
         }
-        await loadText(stored, { title: meta?.title, charset: meta?.charset });
+        await loadText(stored, { title: meta?.title, charset: meta?.charset, stored: picked });
     });
     // 酒馆全局把 input[type=file] 隐藏了，用按钮代点
     const fileInput = $('[data-file]');
@@ -443,6 +461,11 @@ export async function showVoiceRefDialog({ getContext, notice, insert }) {
         if (!hash) return;
         await store().removeItem(textKey(hash));
         await store().removeItem(metaKey(hash));
+        // 这本书的模型通读进度（vr:<指纹>:范围:段数:字数）一起删，不然书没了、进度还一直占着地方
+        const readPrefix = `vr:${hash}:`;
+        for (const key of await store().keys()) {
+            if (key.startsWith(readPrefix)) await store().removeItem(key);
+        }
         text = '';
         hash = '';
         samples = samples.filter(item => item.pasted);
@@ -597,6 +620,8 @@ export async function showVoiceRefDialog({ getContext, notice, insert }) {
     }
     refresh();
     await shown;
+    // 认章节的缓存里留着整本参照书，弹窗关了就放掉
+    forgetChapters();
 }
 
 /* ---- 整合进世界书 ---- */
@@ -794,7 +819,8 @@ export function chatChapters(context) {
     const messages = (context.chat ?? [])
         .map((message, index) => ({ message, index }))
         .filter(({ message }) => !message.is_user && !isDiscarded(message))
-        .map(({ message, index }) => ({ index, text: messageText(context, message) }));
+        // 带上下标：不带的话 messageText 每条都要在整个对话里 indexOf 找自己，长的卷对话是平方级
+        .map(({ message, index }) => ({ index, text: messageText(context, message, index) }));
     return pickChapters(messages).map(item => {
         const text = chapterBody(item.text);
         return { number: item.number, title: text.split('\n')[0], text: text.split('\n').slice(1).join('\n').trim(), size: [...text.replace(/\s/g, '')].length };

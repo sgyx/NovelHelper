@@ -4,11 +4,11 @@ import { runTask, findProfile, ABORT_NAME } from './llm.js';
 import { getRoute, getSettings } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { captureToasts } from './autopilot.js';
-import { cutChoices, decode, hashText, isBlockedError, isGenericError } from './chunking.js';
+import { cutChoices, decode, forgetChapters, hashText, isBlockedError, isGenericError } from './chunking.js';
 import {
     SPICE_FORMAT, SPICE_INSTRUCTIONS, SPICE_LEAD, SPICE_MARKERS, SPICE_REMINDER, SPOT_INSTRUCTIONS,
     bookSections, changesText, continueRequest, itemEdits, locateIn, parsePatches, rangeOf, rangeRequest, rangeText, resolvePatches,
-    sectionAt, applyEdits, spicedFileName, spotPatch, spotRequest, wholeLimit,
+    sectionAt, applyEdits, forgetExcerpts, spicedFileName, spotPatch, spotRequest, wholeLimit,
 } from './spice.js';
 
 // 进度版本。加字段不要升：读到版本不对的进度会当没有，作者白花的钱就找不回来了
@@ -544,4 +544,7 @@ export async function showSpiceDialog({ getContext, notice }) {
 
     refresh();
     await popup.show();
+    // 认章节、人名位置的缓存里留着整本原文，弹窗关了就放掉
+    forgetChapters();
+    forgetExcerpts();
 }

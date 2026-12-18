@@ -81,6 +81,8 @@
 | `isSendPress` | script.js 的 `is_send_press` | 看 `document.body.dataset.generating` |
 | `doNewChat` | script.js | 抛 `missing`（没有斜杠命令可顶替） |
 | `hideChatMessageRange` | chats.js | 执行 `/hide a-b` / `/unhide a-b` 斜杠命令 |
+| `refreshSwipeButtons`（`markMessagesHidden` 用） | script.js | 不刷新滑动按钮（只影响最后一条被藏时按钮的显示） |
+| `getWorldInfoNames` / `world_names`（`worldNames()`） | getContext / world-info.js | 返回 null，调用方问服务器 |
 | `branchChat` | bookmarks.js | 抛 `missing` |
 | `getSanitizedFilename` | utils.js（走服务器） | 本地去掉 `\/:*?"<>|` 和控制字符、首尾点和空白，截 200 字 |
 | `hostName` | 看 `window.__TAURITAVERN__` | 原版返回空串；只用于面板版本号旁的标注，兼容处理不按它分支 |
@@ -150,10 +152,11 @@ POST `/api/settings/get`，取 `world_names` 拼成和 `/list` 一样的形状 `
 
 ### 聊天与生成
 
-- **新开卷对话**：`doNewChat({ deleteCurrentChat: false })` → `bindBook` → `writeVolume` → `nameCurrentChat`（改名放最后，改名后 `chatId` 变了）。
+- **新开卷对话**：`doNewChat({ deleteCurrentChat: false })` → `bindBook(…, { [VOLUME_KEY]: 卷数据 })`（绑书和卷数据一起写、只 `saveChat` 一次，1.27.2 起）→ `nameCurrentChat(…, { saved: true })`（改名放最后，改名后 `chatId` 变了；刚存过就不再存一遍）。开卷前那次 `saveChat()` 存旧对话不能省：酒馆的 `doNewChat` 不替你存。
 - **正文生成**不由插件发请求：普通流程只把指令插进 `#send_textarea`，作者自己点发送；自动写本卷把指令写进输入框后调 `context.generate('normal')`。两者都走酒馆自己的生成，预设、破限、世界书、注入照常生效。
 - **后台任务**走 `context.generateRaw` 或 `ConnectionManagerRequestService.sendRequest`（见 `doc/architecture/models_and_requests.md`）。
-- **隐藏旧章**：`hideChatMessageRange`（缺了退到 `/hide` 命令）。**回退建分支**：`branchChat`。
+- **隐藏旧章**：`hideChatMessageRange`（缺了退到 `/hide` 命令）每调一次就把整个对话保存一遍；定稿、回退、写短重写、轻量整理改用 `st-api.js` 的 `markMessagesHidden`（1.27.2）：只在内存里设 `is_system`、同步页面上的属性、刷新滑动按钮，几段一起标好再连同卷数据 `saveChat` 一次。**回退建分支**：`branchChat`。
+- **刚写回的书**：`st-api.js` 的 `worldInfoCache.set` 顺手记下这本书和时间，`recentlyWritten(name)` 3 秒内返回它；面板刷新读的正是刚写的这本时直接用（弹窗存完书，事件刷新一次、onSaved 又刷新一次，第二次不再下载）。
 - **对话改名**：`nameCurrentChat` 先 `saveChat()`（改名是服务器复制再删旧文件，防抖中的保存晚到会把旧文件写回来），用 `listCharacterChats` 只列文件名（请求带 `simple: true`，1.27.1 起；以前酒馆会把这个角色的全部对话从头读一遍）查重名，`uniqueChatName` 加「 (2)」，再 `context.renameChat`。只改酒馆默认时间戳名（`isDefaultChatName`）。
 
 ### 扩展注入（`setExtensionPrompt`）

@@ -192,26 +192,86 @@ function commonPrefix(a, b) {
     return i;
 }
 
-/** 按句子做最长公共子序列对比。条目一般只有一两段，按行比会整段标红，看不出改了哪句。 */
+function popcount(x) {
+    x -= (x >>> 1) & 0x55555555;
+    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+    return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+/**
+ * 按句子做最长公共子序列对比。条目一般只有一两段，按行比会整段标红，看不出改了哪句。
+ *
+ * 输出必须和最早的写法逐项一致（「整理进总纲」、定稿、回退、收卷、体检都按它显示改动，
+ * 同样的改动换了显示位置作者会以为结果变了），所以没有换成 Myers 之类的算法，而是保留原算法：
+ * 「后缀 LCS 表 dp[i][j] = LCS(a[i:], b[j:])」+「从头往后走，相同就算相同，否则 dp[i+1][j] >= dp[i][j+1] 先删」。
+ * 原写法几万字的总纲要建几百万格的二维数组、每格 trim 两次，总纲框每敲一个字都卡。现在只换算表的办法：
+ * - 句子先 trim 后编号，比较只比整数；
+ * - 相同的开头不进表：从头走时它们一定逐句判成相同，用不到表；
+ * - 相同的结尾也不进表，但不能像开头那样直接判相同（走到结尾段时，中间剩下的句子可能先和结尾段的句子配上，
+ *   原写法给出的顺序就不一样），所以结尾段的表值按公式算：中间段表值 + 结尾段长度，
+ *   走进结尾段之后是 k - max(i - m, j - n)（一边只剩结尾段时，它必然整段是另一边的子序列）；
+ * - 中间段的表只存「同一行相邻两格差 1 还是 0」的位（LCS 表相邻格只差 0 或 1），取值时数位。
+ *   不能只留两行滚动：表是从后往前算的，走法从前往后，要用到每一行。
+ * tests/lore.test.js 里拿原写法对随机输入逐项对照。
+ */
 export function diffSentences(before, after) {
     const split = text => String(text ?? '').split(/(?<=[。！？；!?;\n])/).filter(part => part.length);
     const a = split(before);
     const b = split(after);
-    const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
-    for (let i = a.length - 1; i >= 0; i--) {
-        for (let j = b.length - 1; j >= 0; j--) {
-            dp[i][j] = a[i].trim() === b[j].trim() ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    const ids = new Map();
+    const idOf = part => {
+        const key = part.trim();
+        let id = ids.get(key);
+        if (id === undefined) ids.set(key, id = ids.size);
+        return id;
+    };
+    const ia = Int32Array.from(a, idOf);
+    const ib = Int32Array.from(b, idOf);
+    let head = 0;
+    while (head < a.length && head < b.length && ia[head] === ib[head]) head++;
+    let tail = 0;
+    while (tail < a.length - head && tail < b.length - head && ia[a.length - 1 - tail] === ib[b.length - 1 - tail]) tail++;
+    const m = a.length - head - tail;
+    const n = b.length - head - tail;
+    const words = (n + 31) >>> 5;
+    const bits = new Uint32Array(m * words);
+    let below = new Int32Array(n + 1);
+    let row = new Int32Array(n + 1);
+    for (let i = m - 1; i >= 0; i--) {
+        const x = ia[head + i];
+        const base = i * words;
+        row[n] = 0;
+        for (let j = n - 1; j >= 0; j--) {
+            const value = x === ib[head + j] ? below[j + 1] + 1 : Math.max(below[j], row[j + 1]);
+            row[j] = value;
+            if (value !== row[j + 1]) bits[base + (j >>> 5)] |= 1 << (j & 31);
         }
+        [row, below] = [below, row];
     }
+    // 中间段的表值：第 i 行第 j 格往后的位数
+    const middle = (i, j) => {
+        if (i >= m || j >= n) return 0;
+        const base = i * words;
+        let w = j >>> 5;
+        let count = popcount(bits[base + w] >>> (j & 31));
+        for (w++; w < words; w++) count += popcount(bits[base + w]);
+        return count;
+    };
+    // 原写法的 dp[i][j]；只在走过相同开头之后用，所以 i、j 都不小于 head
+    const dp = (i, j) => {
+        const x = i - head;
+        const y = j - head;
+        return x <= m && y <= n ? middle(x, y) + tail : tail - Math.max(x - m, y - n);
+    };
     const parts = [];
     let i = 0;
     let j = 0;
     while (i < a.length && j < b.length) {
-        if (a[i].trim() === b[j].trim()) {
+        if (ia[i] === ib[j]) {
             parts.push({ type: 'same', text: b[j] });
             i++;
             j++;
-        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        } else if (dp(i + 1, j) >= dp(i, j + 1)) {
             parts.push({ type: 'removed', text: a[i++] });
         } else {
             parts.push({ type: 'added', text: b[j++] });

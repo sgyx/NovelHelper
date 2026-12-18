@@ -61,3 +61,22 @@ test('宿主识别：有 window.__TAURITAVERN__ 才认作 TauriTavern', () => {
         else globalThis.__TAURITAVERN__ = saved;
     }
 });
+
+test('刚写回的书几秒内能直接取到，过期就不给', () => {
+    const data = { entries: { 1: { comment: '甲' } } };
+    api.worldInfoCache.set('刚写的书', data);
+    assert.equal(api.recentlyWritten('刚写的书'), data);
+    assert.equal(api.recentlyWritten('刚写的书', Date.now() + 10000), null);
+    assert.equal(api.recentlyWritten('没写过的书'), null);
+});
+
+test('只在内存里批量隐藏：设 is_system、越界跳过、可以取消隐藏，不调用保存', () => {
+    const chat = [{ mes: 'a' }, { mes: 'b' }, { mes: 'c' }, { mes: 'd' }];
+    let saved = 0;
+    const context = { chat, saveChat: () => { saved += 1; } };
+    api.markMessagesHidden(context, [[0, 1], [3], [9, 12]]);
+    assert.deepEqual(chat.map(message => Boolean(message.is_system)), [true, true, false, true]);
+    api.markMessagesHidden(context, [[1, 3]], true);
+    assert.deepEqual(chat.map(message => Boolean(message.is_system)), [true, false, false, false]);
+    assert.equal(saved, 0);
+});

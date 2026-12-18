@@ -98,7 +98,8 @@
   `comment / content / key / constant / position: 1 / addMemo: true / matchWholeWords: false / displayIndex`，
   停用 spec 加 `disable: true`，`BUDGET_EXEMPT_TITLES` 里的加 `ignoreBudget: true`，总纲加 `scanDepth: 1, preventRecursion, excludeRecursion`；
   最后 `worldRequest('edit')` 一次写入并更新 `worldInfoCache`。
-- `bindBook`：`updateChatMetadata({ [METADATA_KEY]: name })` → `saveMetadata` → **再请求 `/api/chats/get` 读回来核对**。
+- **中间结果怎么存（1.27.2）**：手改的内容在离开输入框、或停手 5 秒时存（以前 0.8 秒就存一次，每次都把整个讨论对话上传一遍），同时最多一个保存在途；AI 步骤完成后照旧立刻存，关弹窗时 `onClosing` 兜底。`newBook.build.source` / `split.source` 改存指纹 `sourceHash`（trim 后算，老数据里的原文照样认，下次保存换成指纹）；`draft.revised.before` 和 `draft.text` 相同时不存（`readRevision` 会回落到 `draft.text`）。建书后的 `draft.text` 保留（作者定的）。
+- `bindBook`：`updateChatMetadata({ [METADATA_KEY]: name, ...extra })` → `saveMetadata`（带 extra 时 `saveChat`）→ **再请求 `/api/chats/get` 读回来核对**。extra（1.27.2）是要一起写的卷数据：新开的卷对话、规划对话、文风对话、重写对话、轻量开书都把卷数据一起传进来，只存一次，之后 `nameCurrentChat(…, { saved: true })` 不再存。
   酒馆原生保存有些失败只在自己的界面里提示、不抛错，所以必须读回确认；对不上抛「未能确认对话的世界书绑定已保存」。
 - 书建好但绑定失败时 `savedName` 已有值，按钮变成「重试绑定」，再点只重试绑定，不会再建一次（再建会撞重名）。
 - 绑定成功后写 `role: 'discussion'`：面板下一步变成「开第一卷」，不在讨论对话里直接排纲。中间结果 `newBook`、`fromBook` 清掉，

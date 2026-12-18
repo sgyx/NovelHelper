@@ -104,7 +104,8 @@
 **打开时**（照 `index.js` 的 `openPlanNext` 开规划讨论的做法，走 `runSide`）：
 
 - `runSide` 已经拦着自动写本卷（`autopilotBusy()`）；正在生成也不让开。从本书设置弹窗点的，先关掉弹窗（见第五节「本书设置弹窗」）。
-- `saveChat`，然后 `doNewChat`，绑定主书（`bindBook`），用 `writeVolume` 写对话元数据，跨 await 后 `assertSameChat`。
+- 性能（1.27.2）：参照统计按「指纹 + 范围」缓存在内存里（最多 8 份）；从本机载入参照书不再整本重写 IndexedDB、不重算指纹，只更新使用时间；删参照书时连 `vr:` 通读进度一起删；`copiedSpans` 预处理样段、用「相邻两个码元」表预筛（结果不变）；`features` 每段只拆一次字（很少换行的 txt 以前是平方级）；高频词串判断人名改查表（`voice-ref.js` 的 `nameMatcher`）；插入参照时统计没变就不再存设置。
+- `saveChat`，然后 `doNewChat`，绑定主书时把卷数据一起写进去（`bindBook` 的 extra，只存一次，1.27.2），跨 await 后 `assertSameChat`。
 - 对话改名成「书名 定文风」：`chatname.js` 里按 kind 取名的地方加一个新 kind，由 `book-workflow.js` 的 `nameCurrentChat` 调，放在最后一步。
 
 **对话元数据**：

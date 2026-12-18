@@ -1,16 +1,16 @@
 // 卷内回退：从本卷第 N 章起整段重写。
 // 退回四样东西：剧情状态、第 N 章往后定稿时改过或新建的条目、本卷摘要和进度、聊天记录。
 // 前情提要和卷回顾只在收卷时写，卷中间没动过，所以不用管；已收卷的卷不在这里回退（走「重写本卷」）。
-import { deleteWorldInfoEntry, setWIOriginalDataValue, hideChatMessageRange, branchChat } from './st-api.js';
+import { deleteWorldInfoEntry, setWIOriginalDataValue, markMessagesHidden, branchChat } from './st-api.js';
 import { STATE_TITLE } from './constants.js';
 import { activeChat, assertSameChat, findState, readBook } from './world-state.js';
 import { diffSentences } from './lore.js';
 import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
-import { DISCARDED_FLAG, isDiscarded, readVolume, writeVolume } from './volume.js';
+import { DISCARDED_FLAG, VOLUME_KEY, isDiscarded, readVolume, writeVolume } from './volume.js';
 import { pruneSamples, readCalibration } from './length-calibration.js';
-import { latestChapterReply, messageText } from './textfilter.js';
+import { latestChapterReply, messageText, textReader } from './textfilter.js';
 import { draftRangeFor, hideEndFor, rollbackCut } from './finalize.js';
 import { endingOf } from './volume-close.js';
 import { applyUndo, legacyRange, planUndo, stamp, stateFromHistory, trimHistory } from './history.js';
@@ -62,19 +62,21 @@ function range(from, to) {
 /**
  * 回退后重新计算隐藏：先全部取消隐藏，再按「保留最近 keep 章」从头藏起，旧草稿也重新藏掉。
  * 分支对话复制了原对话的隐藏标记，那时藏到的是第 10 章附近，直接用的话第 1、2 章正文会是隐藏的。
+ * 只在内存里改（markMessagesHidden），由调用方连同卷数据保存一次：以前每章旧版本一段、每段都把整个对话上传一遍，
+ * 章多的卷一次回退要传几十次。每一步标完再算下一步，和以前一样：draftRangeFor / hideEndFor 看得到前面刚藏的
  */
-async function rehide(context, lastKept, keep, startedThrough) {
+function rehide(context, lastKept, keep, startedThrough) {
     const chat = context.chat;
-    const textOf = message => messageText(context, message);
-    if (chat.length) await hideChatMessageRange(0, chat.length - 1, true);
+    const textOf = textReader(context);
+    if (chat.length) markMessagesHidden(context, [[0, chat.length - 1]], true);
     for (const number of range(startedThrough + 1, lastKept)) {
         const drafts = draftRangeFor(chat, number, textOf);
-        if (drafts) await hideChatMessageRange(drafts[0], drafts[1], false);
+        if (drafts) markMessagesHidden(context, [drafts]);
     }
     const end = lastKept > startedThrough ? hideEndFor(chat, lastKept - keep + 1, textOf) : -1;
-    if (end >= 0) await hideChatMessageRange(0, end, false);
+    if (end >= 0) markMessagesHidden(context, [[0, end]]);
     // 上一次不建分支回退时作废的旧章：上面先全部取消了隐藏，要重新藏回去，不然会被当成上下文发给模型
-    for (const [start, stop] of discardedRanges(chat)) await hideChatMessageRange(start, stop, false);
+    markMessagesHidden(context, discardedRanges(chat));
 }
 
 /** 连续的作废消息合成一段 [起, 止]，一段只调一次隐藏（每次都要保存整个聊天） */
@@ -362,7 +364,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
             };
 
             status.textContent = '正在处理聊天记录…';
-            const textOf = message => messageText(live, message);
+            const textOf = textReader(live);
             const cut = rollbackCut(live.chat, n, textOf);
             let branched = false;
             if ($('[data-branch]').checked && cut >= 0) {
@@ -379,9 +381,12 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
                     branched = true;
                 }
             }
-            await writeVolume(live, next);
-            if (cut >= 0) await rehide(live, n - 1, keep, volume.startedThrough);
+            // 卷数据、重新隐藏、作废标记都先在内存里改好，最后只保存一次整个对话（以前这里要传几十次）。
+            // 写入顺序不变：世界书已经写好、旧对话的「已回退」标记在建分支前已经存了，这里只是分支里（或原对话里）的最后一步
+            live.updateChatMetadata({ [VOLUME_KEY]: next });
+            if (cut >= 0) rehide(live, n - 1, keep, volume.startedThrough);
             else report.push(`聊天里找不到第 ${n} 章的回复，消息没有改动`);
+            const hiddenNote = [];
             if (!branched && cut >= 0) {
                 // 不建分支时作废的那几章还在本对话里，藏起来：不发给模型，也不会被认成最近一章。
                 // 光藏还不够：导出 txt、查原文、攒章定稿都会把隐藏的正文算进来（定稿隐藏的旧章节本来就该算），
@@ -391,13 +396,14 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
                     const message = live.chat[index];
                     message.extra = { ...(message.extra ?? {}), [DISCARDED_FLAG]: discarded };
                 }
-                await live.saveChat();
-                await hideChatMessageRange(cut + 1, live.chat.length - 1, false);
-                report.push(`已隐藏第 ${n} 章往后的消息`);
+                markMessagesHidden(live, [[cut + 1, live.chat.length - 1]]);
+                hiddenNote.push(`已隐藏第 ${n} 章往后的消息`);
             }
+            await live.saveChat();
+            report.push(...hiddenNote);
             if (branched) {
                 // 改名放在分支里的数据都写完之后：改名后对话 id 会变
-                const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'branch', volume: volume.volume, chapter: n });
+                const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'branch', volume: volume.volume, chapter: n }, { saved: true });
                 report.push(`已在分支对话「${getContext().chatId}」里接着写，旧对话保留为已回退${renameNote ? `（${renameNote}）` : ''}`);
             }
 

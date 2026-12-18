@@ -151,7 +151,7 @@ fillIn(text, title)
 - 新按钮的 `id` 必须在 `handlers` 里有同名键，否则点了没反应、也不报错（`handlers[action.id]?.()`）。
 - 面板和弹出菜单是**两份** `buildContent`，所有更新都要同时推给 `panel` 和 `chips`（`showStatus` / `showNext` / `setBookMode` 已经这样做）。
 - `style.css`：酒馆 `.menu_button` 写了 `display: flex`，压过浏览器对 `[hidden]` 的 `display: none`，所以样式里单独写回了 `[hidden]`；`.menu_button` 是 `width: min-content`，中文会被压成竖条，面板和弹窗里都改过。新增按钮类元素沿用现有 class。
-- 新弹窗根元素 class 要带 `novel-workflow` 前缀，`wheel.js` 才会把长文本上的滚轮转给外层。
+- 新弹窗根元素 class 要带 `novel-workflow` 前缀，`wheel.js` 才会把长文本上的滚轮转给外层。1.27.2 起滚轮监听不再挂在整个页面上（非被动监听会让页面任何地方滚动都先等脚本），而是用 MutationObserver 看 body 的直接子元素，含插件内容的（酒馆的 Popup 把 dialog 直接加到 body 下）才挂；插件的长文本框都在弹窗里。新做的长文本框如果不放在弹窗里，要另外挂。
 - `refreshStatus` 出错时显示「读取失败」，不要让异常漏出去（否则面板一直停在「读取中…」）。
 
 ## 相关单测

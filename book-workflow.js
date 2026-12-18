@@ -98,11 +98,17 @@ export function assertWritingChat(expected, context) {
     }
 }
 
-export async function bindBook(getContext, chat, name) {
+/**
+ * extra：要和绑定一起写进对话元数据的别的键（新开的卷对话、规划对话、文风对话的卷数据）。
+ * 以前绑书存一次、紧接着 writeVolume 再存一次、改名前又存一次，新对话要整个上传三遍；一起写只存一次。
+ * 带 extra 时用 saveChat（原版酒馆里和 saveMetadata 是同一个函数；TauriTavern 的 saveMetadata 只存元数据），
+ * 这样之后改名可以放心跳过它自己的那次保存（nameCurrentChat 的 saved）
+ */
+export async function bindBook(getContext, chat, name, extra = null) {
     const context = getContext();
     assertWritingChat(chat, context);
-    context.updateChatMetadata({ [METADATA_KEY]: name });
-    await context.saveMetadata();
+    context.updateChatMetadata({ [METADATA_KEY]: name, ...(extra ?? {}) });
+    await (extra ? context.saveChat() : context.saveMetadata());
 
     // The native save function reports some failures in its own UI instead of throwing.
     const response = await fetch('/api/chats/get', {
@@ -174,14 +180,15 @@ export async function createNovelBook(getContext, chat, requestedName, entries, 
  * 必须放在各流程的最后一步：改名后对话 id 变了，之前取的 activeChat / target 再拿去 assertSameChat 会对不上。
  * 改名失败不影响已经做完的事，只返回提示文字。
  */
-export async function nameCurrentChat(getContext, spec) {
+export async function nameCurrentChat(getContext, spec, { saved = false } = {}) {
     try {
         const context = getContext();
         const character = context.characters[context.characterId];
         const current = context.chatId;
         if (context.groupId || !character || !current || !isDefaultChatName(current)) return '';
-        // 先落盘：改名是服务器上复制再删旧文件，防抖中的保存晚到会把旧文件写回来
-        await context.saveChat();
+        // 先落盘：改名是服务器上复制再删旧文件，防抖中的保存晚到会把旧文件写回来。
+        // saved：调用方刚 saveChat 过（它会取消防抖中的保存）、之后没再改，就不用再把整个对话上传一遍
+        if (!saved) await context.saveChat();
         // 只要文件名查重名：listCharacterChats 不要元数据时只让酒馆列文件名（simple），
         // 以前让酒馆把这个角色的每个对话都从头读到尾（作者的写手角色下 52 个、75MB），开卷时卡死就有它一份。
         // 读失败照旧当作没有别的对话，只影响重名时要不要加「 (2)」

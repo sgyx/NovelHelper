@@ -127,6 +127,8 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     const beyondCheck = $('[data-beyond]');
     const beyondLabel = $('[data-beyond-label]');
     let mode = 'discuss';
+    // 起点改了还没存（见 saveFrom）
+    let fromDirty = false;
     // 现有总纲：判断导入稿哪几卷是替换、哪几卷是新加。开弹窗时读一次，点「预览导入」时再按最新的读
     let currentOutline = '';
     let importInfo = analyzeImport('', '', written);
@@ -164,24 +166,33 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         for (const index of candidates) fromSelect.append(new Option(startLabel(context, context.chat, index), String(index)));
         fromSelect.append(new Option('从对话开头算起（开书时的讨论也按定案整理）', '0'));
         fromSelect.value = String(from);
-        fromSelect.addEventListener('change', async () => {
+        fromSelect.addEventListener('change', () => {
             from = Number.parseInt(fromSelect.value, 10) || 0;
+            fromDirty = true;
             measure();
             showCounts();
             if (outlineRow) status.textContent += ' 起点改了，重新点「整理」才会按新的范围整理。';
             refresh();
-            // 存下来：关掉弹窗再开、或者下次再整理，都按这次选的起点；状态区「接着前面的讨论」也按它判断
-            try {
-                const live = getContext();
-                assertSameChat(target, live);
-                const saved = readVolume(live);
-                if (saved.continuation) await writeVolume(live, { ...saved, continuation: { ...saved.continuation, planFrom: from } });
-            } catch (error) {
-                status.textContent = `起点没存下（这次整理照样按它算）：${error.message}`;
-            }
         });
     }
     showCounts();
+
+    // 起点要存下来：关掉弹窗再开、或者下次再整理，都按这次选的起点；状态区「接着前面的讨论」也按它判断。
+    // 不在每次改下拉框时存：存一次就是把整个讨论对话上传一遍（saveMetadata），来回挑起点会连着传好几次。
+    // 改成点「整理」时、写回时（和 planned 一起存）、关弹窗时存，最后落盘的仍是作者最后选的那个
+    async function saveFrom() {
+        if (!fromDirty) return '';
+        try {
+            const live = getContext();
+            assertSameChat(target, live);
+            const saved = readVolume(live);
+            if (saved.continuation) await writeVolume(live, { ...saved, continuation: { ...saved.continuation, planFrom: from } });
+            fromDirty = false;
+            return '';
+        } catch (error) {
+            return `起点没存下（这次整理照样按它算）：${error.message}`;
+        }
+    }
 
     for (const radio of root.querySelectorAll('input[name="novel-plan-mode"]')) {
         radio.addEventListener('change', () => {
@@ -196,12 +207,29 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             outlineRow = null;
             if (mode === 'import') {
                 status.textContent = '选文件或粘贴后点「预览导入」。';
+                loadOutline();
                 analyze();
             } else showCounts();
             refresh();
         });
     }
-    importText.addEventListener('input', analyze);
+    // 粘贴几十万字的大纲后每敲一个字都整份切卷对比会顿，停手 300ms 再算；
+    // 失焦时立刻补算，点「预览导入」前按钮的可用状态已经是最新的（预览本身也会按框里最新的文字重算）
+    let analyzeTimer = null;
+    const flushAnalyze = () => {
+        if (analyzeTimer === null) return;
+        clearTimeout(analyzeTimer);
+        analyzeTimer = null;
+        analyze();
+    };
+    importText.addEventListener('input', () => {
+        clearTimeout(analyzeTimer);
+        analyzeTimer = setTimeout(() => {
+            analyzeTimer = null;
+            analyze();
+        }, 300);
+    });
+    importText.addEventListener('blur', flushAnalyze);
     $('[data-pick]').addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', async () => {
         const picked = fileInput.files?.[0];
@@ -214,12 +242,18 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         }
         // 清掉选择，同一个文件改过之后再选一次也能触发 change
         fileInput.value = '';
+        clearTimeout(analyzeTimer);
+        analyzeTimer = null;
         analyze();
     });
-    readBook(context, target.name).then(book => {
-        currentOutline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
-        if (importText.value.trim()) analyze();
-    }).catch(() => {});
+    // 现有总纲只有导入模式用得上（判断导入稿哪几卷是替换）：第一次切到导入时才读，只整理讨论的不多读一次整本书
+    let outlineLoading = null;
+    function loadOutline() {
+        outlineLoading ??= readBook(context, target.name).then(book => {
+            currentOutline = stripOutlinePrefix(findOutlineEntry(book)?.content ?? '');
+            if (importText.value.trim()) analyze();
+        }).catch(() => {});
+    }
 
     let busy = false;
     let saving = false;
@@ -275,7 +309,14 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         const field = el('textarea', 'text_pole');
         field.rows = badge === '总纲' || badge === '故事线' ? 10 : 3;
         field.value = after;
-        if (diff) field.addEventListener('input', () => renderDiff(diff, before, field.value));
+        if (diff) {
+            // 总纲几万字时每敲一个字重算对比会顿，停手 300ms 再算，结果和每次都算一样
+            let timer = null;
+            field.addEventListener('input', () => {
+                clearTimeout(timer);
+                timer = setTimeout(() => renderDiff(diff, before, field.value), 300);
+            });
+        }
         box.append(field);
         results.append(box);
         return { toggle, field, keysInput };
@@ -361,8 +402,10 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         refresh();
         const live = getContext();
         status.textContent = `正在用${routeLabel(live, 'plan')}整理…`;
+        let fromNote = '';
         try {
             assertSameChat(target, live);
+            fromNote = await saveFrom();
             // 弹窗开着时可能刚传了附件，或者上次没读到的这次能读到了
             attached = await loadAttachments(live);
             measure();
@@ -413,7 +456,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                 }
             }
             renderRows(book, plan, oldOutline, after, notes, warn);
-            status.textContent = `整理完成：${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。`;
+            status.textContent = `整理完成：${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。${fromNote ? ` ${fromNote}` : ''}`;
         } catch (error) {
             status.textContent = error.message || '整理失败，请重试。';
         } finally {
@@ -467,7 +510,11 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             assertSameChat(target, getContext());
             await saveBookData(live, target.name, book);
             const volume = readVolume(getContext());
-            if (volume.continuation) await writeVolume(getContext(), { ...volume, continuation: { ...volume.continuation, planned: true } });
+            // 没存的起点跟着这一次一起存，省一次整对话上传
+            if (volume.continuation) {
+                await writeVolume(getContext(), { ...volume, continuation: { ...volume.continuation, planned: true, ...(fromDirty ? { planFrom: from } : {}) } });
+                fromDirty = false;
+            }
             notice(`已写回：${report.join('、')}${skipped.length ? `；跳过：${skipped.join('、')}` : ''}。下一步点「开第 ${written + 1} 卷」。`, skipped.length ? 'warning' : 'success');
             saving = false;
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
@@ -481,4 +528,8 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
 
     refresh();
     await popup.show();
+    clearTimeout(analyzeTimer);
+    // 关弹窗时兜底：改了起点却没点「整理」也没写回的，照样存上
+    const fromError = await saveFrom();
+    if (fromError) notice(fromError.replace('（这次整理照样按它算）', ''), 'warning');
 }

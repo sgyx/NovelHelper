@@ -54,9 +54,10 @@ export function keywordHits(text, keywords) {
  * 按关键词预选章节：命中次数多的优先，合计不超过 budget 字（至少选一章）。
  * 不全选命中的章：主角名这类词每章都命中，全选等于把整卷原文发出去。
  */
-export function pickByKeywords(sources, keywords, budget = LOOKUP_WARN_CHARS) {
+export function pickByKeywords(sources, keywords, budget = LOOKUP_WARN_CHARS, counted = null) {
     if (!keywords.length) return new Set();
-    const ranked = sources.map(source => ({ source, hits: keywordHits(source.text, keywords) }))
+    // counted：调用方已经数好的各章命中次数（章号 → 次数）。查原文弹窗要显示每章命中几次，数一遍两处共用
+    const ranked = sources.map(source => ({ source, hits: counted?.get(source.number) ?? keywordHits(source.text, keywords) }))
         .filter(item => item.hits > 0)
         .sort((a, b) => b.hits - a.hits || a.source.number - b.source.number);
     const picked = new Set();

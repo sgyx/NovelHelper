@@ -131,6 +131,8 @@
 
 ## 不变量与易错点
 
+- **性能（1.27.2）**：查原文的关键词框停手 150ms 再算，失焦和点「查」时立刻补；`pickByKeywords` 新增可选的第 4 个参数 `counted`（已数好的命中数），命中数只算一次。
+
 - **`splitLookup` 里 `text.slice(basisAt + 4)` 的 4 是「【依据】」的长度**：改标记名要连这个数一起改，否则依据第一行会被切掉或带上半个标记。`LOOKUP_INSTRUCTIONS`、`lookup.js` 的 `format` 和 `markers` 也写着这两个标记。
 - **隐藏 ≠ 不要**：`chapterSources` 区分「定稿隐藏（要）」「系统旁白（不要）」「回退作废（不要）」靠的是 `extra.type` 和 `isDiscarded`，不是 `is_system`。改成只看 `is_system` 会把查原文最需要的旧章节全丢掉。（`tests/recall.test.js` 两条用例守着）
 - **`leadingChapter` 是多处共用的**：定稿、审稿、导出本卷 txt、收卷等都靠它认正文（调用方见文末）。为查原文改它会牵动这些地方。

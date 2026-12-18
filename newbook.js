@@ -16,8 +16,8 @@ import { THREADS_TITLE } from './threads.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
-import { readVolume, writeVolume } from './volume.js';
-import { buildFor, digestStatus as savedDigestStatus, readNewBook } from './newbook-state.js';
+import { VOLUME_KEY, readVolume, writeVolume } from './volume.js';
+import { buildFor, digestStatus as savedDigestStatus, discussionCount, packRevision, readNewBook, sourceKey } from './newbook-state.js';
 import { messageText } from './textfilter.js';
 import { diffSentences } from './lore.js';
 import {
@@ -42,6 +42,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     // 消息上的附件（酒馆「附加文件」）要另外取内容拼进讨论记录，见 attachments.js。开弹窗时取一次，每次整理前再取一次
     let attached = await loadAttachments(getContext());
     const transcriptOf = (context, range = {}) => discussionTranscript(context.chat, message => messageText(context, message), { ...range, files: attached.files });
+    // 只要条数时不拼整段讨论（几百条消息、附件里整份大纲时拼一遍不便宜）
+    const countOf = context => discussionCount(context.chat, message => messageText(context, message), { files: attached.files });
     const draft = readVolume(getContext()).draft;
     // 上次没建完的中间结果（定案资料、生成的条目），见 newbook-state.js
     const saved = readNewBook(readVolume(getContext()).newBook);
@@ -114,17 +116,17 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             + '这里只生成缺的：本书设置、全书总纲、故事线和讨论里新加的人物。原书条目里写了隐藏真相的，生成条目后可以把秘密拆进总纲的信息差。';
     }
     if (saved.name) name.value = saved.name;
-    function showAttach() {
+    // live：刚拼好的讨论记录。打开弹窗时上面已经拼过一次（同一个对话、同一批附件），传进来不再拼第二遍
+    function showAttach(live = transcriptOf(getContext())) {
         const note = $('[data-attach]');
         note.textContent = attachmentNote(attached, { suggestDraft: !draft });
         note.hidden = !note.textContent;
         note.dataset.tone = attached.failed.length ? 'warn' : '';
-        const live = transcriptOf(getContext());
         $('[data-transcript]').textContent = live.count
             ? `本对话 ${live.count} 条消息${live.attachments ? `（含 ${live.attachments} 个附件）` : ''}、约 ${charCount(live.text)} 字`
             : '本对话还没有讨论内容';
     }
-    showAttach();
+    showAttach(transcript);
     digest.disabled = !transcript.count;
     // 导入了大纲底稿的对话（draft.js）：第一步把讨论里的修改落到底稿上，第二步按节归位，总纲用原文拼
     if (draft) {
@@ -252,23 +254,40 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         scheduleSave();
     });
     name.addEventListener('input', () => scheduleSave());
+    // 手改的内容在离开输入框时就存（见 scheduleSave）
+    root.addEventListener('focusout', event => {
+        if (saveTimer && event.target?.matches?.('textarea, input')) void saveState();
+    });
 
     // 弹窗里的中间结果都存进对话：第一步的结果（导入底稿的存在 draft.revised，见 draft.js；普通开书的定案资料存在 newBook），
     // 第二步生成的条目（newBook.build），以及作者在框里手改的内容。关了弹窗再打开不用重新请求。
-    // 手改时停顿一下再存，关弹窗时把没存的补上。什么时候作废、什么时候删见 newbook-state.js
+    // 手改的：离开输入框时存，一直在一个框里打字的停手 5 秒存，关弹窗时把没存的补上；AI 步骤完成后立刻存。
+    // 原来停手 0.8 秒就存，每存一次是把整个讨论对话上传一遍（saveMetadata），在小内存的云酒馆上，
+    // 讨论长了、边看边改时一分钟能传几十次。浏览器崩溃最多丢最后几秒的手改，AI 的结果不受影响。
+    // 什么时候作废、什么时候删见 newbook-state.js
+    const SAVE_DELAY = 5000;
     let saveTimer = null;
+    // 正在保存的那一次：同时最多一个在途，后来的等它存完再存（存的是那时框里最新的内容）
+    let saveRunning = null;
     let materialEdited = false;
     function scheduleSave() {
         if (savedName) return;
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => void saveState(), 800);
+        saveTimer = setTimeout(() => void saveState(), SAVE_DELAY);
     }
     /** revision：第一步落修改的结果（导入底稿）；digest：整理定案的结果（普通开书）；build：刚生成的条目 */
-    async function saveState({ revision, digest: digested, build: built } = {}) {
+    async function saveState(changes = {}) {
         clearTimeout(saveTimer);
         saveTimer = null;
-        // 已经建好书：中间结果已经删了，不再写回去
+        while (saveRunning) await saveRunning;
+        // 已经建好书：中间结果已经删了，不再写回去（等前一次存完的工夫里可能刚建好）
         if (savedName) return;
+        saveRunning = writeState(changes).finally(() => {
+            saveRunning = null;
+        });
+        await saveRunning;
+    }
+    async function writeState({ revision, digest: digested, build: built }) {
         const context = getContext();
         try {
             assertWritingChat(chat, context);
@@ -285,18 +304,19 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                         count: previous?.count ?? 0, through: previous?.through ?? null, at: previous?.at ?? 0, edited: previous?.edited ?? false,
                         ...(materialEdited ? { edited: true } : {}), ...revision, text,
                     };
-                    next.draft = { ...volume.draft, revised };
+                    // 「改之前」就是底稿原文时不另存一份，见 newbook-state.js 的 packRevision
+                    next.draft = { ...volume.draft, revised: packRevision(revised, volume.draft.text) };
                 }
             }
             materialEdited = false;
             const previous = readNewBook(volume.newBook);
             // 条目只对生成它的那份资料有效：资料改过了就丢掉；还在的话带上作者在条目框里改过的内容
+            const materialKey = sourceKey(material.value);
             let kept = built ?? previous.build;
-            if (kept && kept.source.trim() !== material.value.trim()) kept = null;
+            if (kept && kept.sourceHash !== materialKey) kept = null;
             if (kept && !built && rows.length) kept = { ...kept, specs: currentSpecs() };
-            const splitSource = material.value.trim();
             const state = {
-                split: splitTried.size && kept ? { source: splitSource, items: splitItems, tried: [...splitTried], remaining: splitRemaining } : null,
+                split: splitTried.size && kept ? { sourceHash: materialKey, items: splitItems, tried: [...splitTried], remaining: splitRemaining } : null,
                 name: name.value.trim(),
                 material: draft ? '' : material.value,
                 open: draft ? '' : digested?.open ?? previous.open,
@@ -343,7 +363,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             $('[data-open-text]').textContent = open;
             digestStatus.textContent = `已整理到下方，请核对并删掉不该有的内容${open ? '；没有定论的事项单独列在上面' : ''}。`;
             status.textContent = '核对定案资料后，点「生成条目」。';
-            await saveState({ digest: { open, count: transcriptOf(getContext()).count } });
+            await saveState({ digest: { open, count: countOf(getContext()) } });
         } catch (error) {
             digestStatus.textContent = error.message || '整理失败，请重试。';
         } finally {
@@ -411,7 +431,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             status.textContent = '核对下面的大纲后，点「归位并生成条目」。';
             await saveState({ revision: {
                 before: original, open, notes: summary.notes, tone: summary.tone,
-                count: transcriptOf(getContext()).count, through, at: Date.now(), edited: false,
+                count: countOf(getContext()), through, at: Date.now(), edited: false,
             } });
         } catch (error) {
             digestStatus.textContent = error.message || '修改失败，请重试。';
@@ -486,7 +506,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             delete status.dataset.dropped;
             delete status.dataset.skipped;
             status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}${skipped ? `有 ${skipped} 条人物或设定缺标题或正文，已跳过，需要的话重新生成或在世界书里补。` : ''}`;
-            await saveState({ build: { source, specs: currentSpecs(), map: lastMap, keep: lastKeep, at: Date.now() } });
+            await saveState({ build: { sourceHash: sourceKey(source), specs: currentSpecs(), map: lastMap, keep: lastKeep, at: Date.now() } });
         } catch (error) {
             status.textContent = error.message || '世界书生成失败，请重试。';
         } finally {
@@ -690,9 +710,9 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 }
                 savedName = await createNovelBook(getContext, chat, requestedName, entries, { base });
             }
-            await bindBook(getContext, chat, savedName);
             // 标记这是讨论对话：面板的下一步会变成「开第一卷」，而不是在讨论对话里直接排纲。
-            // 弹窗的中间结果一起删掉：内容都进了世界书，绑定后这个弹窗也打不开了。导入的原稿留着（draft.text），只删改后的那份
+            // 弹窗的中间结果一起删掉：内容都进了世界书，绑定后这个弹窗也打不开了。导入的原稿留着（draft.text），只删改后的那份。
+            // 卷数据和绑书一起写、只存一次（见 bindBook 的 extra）：讨论对话常有几百 KB 到几 MB，以前绑书、写卷数据、改名前各传一遍
             clearTimeout(saveTimer);
             saveTimer = null;
             const done = readVolume(getContext());
@@ -705,8 +725,8 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                     lastChapterTitle: lastKeep.through, ending: '', planned: true,
                 },
             } : {};
-            await writeVolume(getContext(), { ...done, role: 'discussion', newBook: null, fromBook: null, draft: done.draft ? original : null, ...keep });
-            const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'discussion' });
+            await bindBook(getContext, chat, savedName, { [VOLUME_KEY]: { ...done, role: 'discussion', newBook: null, fromBook: null, draft: done.draft ? original : null, ...keep } });
+            const renameNote = await nameCurrentChat(getContext, { book: savedName, kind: 'discussion' }, { saved: true });
             notice(`已创建「${savedName}」并绑定当前对话。${renameNote}`, renameNote ? 'warning' : 'success');
             status.textContent = '已创建并绑定。点「开第一卷」新开第一卷的写作对话；也可以关闭弹窗留在这里继续讨论。';
             create.hidden = true;
@@ -733,10 +753,11 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     const restored = buildFor(saved, material.value);
     if (restored) {
         renderRows(restored.specs);
-        if (draft && restored.map) renderMap(splitDraft(restored.source).sections, new Map(restored.map));
+        // 存的只有资料指纹；buildFor 已经核对过框里的资料和生成时的一样（trim 后），按框里的切节结果相同
+        if (draft && restored.map) renderMap(splitDraft(material.value.trim()).sections, new Map(restored.map));
         lastMap = restored.map;
         lastKeep = restored.keep ?? null;
-        if (fromBook && saved.split?.source === restored.source.trim()) {
+        if (fromBook && saved.split?.sourceHash === restored.sourceHash) {
             splitItems = saved.split.items;
             splitTried = new Set(saved.split.tried);
             splitRemaining = saved.split.remaining;

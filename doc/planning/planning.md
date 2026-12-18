@@ -30,10 +30,10 @@
 卷对话里点「规划后续卷」（或「下一步」提示的「规划后续卷」「细化第N卷」）
   要求：不是讨论对话、有卷号；重写没合并时拦下；没收卷只提醒不拦
   ending = endingOf(最近一章回复)               ← 新对话里拿不到，先取
-  doNewChat → bindBook → writeVolume({
+  doNewChat → bindBook(书, { 卷数据: {               ← 绑书和卷数据一起写、只存一次（1.27.2）
       role: 'discussion',
-      continuation: { kind: 'plan', title, lastVolume: 本卷号, lastChapter: 0, ending, planned: false } })
-  nameCurrentChat(kind: 'plan', volume: 本卷号 + 1)
+      continuation: { kind: 'plan', title, lastVolume: 本卷号, lastChapter: 0, ending, planned: false } } })
+  nameCurrentChat(kind: 'plan', volume: 本卷号 + 1, saved)
   outlineVolumeRough(书, 本卷号 + 1) 有值 → 提示用「细化分卷」；否则普通提示
 
 讨论对话里点（开书讨论 / 续写讨论 / 旧的规划讨论）
@@ -177,6 +177,8 @@ patch 模式：
 patch 模式下现有总纲是 `segmentedOutline`（带〔第N卷〕标记）；缺的资料写「（没有）」。
 
 ## 不变量与易错点
+
+- **「整理进总纲」弹窗（1.27.2）**：打开时不读书，第一次切到导入模式才读；导入框的分析和总纲对比框停手 300ms 再算（失焦、选完文件立刻算）。「起点」下拉改了只记 `fromDirty`，点「整理」时、写回时（和 `planned: true` 合成一次 `writeVolume`）、关弹窗兜底时才存 —— 以前每改一次都把整个对话上传一遍。
 
 - **写回前比对总纲**：`outlineBefore` 是整理时读到的条目正文，写回时不一致就整体报错，免得盖掉中间的手改。故事线同理（不一致只跳过故事线）。
 - **换模式清空预览**：讨论 / 导入两种模式切换时清掉结果，不然两边的结果会混着写回。

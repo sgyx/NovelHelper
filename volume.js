@@ -367,8 +367,17 @@ export function readVolume(context) {
 }
 
 export async function writeVolume(context, volume) {
-    context.updateChatMetadata({ [VOLUME_KEY]: volume });
+    context.updateChatMetadata({ [VOLUME_KEY]: withoutClosedJournal(volume) });
     await context.saveMetadata();
+}
+
+/**
+ * 收过卷的卷不再留撤销记录（作者 2026-12-18 定的）：它只给卷内「回退到第 N 章」用，而收卷后 rollback.js 直接拒绝卷内回退、
+ * 也没有入口把卷改回未收卷，重写本卷用的是快照。每章一条、存改前改后全文，一卷 0.4～1.2MB，这个卷对话以后每次保存都要带着上传。
+ * 放在写卷数据的出口统一清：收卷时清掉，以前收过卷的老卷对话下次写卷数据时也顺手清掉
+ */
+export function withoutClosedJournal(volume) {
+    return volume?.closed && Array.isArray(volume.journal) && volume.journal.length ? { ...volume, journal: [] } : volume;
 }
 
 /**

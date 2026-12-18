@@ -82,8 +82,26 @@ export async function deleteWorldInfo(name) {
 export const worldInfoCache = {
     set(name, data) {
         worldInfo.worldInfoCache?.set?.(name, data);
+        rememberWrite(name, data);
     },
 };
+
+// 插件刚写回服务器的整本书（所有写回入口写成功后都会调上面的 worldInfoCache.set，见 CLAUDE.md「世界书整本写回」）。
+// 面板刷新几秒内要读的正是刚写的这本时直接用它：弹窗存完书，事件触发一次刷新、关弹窗的 onSaved 又来一次，
+// 以前两次都去服务器整本下载刚写进去的内容。只留几秒：再久就可能是别的设备改过的，照旧问服务器
+const RECENT_MS = 3000;
+const recentWrites = new Map();
+function rememberWrite(name, data) {
+    const now = Date.now();
+    for (const [key, item] of recentWrites) if (now - item.at > RECENT_MS) recentWrites.delete(key);
+    if (name && data?.entries) recentWrites.set(name, { data, at: now });
+}
+
+/** 这本书几秒内刚由插件写回过就返回那份数据，否则 null */
+export function recentlyWritten(name, now = Date.now()) {
+    const item = recentWrites.get(name);
+    return item && now - item.at <= RECENT_MS ? item.data : null;
+}
 
 /**
  * 这个页面知道的世界书名单（酒馆前端的 world_names，打开页面、新建删除世界书时刷新），不发请求。
@@ -145,6 +163,31 @@ export async function doNewChat() {
     // 没有对应的斜杠命令可顶替
     if (typeof script.doNewChat !== 'function') throw missing('新开对话（开卷、规划、重写都要新开对话）');
     return script.doNewChat({ deleteCurrentChat: false });
+}
+
+/**
+ * 只在内存里隐藏 / 取消隐藏几段消息，不保存：和酒馆的 hideChatMessageRange 做同样的事（设 is_system、同步页面上那条消息的属性、
+ * 刷新滑动按钮），只是少了最后那次保存。酒馆原函数每调一次就把整个对话上传一遍：定稿隐藏旧版本和旧章是两三段、
+ * 回退时每章一段，章多的卷要传几十次。调用方把要隐藏的几段一起标好，再连同卷数据只 saveChat 一次。
+ * ranges：[[start, end], ...]，end 省略时等于 start。下标越界的跳过（和原函数一样）。
+ */
+export function markMessagesHidden(context, ranges, unhide = false) {
+    const chat = context?.chat ?? [];
+    const hide = !unhide;
+    for (const [start, end = start] of ranges) {
+        for (let id = start; id <= end; id++) {
+            const message = chat[id];
+            if (!message) continue;
+            message.is_system = hide;
+            globalThis.document?.querySelector?.(`.mes[mesid="${id}"]`)?.setAttribute('is_system', String(hide));
+        }
+    }
+    // 只影响滑动按钮的显示（最后一条被藏时），取不到就算了
+    try {
+        if (typeof script.refreshSwipeButtons === 'function') script.refreshSwipeButtons();
+    } catch {
+        // 忽略
+    }
 }
 
 /** 隐藏 / 取消隐藏一段消息（不再发给模型，聊天里仍可见）。原函数缺了就用酒馆自带的 /hide、/unhide 命令。 */

@@ -364,8 +364,8 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
             const next = activeChat(getContext());
             if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的重写对话。');
             opened = true;
-            await bindBook(getContext, next, work);
-            await writeVolume(getContext(), {
+            // 卷数据和绑书一起写、只存一次（见 bindBook 的 extra）
+            await bindBook(getContext, next, work, { [VOLUME_KEY]: {
                 ...emptyVolume(),
                 volume: k,
                 previousEnding: start.meta.ending ?? '',
@@ -375,8 +375,8 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
                 rewrite,
                 // 折扣沿用（同一个写作模型）；这一卷的旧样本作废，重写的章要重新记
                 lengthCalibration: pruneSamples(readCalibration(volume), firstBefore + 1),
-            });
-            const renameNote = await nameCurrentChat(getContext, { book, kind: 'rewrite', volume: k });
+            } });
+            const renameNote = await nameCurrentChat(getContext, { book, kind: 'rewrite', volume: k }, { saved: true });
             if (renameNote) notice(renameNote, 'warning');
             notice(`已开重写对话，绑定工作副本「${work}」。点「开卷排纲」开始重写第 ${k} 卷。`, 'success');
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);

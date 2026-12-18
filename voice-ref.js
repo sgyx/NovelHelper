@@ -51,11 +51,10 @@ function sentenceLengths(text) {
     return lengths;
 }
 
-/** 引号里的台词片段（不嵌套，配不上的开引号算到段尾） */
-function quotes(paragraph) {
+/** 引号里的台词片段（不嵌套，配不上的开引号算到段尾）。list 是这一段拆好的字（chars(paragraph)） */
+function quotes(list) {
     const found = [];
     let open = -1;
-    const list = chars(paragraph);
     list.forEach((char, index) => {
         if (open < 0 && QUOTE_OPEN.includes(char)) open = index;
         else if (open >= 0 && QUOTE_CLOSE.includes(char) && index > open) {
@@ -79,14 +78,18 @@ export function features(text) {
     let question = 0;
     let ellipsis = 0;
     for (const para of paras) {
-        const list = chars(para).filter(char => !/\s/.test(char));
-        total += list.length;
-        for (const char of list) {
+        // 这一段只拆一次字，数字数、找引号、取两段引号之间的叙述都用它。原来每两段引号之间都把整段重新拆一遍，
+        // 很少换行的 txt 一段就是几万字、几百句台词，参照统计成了平方级，手机上卡几秒
+        const all = chars(para);
+        for (let index = 0; index < all.length; index++) {
+            const char = all[index];
+            if (/\s/.test(char)) continue;
+            total += 1;
             if (char === '！' || char === '!') exclaim += 1;
             else if (char === '？' || char === '?') question += 1;
         }
         ellipsis += (para.match(/…+|\.{3,}/g) ?? []).length;
-        const found = quotes(para);
+        const found = quotes(all);
         for (const quote of found) {
             dialogue += chars(quote.text).length;
             lines += 1;
@@ -96,7 +99,7 @@ export function features(text) {
         }
         // 一句台词中间插了动作或「他说」：同一段里两段引号之间夹着不是空白的叙述
         for (let index = 1; index < found.length; index++) {
-            const between = chars(para).slice(found[index - 1].end + 1, found[index].start).join('').trim();
+            const between = all.slice(found[index - 1].end + 1, found[index].start).join('').trim();
             if (between && !/^[，,。]$/.test(between)) split += 1;
         }
         // 用「说 / 道」引出台词：引号前紧挨着「说：」「道，」，或者引号后接着「他说」「笑道」

@@ -197,3 +197,56 @@ describe('人物说话行', async () => {
         assert.equal(changes[0].content, '林舟，内门弟子。');
     });
 });
+
+// 1.27.2 提速前的 copiedSpans 原写法，留作对照：加了「相邻两字」预筛和样段缓存，结果必须一样
+describe('copiedSpans：和原写法一致', () => {
+    function oldCopiedSpans(voice, sources, min = COPY_MIN) {
+        const chars = [...String(voice ?? '').replace(/\s/g, '')];
+        const pool = sources.map(text => String(text ?? '').replace(/\s/g, '')).filter(Boolean);
+        if (!pool.length || chars.length < min) return [];
+        const spans = [];
+        let index = 0;
+        while (index + min <= chars.length) {
+            const seed = chars.slice(index, index + min).join('');
+            const hit = pool.find(text => text.includes(seed));
+            if (!hit) {
+                index += 1;
+                continue;
+            }
+            let end = index + min;
+            while (end < chars.length && hit.includes(chars.slice(index, end + 1).join(''))) end += 1;
+            const span = chars.slice(index, end).join('').replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '');
+            if ([...span].length >= min) spans.push(span);
+            index = end;
+        }
+        return spans;
+    }
+
+    test('随机文风和样段（小字表、重复多、扩展区汉字和孤立代理项），样段换来换去', () => {
+        let seed = 5;
+        const random = () => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            return seed / 2147483648;
+        };
+        const alphabet = ['城', '河', '冬', '慢', '。', '，', ' ', '\n', '𠀀', '\uD840', '\uDC00', '芦'];
+        const make = length => Array.from({ length }, () => alphabet[Math.floor(random() * alphabet.length)]).join('');
+        let sources = [make(80), make(40)];
+        for (let round = 0; round < 1500; round++) {
+            if (round % 7 === 0) sources = Array.from({ length: Math.floor(random() * 4) }, () => make(Math.floor(random() * 120)));
+            // 一半的文风从样段里抄一截，保证有命中
+            const copied = sources.length && random() < 0.5 ? sources[0].slice(Math.floor(random() * 20), 60) : '';
+            const voice = make(Math.floor(random() * 30)) + copied + make(Math.floor(random() * 30));
+            for (const min of [2, 4, COPY_MIN]) assert.deepEqual(copiedSpans(voice, sources, min), oldCopiedSpans(voice, sources, min), JSON.stringify([voice, sources, min]));
+        }
+    });
+
+    test('同一个数组里加了样段，不会用旧的', () => {
+        const sources = ['城外的河在入冬以后就慢了下来'];
+        const voice = '岸边的芦苇一层压着一层又一层，很好';
+        assert.deepEqual(copiedSpans(voice, sources), []);
+        sources.push('岸边的芦苇一层压着一层又一层');
+        assert.deepEqual(copiedSpans(voice, sources), ['岸边的芦苇一层压着一层又一层']);
+        sources[1] = '别的';
+        assert.deepEqual(copiedSpans(voice, sources), []);
+    });
+});

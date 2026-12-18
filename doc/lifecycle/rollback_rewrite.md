@@ -122,8 +122,8 @@ showRewriteDialog：循环 rewriteDialogFor(pick)，弹窗里换了卷号就关�
      rewrite = { source, volume: k, mode: 'keep'|'change', work, startSnapshot, targetEnd,
                  originalGoal, originalLast, originalChat, merged: false }
                （不在第 k 卷对话里开的：originalGoal = ''、originalChat = null、originalLast 可能为 null）
-     saveChat → doNewChat → bindBook(work)
-     writeVolume({ ...emptyVolume(), volume: k, previousEnding: start.meta.ending,
+     saveChat → doNewChat → bindBook(work, { 卷数据 })   ← 绑书和卷数据一起写、只存一次（1.27.2）
+     卷数据 = { ...emptyVolume(), volume: k, previousEnding: start.meta.ending,
                    startedThrough: source 或作者填的起始章号, archivedThrough: 同左, epoch, rewrite })
      失败且副本已建、对话没开成 → 删副本
 之后在重写对话里排纲、写章、定稿、收卷（收卷不存卷末快照）→ 「下一步」= 合并重写
@@ -200,6 +200,10 @@ showRewriteMergeDialog
 ## 数据格式
 
 ### 撤销记录（`volume.journal[]`，由 `finalize.js` 写）
+
+收卷后清空（1.27.2，作者定的）：只有卷内回退用它，而收卷后卷内回退被拒、也没有入口把卷改回未收卷，重写用快照。`volume.js` 的 `writeVolume` 写收过卷的卷数据时经 `withoutClosedJournal` 清掉，老卷对话下次写卷数据时也顺手清。
+
+回退的消息处理（1.27.2）：`rehide` 只在内存里标（`markMessagesHidden`），和卷数据、作废标记一起只 `saveChat` 一次；以前每章旧版本一段、每段保存一次，章多的卷一次回退传几十遍。写入顺序不变：世界书 → 旧对话的已回退标记（建分支前）→ 建分支 → 分支里的卷数据和隐藏。
 
 ```js
 { chapter: 12, at, archivedBefore: 9,           // 定稿前进度；一次定稿多章时 < chapter-1

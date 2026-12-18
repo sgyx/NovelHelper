@@ -76,6 +76,39 @@ function paragraphAround(text, pos, limit = EXCERPT_PARA) {
     return { start, end };
 }
 
+// 人名在原文里出现的位置（含互相重叠的），同一份原文按名字记住。
+// 加料每发一次请求都要在加料点之前找一遍这几个人名：几百万字的书每个名字从头 indexOf 到加料点，
+// 一处一处写、按意见重写时同样的扫描一遍遍重来。位置只和原文、名字有关，和加料点无关，记下来就行。
+// 只留一份原文的；换了书就清掉，弹窗关掉时 forgetExcerpts 放掉，不让整本原文一直占着内存
+let excerptCache = { text: null, names: new Map() };
+
+export function forgetExcerpts() {
+    excerptCache = { text: null, names: new Map() };
+}
+
+function positionsOf(text, name) {
+    if (excerptCache.text !== text) excerptCache = { text, names: new Map() };
+    let list = excerptCache.names.get(name);
+    if (!list) {
+        list = [];
+        for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) list.push(at);
+        excerptCache.names.set(name, list);
+    }
+    return list;
+}
+
+/** 和 source.indexOf(name, from) 一样（source 是全文的开头一截，长 limit）：from 之后第一处、整个名字落在 limit 之内 */
+function nextAt(positions, name, from, limit) {
+    let lo = 0;
+    let hi = positions.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (positions[mid] < from) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < positions.length && positions[lo] + name.length <= limit ? positions[lo] : -1;
+}
+
 /**
  * 前文里这几个人的原文摘录（按时间顺序），给模型认人物关系用：在 before 之前按名字找段落。
  * 挑法：每个名字第一次出场那段；几个名字同段出现的优先（两人之间的事才是加料要接的）；
@@ -84,11 +117,14 @@ function paragraphAround(text, pos, limit = EXCERPT_PARA) {
 export function nameExcerpts(text, sections, names, before, budget = EXCERPT_BUDGET) {
     const list = (names ?? []).filter(Boolean);
     if (!list.length || before <= 0) return [];
-    const source = String(text ?? '').slice(0, before);
+    const full = String(text ?? '');
+    const source = full.slice(0, before);
     const paras = new Map();
     const firsts = [];
     for (const name of list) {
-        let at = source.indexOf(name);
+        // 原来是 source.indexOf(name, …)；换成查记下的位置，结果一样（tests/spice.test.js 拿原写法对照）
+        const positions = positionsOf(full, name);
+        let at = nextAt(positions, name, 0, source.length);
         if (at >= 0) firsts.push(at);
         while (at >= 0) {
             const para = paragraphAround(source, at);
@@ -96,7 +132,7 @@ export function nameExcerpts(text, sections, names, before, budget = EXCERPT_BUD
             const entry = paras.get(key) ?? { ...para, names: new Set() };
             entry.names.add(name);
             paras.set(key, entry);
-            at = source.indexOf(name, para.end);
+            at = nextAt(positions, name, para.end, source.length);
         }
     }
     const all = [...paras.values()].sort((a, b) => a.start - b.start);

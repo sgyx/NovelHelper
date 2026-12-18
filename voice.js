@@ -193,16 +193,38 @@ export function sampleTexts(messages) {
     return texts;
 }
 
+// 样段去掉空白后的样子和「相邻两个字」表，整合弹窗里每敲一个字都要用，样段不变就不重算。
+// 按样段逐条比对（同一个字符串比较是常数时间）认是不是同一批，不按数组对象认：调用方往数组里加了样段也不会用错
+let preparedSources = null;
+function prepareSources(sources) {
+    if (preparedSources && preparedSources.sources.length === sources.length && preparedSources.sources.every((text, i) => text === sources[i])) return preparedSources;
+    const pool = sources.map(text => String(text ?? '').replace(/\s/g, '')).filter(Boolean);
+    // 全部样段里出现过的「相邻两个 UTF-16 码元」。片段要在某段样段里出现，它每一对相邻码元都必须在这张表里，
+    // 所以缺一对就肯定哪段都不包含，不用拿去逐段 includes（结果和逐段找一样，只是先排除掉绝大多数）
+    const pairs = new Set();
+    for (const text of pool) {
+        for (let i = 0; i + 1 < text.length; i++) pairs.add(text.charCodeAt(i) * 65536 + text.charCodeAt(i + 1));
+    }
+    preparedSources = { sources: [...sources], pool, pairs };
+    return preparedSources;
+}
+
 /** 文风里和样段连着 COPY_MIN 个字以上一样的片段（去掉空白比）。返回片段列表，按出现先后，不重复 */
 export function copiedSpans(voice, sources, min = COPY_MIN) {
     const chars = [...String(voice ?? '').replace(/\s/g, '')];
-    const pool = sources.map(text => String(text ?? '').replace(/\s/g, '')).filter(Boolean);
+    const { pool, pairs } = prepareSources(sources);
     if (!pool.length || chars.length < min) return [];
+    const mayBeIn = seed => {
+        for (let i = 0; i + 1 < seed.length; i++) {
+            if (!pairs.has(seed.charCodeAt(i) * 65536 + seed.charCodeAt(i + 1))) return false;
+        }
+        return true;
+    };
     const spans = [];
     let index = 0;
     while (index + min <= chars.length) {
         const seed = chars.slice(index, index + min).join('');
-        const hit = pool.find(text => text.includes(seed));
+        const hit = mayBeIn(seed) ? pool.find(text => text.includes(seed)) : undefined;
         if (!hit) {
             index += 1;
             continue;

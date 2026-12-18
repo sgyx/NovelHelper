@@ -1,5 +1,5 @@
 import { installWheelPassThrough } from './wheel.js';
-import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, hideChatMessageRange, hostName, loadWorldInfo, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
+import { doNewChat, METADATA_KEY, assignLorebookToChat, compatibilityProblems, createWorldInfoEntry, hideChatMessageRange, hostName, loadWorldInfo, markMessagesHidden, recentlyWritten, selectedWorldInfo, setWIOriginalDataValue } from './st-api.js';
 import {
     STATE_TITLE, activeBook, activeChat, assertNovelBook, assertSameChat, chapterFromHeading, findState, readBook, readSourceBook, sourceBookProblem,
 } from './world-state.js';
@@ -40,7 +40,7 @@ import { showThreadsDialog } from './threads-dialog.js';
 import { baseBookName } from './backup-data.js';
 import { cardWords, compressPrompt, countChars, expandPrompt, lengthCheck, wordRange } from './wordcount.js';
 import {
-    DISCARDED_FLAG, INJECT_KEY, SCAN_INJECT_KEY, VOICE_INJECT_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withChapterHeading, withLengthSamples, writeVolume,
+    DISCARDED_FLAG, INJECT_KEY, SCAN_INJECT_KEY, VOICE_INJECT_KEY, VOLUME_KEY, applyInjection, chapterLabel, chapterTexts, emptyVolume, leadingChapter, nextCard, progressThrough, readVolume, replanPrompt, setThreads, setWriteRules, unfinalized, withChapterHeading, withLengthSamples, writeVolume,
 } from './volume.js';
 import { activeFactor, needsRewrite, raiseFactor, readCalibration, toldWords } from './length-calibration.js';
 import { snapshotName, strayBookLabel, supersededBy, volumeEndLabel, volumeEndNumbers } from './history.js';
@@ -607,8 +607,9 @@ async function refreshStatusOnce({ readState, hint = null }) {
     // 切对话时会连发几次刷新，只让最后一次的结果落到界面上。
     const token = ++statusToken;
     // 事件带来的数据只认整本（entries 是对象且不空）；空书照旧走 readBook，由它分清「不存在」和「本来就空」
-    const hinted = name => hint && hint.name === name && hint.data?.entries && typeof hint.data.entries === 'object'
-        && !Array.isArray(hint.data.entries) && Object.keys(hint.data.entries).length > 0;
+    const wholeBook = data => Boolean(data?.entries && typeof data.entries === 'object' && !Array.isArray(data.entries) && Object.keys(data.entries).length > 0);
+    // 插件几秒内刚写回的这本（recentlyWritten）也算：存完书后事件刷新一次、弹窗 onSaved 又刷新一次，第二次不用再下载
+    const fresh = name => (hint && hint.name === name && wholeBook(hint.data) ? hint.data : wholeBook(recentlyWritten(name)) ? recentlyWritten(name) : null);
     let context;
     let book;
     try {
@@ -705,7 +706,7 @@ async function refreshStatusOnce({ readState, hint = null }) {
     let planText = null;
     const warning = await strayWarning(book);
     try {
-        const read = name => (hinted(name) ? hint.data : readBook(context, name));
+        const read = name => fresh(name) ?? readBook(context, name);
         const data = await read(book.name);
         bookRules = await readBookRules(context, rulesBook, book.name, data, read);
         if (boundBook && book.name === boundBook) threadList = readThreads(data);
@@ -864,17 +865,18 @@ async function rewriteShortChapter(card, index) {
         const calibration = readCalibration(volume);
         const factor = raiseFactor(calibration.factor);
         const next = { ...volume, lengthCalibration: { ...calibration, factor } };
-        await writeVolume(context, next);
+        // 卷数据、作废标记、隐藏都先改内存，最后只存一次整个对话（以前连着存三次）
+        context.updateChatMetadata({ [VOLUME_KEY]: next });
         applyInjection(context, next);
         const message = context.chat[index];
-        if (message && !message.is_user && leadingChapter(messageText(context, message)) === card.number) {
+        if (message && !message.is_user && leadingChapter(messageText(context, message, index)) === card.number) {
             // 紧挨着的那条写本章指令一起藏：留着的话下次发送时模型会看到两条一样的指令
             const start = context.chat[index - 1]?.is_user ? index - 1 : index;
             const flag = { at: new Date().toISOString(), reason: 'length' };
             for (let i = start; i <= index; i++) context.chat[i].extra = { ...(context.chat[i].extra ?? {}), [DISCARDED_FLAG]: flag };
-            await context.saveChat();
-            await hideChatMessageRange(start, index, false);
+            markMessagesHidden(context, [[start, index]]);
         }
+        await context.saveChat();
         await insertMain(chapterInstruction(next, card));
         notice(`字数比例已从 ${Math.round(calibration.factor * 100)}% 调到 ${Math.round(factor * 100)}%，短的那一版已隐藏，重写第 ${card.number} 章的指令已插进输入框，发送后会写出新的一版。`, 'success');
     } catch (error) {
@@ -1579,12 +1581,12 @@ async function openVolumeChat({ first, continuation = false, light = false }) {
         const next = activeChat(getContext());
         if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的卷对话。');
         opened = true;
-        await bindBook(getContext, next, target.name);
         // 新卷对话只继承卷号（+1），大纲和进度从零开始；读不到上一卷卷号就留空让用户填。
         // 续写卷：进度从原作最后一章算起，下一章就是原作之后的那一章；结尾原文用原作的。
-        // 轻量模式换对话：章号接着往下数，进度和整理进度都从上一段末尾算起
+        // 轻量模式换对话：章号接着往下数，进度和整理进度都从上一段末尾算起。
+        // 卷数据和绑书一起写、只存一次（见 bindBook 的 extra）
         const carried = light ? previous.archivedThrough : origin?.lastChapter ?? 0;
-        await writeVolume(getContext(), {
+        await bindBook(getContext, next, target.name, { [VOLUME_KEY]: {
             ...emptyVolume(),
             epoch: bookRegistry(getContext(), target.name).epoch,
             volume: volumeNumber,
@@ -1595,9 +1597,9 @@ async function openVolumeChat({ first, continuation = false, light = false }) {
             light,
             // 字数校准跟着书走：同一个写作模型，上一卷摸出来的折扣下一卷接着用，不用从头再超几章
             lengthCalibration: previous.lengthCalibration,
-        });
-        // 改名放最后：对话 id 会变
-        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: light ? 'segment' : 'volume', volume: volumeNumber });
+        } });
+        // 改名放最后：对话 id 会变。上面刚整个存过，改名不用再存一遍
+        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: light ? 'segment' : 'volume', volume: volumeNumber }, { saved: true });
         if (renameNote) notice(renameNote, 'warning');
         if (light) {
             notice(`已开第 ${volumeNumber} 段，接着第 ${carried} 章往下写。下一步：排一批。`, 'success');
@@ -1665,14 +1667,13 @@ function openVoiceChat({ kind = 'define', after = null } = {}) {
         await doNewChat();
         const next = activeChat(getContext());
         if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的文风对话。');
-        await bindBook(getContext, next, book);
-        await writeVolume(getContext(), {
+        await bindBook(getContext, next, book, { [VOLUME_KEY]: {
             ...emptyVolume(),
             role: 'discussion',
             epoch: bookRegistry(getContext(), book).epoch,
             styleChat: { book, kind, from: { chatId: target.chatId, volume: Number.isInteger(current.volume) ? current.volume : null }, refs: [] },
-        });
-        const renameNote = await nameCurrentChat(getContext, { book, kind: kind === 'calibrate' ? 'voiceCalibrate' : 'voice' });
+        } });
+        const renameNote = await nameCurrentChat(getContext, { book, kind: kind === 'calibrate' ? 'voiceCalibrate' : 'voice' }, { saved: true });
         if (renameNote) notice(renameNote, 'warning');
         if (after) await after(book);
         notice(kind === 'calibrate'
@@ -1785,15 +1786,14 @@ function openPlanNext() {
         await doNewChat();
         const next = activeChat(getContext());
         if (next.avatar !== target.avatar || next.chatId === target.chatId) throw new Error('酒馆未能打开新的规划对话。');
-        await bindBook(getContext, next, target.name);
         // 和续写讨论对话同一个结构：讨论 → 整理进总纲（planned）→ 开新卷（卷号 lastVolume + 1，带上结尾原文）
-        await writeVolume(getContext(), {
+        await bindBook(getContext, next, target.name, { [VOLUME_KEY]: {
             ...emptyVolume(),
             role: 'discussion',
             epoch: bookRegistry(getContext(), target.name).epoch,
             continuation: { kind: 'plan', title: target.name, lastVolume: previous.volume, lastChapter: 0, lastChapterTitle: '', ending, planned: false },
-        });
-        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'plan', volume: previous.volume + 1 });
+        } });
+        const renameNote = await nameCurrentChat(getContext, { book: target.name, kind: 'plan', volume: previous.volume + 1 }, { saved: true });
         if (renameNote) notice(renameNote, 'warning');
         // 下一卷还只是粗纲的话，提示用「细化分卷」（读不到总纲就按普通规划提示）
         let rough = null;

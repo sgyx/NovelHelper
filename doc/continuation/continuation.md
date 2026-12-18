@@ -338,6 +338,8 @@ content = `OUTLINE_PREFIX` + 整理结果；`comment = 全书总纲`、`key = ['
 
 ## 不变量与易错点
 
+- **性能（1.27.2）**：「查看各段结果」的摘要行只用进度里的字段，`<details>` 第一次展开时才从 IndexedDB 读内容，每跑完一段只更新那一行（以前每段都把全部段读一遍、重建显示，九十段一轮约四千次读）；展开过的行保持展开、内容按最新结果重读。`material()` 只留最后一段的档案（调用方只用它）。
+
 - **`CHUNK_INSTRUCTIONS` 第四栏标题必须含「伏笔」二字**：`doubtsOf` 靠它判断档案有没有被截断。改栏名会让每一段都被判可疑。（`tests/chunking.test.js`「三条可疑检查」）
 - **`MARK_OUTLINE` / `MARK_ARCHIVE` 同时出现在提示词、`format`、`markers` 和 `splitReply` 里**：`markers` 传给 `runTask` 是为了让文本清理在标记被正则吃掉时退回基础清理结果（`textfilter.js` 的 `filterOutput`）。改标记要四处一起改。
 - **IndexedDB 键前缀**：`unfinishedJobs` 按 `cj:` 扫、`clearChunks` 按 `cc:<hash>:` 删。原作加料（1.22.0 重做，`spice-dialog.js`）在同一个 localforage 实例里用 `pj:` / `pt:`；1.14–1.20 的旧加料用过 `sj:` / `st:`，旧数据可能还留在浏览器里。新增前缀不能和这几个撞。

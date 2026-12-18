@@ -114,7 +114,7 @@
 - `readDraft`：必须是对象且 `manuscript` 是非空字符串。
 - `draftUsable(draft, book, oldState)`：同一本书 **且** 生成草稿时的旧剧情状态与现在的逐字相同。期间定稿过别的章、恢复过历史版本、回退过，
   旧状态就变了，草稿里的新状态是在过期基础上算的，不能用。
-- 写回成功后 `finalize.js` 直接 `updateChatMetadata({ [DRAFT_KEY]: null })`，和本卷数据一起保存一次（每次 `saveMetadata` 都上传整个聊天，手机上慢）。
+- 写回成功后 `finalize.js` 的 `writeFinalize` 把清草稿、本卷数据、隐藏旧版本和旧章（`markMessagesHidden`）全部先改内存，最后只 `saveChat` 一次（1.27.2；以前进度一次、每段隐藏各一次）。到保存之前都是同步代码，对话不会被切走；保存失败只记进报告，不再抛错。
   `clearDraft` 目前只有单测在调。
 
 ## 不变量与易错点

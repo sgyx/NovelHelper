@@ -100,6 +100,25 @@ export function messageText(context, message, at = null) {
     return chapterReplyText(text, asked.text, () => previousChapter(context, asked.index));
 }
 
+/**
+ * 一次操作里反复取消息正文时用：每条消息只清理一次，下标一次算好。
+ * 定稿、回退、审稿要按章各扫一遍对话（draftRangeFor 每章一次、hideEndFor、字数样本、衔接资料），
+ * 以前每扫一遍都把每条消息重新过一遍正文清理（酒馆正则、思考标签、去 HTML），还要 indexOf 找下标，章多的卷是几十遍。
+ * 只在一次操作内用、用完就扔：作者改了正则或消息之后，下一次操作重新建，不会读到旧结果。
+ * 消息正文跟隐藏与否（is_system）无关，所以操作中途打隐藏标记不影响缓存
+ */
+export function textReader(context) {
+    const chat = context.chat ?? [];
+    const positions = new Map(chat.map((message, index) => [message, index]));
+    const memo = new Map();
+    return message => {
+        if (memo.has(message)) return memo.get(message);
+        const text = messageText(context, message, positions.get(message) ?? null);
+        memo.set(message, text);
+        return text;
+    };
+}
+
 const userText = message => cleanModelOutput(String(message?.mes ?? ''), []);
 const visibleText = (context, message) => stripTail(pipeline(context, message?.mes, { fresh: false }));
 

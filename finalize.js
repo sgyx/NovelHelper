@@ -3,7 +3,7 @@
 // 2. 人物与设定条目的改写和新建（lore 任务，和 1 并行发出）
 // 3. 写回前把旧剧情状态存一份快照，可回滚
 // 4. 写回后隐藏更早的章节，只留最近几章
-import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache, hideChatMessageRange } from './st-api.js';
+import { createWorldInfoEntry, setWIOriginalDataValue, worldInfoCache, markMessagesHidden } from './st-api.js';
 import {
     STATE_TITLE, archiveInstructions, assertSameChat, findState, formatState, readBook, splitArchive, updateState, worldRequest,
 } from './world-state.js';
@@ -12,8 +12,8 @@ import {
 } from './lore.js';
 import { runTask, findProfile } from './llm.js';
 import { getLimit, getRoute, lengthCalibrationOn } from './settings.js';
-import { STATE_HISTORY, batchSummaries, chapterNumberIn, isDiscarded, leadingChapter, readVolume, withLengthSamples, writeVolume } from './volume.js';
-import { messageText } from './textfilter.js';
+import { STATE_HISTORY, VOLUME_KEY, batchSummaries, chapterNumberIn, isDiscarded, leadingChapter, readVolume, withLengthSamples, writeVolume } from './volume.js';
+import { messageText, textReader } from './textfilter.js';
 import { cardWords, countChars, lengthCheck } from './wordcount.js';
 import { journalRecord } from './history.js';
 import { EVIDENCE_LABELS, checkEvidence, normalizeForMatch, parseChangeBasis, quoteFound } from './evidence.js';
@@ -199,7 +199,7 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
         journal: record ? [...volume.journal, record] : volume.journal,
     };
     // 字数校准：定稿的这一章（一批）记下初稿字数，下一章写作时的折扣按它调。纯计算、不会抛错，放在写世界书之前也安全
-    const next = number === null ? advanced : withLengthSamples(advanced, live.chat, batch ? batch.from : number, number, message => messageText(live, message), lengthCalibrationOn(live));
+    const next = number === null ? advanced : withLengthSamples(advanced, live.chat, batch ? batch.from : number, number, textReader(live), lengthCalibrationOn(live));
 
     await saveBook(context, target.name, current);
 
@@ -216,42 +216,41 @@ export async function writeFinalize(getContext, { target, original, oldState, ch
         report.push(`对话已切换，本卷进度没记上（世界书里已是第 ${number ?? '?'} 章定稿后的状态）。回到这个对话后，在「本卷大纲」里把「已定稿至」改成第 ${next.archivedThrough} 章`);
         return { report, skipped: lore.skipped, applied: lore.applied, volumeSaved, warning: true };
     }
-    try {
-        // 草稿和本卷数据一起改、一次保存：每次 saveMetadata 都要把整个聊天上传一遍，手机上很慢
-        after.updateChatMetadata({ [DRAFT_KEY]: null });
-        await writeVolume(after, next);
-        volumeSaved = true;
-    } catch (error) {
-        report.push(`本卷进度未更新：${error.message}。回到「本卷大纲」里把「已定稿至」改成第 ${next.archivedThrough} 章`);
-    }
-
+    // 草稿清掉、本卷数据、隐藏旧版本和旧章，全部先在内存里改好，最后只保存一次整个对话。
+    // 以前进度一次、每段隐藏各一次，一章定稿要把整个卷对话（几 MB）上传两三次，一次定稿几章时更多。
+    // 下面到保存之前都是同步代码，对话不会在中间被切走（隐藏作用于当前对话，上面刚核对过）
+    after.updateChatMetadata({ [DRAFT_KEY]: null, [VOLUME_KEY]: next });
+    const hideNotes = [];
     // 只在大纲已保存时隐藏：否则排纲那条回复也会被藏掉，而它此时还没有被注入。
     if (hide && number !== null) {
         try {
+            // 每章找旧版本、找要藏到哪都要扫整个对话：正文只清理一次
+            const textOf = textReader(after);
             const ranges = [];
             // 隐藏只是给消息打标记、不删，下标不变，几章挨个处理不会互相错位
             for (let chapter = batch ? batch.from : number; chapter <= number; chapter++) {
-                const drafts = draftRangeFor(after.chat, chapter, message => messageText(after, message));
+                const drafts = draftRangeFor(after.chat, chapter, textOf);
                 if (drafts) ranges.push({ range: drafts, note: `已隐藏第 ${chapter} 章的旧版本` });
             }
             if (!next.cards.length) {
                 report.push('本卷大纲未保存，暂不隐藏旧章节');
             } else {
-                const end = hideEndFor(after.chat, number - keepChapters + 1, message => messageText(after, message));
+                const end = hideEndFor(after.chat, number - keepChapters + 1, textOf);
                 if (end >= 0) ranges.push({ range: [0, end], note: `已隐藏第 ${number - keepChapters} 章及之前的消息` });
             }
-            for (const { range, note } of ranges) {
-                // hideChatMessageRange 作用于当前对话：每次之前都确认没切走，切走了宁可不藏
-                if (!sameChat(target, getContext())) {
-                    report.push('对话已切换，旧章节没有隐藏');
-                    break;
-                }
-                await hideChatMessageRange(range[0], range[1], false);
-                report.push(note);
-            }
+            markMessagesHidden(after, ranges.map(item => item.range));
+            hideNotes.push(...ranges.map(item => item.note));
         } catch (error) {
             report.push(`隐藏旧章节失败：${error.message}`);
         }
+    }
+    try {
+        await after.saveChat();
+        volumeSaved = true;
+        report.push(...hideNotes);
+    } catch (error) {
+        // 内存里已经改好，下一次保存对话时会一起写下去；这次先按没存上告诉作者
+        report.push(`本卷进度未保存：${error.message}。回到「本卷大纲」里把「已定稿至」改成第 ${next.archivedThrough} 章`);
     }
     return { report, skipped: lore.skipped, applied: lore.applied, volumeSaved, warning: !volumeSaved || report.some(line => line.startsWith('隐藏旧章节失败')) };
 }

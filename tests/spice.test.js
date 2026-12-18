@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
     bookSections, sectionAt, parsePatches, cleanAnchor, locate, paragraphStyle, editFor, resolvePatches, applyEdits, changeList, spicedFileName,
     wholeLimit, LARGE_REPLACE, WHOLE_DEFAULT, rangeOf, rangeRequest, spotRequest, spotPatch, locateIn, itemEdits, rangeText, changesText,
-    SPOT_INSTRUCTIONS, SPICE_INSTRUCTIONS,
+    SPOT_INSTRUCTIONS, SPICE_INSTRUCTIONS, nameExcerpts, forgetExcerpts,
 } from '../spice.js';
 import { cutChoices } from '../chunking.js';
 
@@ -267,5 +267,95 @@ describe('导出', () => {
         assert.match(changes, /共 1 处/);
         assert.match(changes, /第 1 处 · 第5章 风起/);
         assert.match(changes, /新的一段。/);
+    });
+});
+
+// 1.27.2：nameExcerpts 改成查记下的人名位置，拿原写法逐项对照
+describe('nameExcerpts：和原写法一致', () => {
+    const EXCERPT_PARA = 320;
+    function paragraphAround(text, pos, limit = EXCERPT_PARA) {
+        let start = text.lastIndexOf('\n', pos - 1) + 1;
+        let end = text.indexOf('\n', pos);
+        if (end < 0) end = text.length;
+        if (end - start > limit) {
+            start = Math.max(start, pos - Math.floor(limit / 2));
+            end = Math.min(end, start + limit);
+        }
+        return { start, end };
+    }
+    function oldNameExcerpts(text, sections, names, before, budget = 8000) {
+        const list = (names ?? []).filter(Boolean);
+        if (!list.length || before <= 0) return [];
+        const source = String(text ?? '').slice(0, before);
+        const paras = new Map();
+        const firsts = [];
+        for (const name of list) {
+            let at = source.indexOf(name);
+            if (at >= 0) firsts.push(at);
+            while (at >= 0) {
+                const para = paragraphAround(source, at);
+                const key = para.start;
+                const entry = paras.get(key) ?? { ...para, names: new Set() };
+                entry.names.add(name);
+                paras.set(key, entry);
+                at = source.indexOf(name, para.end);
+            }
+        }
+        const all = [...paras.values()].sort((a, b) => a.start - b.start);
+        if (!all.length) return [];
+        const together = list.length > 1 ? all.filter(para => para.names.size > 1) : all;
+        const pool = together.length ? together : all;
+        const picked = new Map();
+        let used = 0;
+        const take = para => {
+            if (picked.has(para.start)) return true;
+            const size = para.end - para.start;
+            if (used + size > budget) return false;
+            picked.set(para.start, para);
+            used += size;
+            return true;
+        };
+        for (const pos of firsts) {
+            const para = all.find(item => item.start <= pos && pos < item.end);
+            if (para) take(para);
+        }
+        for (let i = pool.length - 1; i >= 0 && used < budget * 0.6; i--) take(pool[i]);
+        const rest = pool.filter(para => !picked.has(para.start));
+        const slots = Math.max(1, Math.floor((budget - used) / EXCERPT_PARA));
+        const step = rest.length / slots;
+        for (let i = 0; i < slots && i * step < rest.length; i++) take(rest[Math.floor(i * step)]);
+        return [...picked.values()].sort((a, b) => a.start - b.start).map(para => ({
+            section: sectionAt(sections, para.start)?.title ?? '',
+            text: source.slice(para.start, para.end).trim(),
+        }));
+    }
+
+    test('随机原文、人名（互相重叠、名字跨过加料点）、加料点、预算', () => {
+        let seed = 3;
+        const random = () => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            return seed / 2147483648;
+        };
+        const pieces = ['林风', '苏晴', '林', '风风', '说了几句话。', '\n', '　　', '山道上，', '第一章 起\n', 'x'.repeat(400), '林风林风'];
+        for (let round = 0; round < 600; round++) {
+            const text = Array.from({ length: Math.floor(random() * 80) }, () => pieces[Math.floor(random() * pieces.length)]).join('');
+            const sections = bookSections(text);
+            const names = [['林风'], ['林风', '苏晴'], ['风风', '林'], ['林风', '', '苏晴', '风']][round % 4];
+            // 同一份原文连着问好几个加料点（走缓存），偶尔换书
+            if (round % 5 === 0) forgetExcerpts();
+            for (const before of [0, -3, Math.floor(random() * text.length), text.length, text.length + 50, Math.floor(random() * text.length) + 0.5]) {
+                for (const budget of [8000, 700, 100]) {
+                    assert.deepEqual(nameExcerpts(text, sections, names, before, budget), oldNameExcerpts(text, sections, names, before, budget), JSON.stringify([text, names, before, budget]));
+                }
+            }
+        }
+    });
+
+    test('换了书不会用上一本的位置', () => {
+        const a = '林风来了。\n苏晴也来了。\n林风和苏晴说话。\n';
+        const b = '没有这两个人。\n林风只在这里。\n';
+        for (const text of [a, b, a, `${b}`]) {
+            assert.deepEqual(nameExcerpts(text, bookSections(text), ['林风', '苏晴'], text.length), oldNameExcerpts(text, bookSections(text), ['林风', '苏晴'], text.length));
+        }
     });
 });
