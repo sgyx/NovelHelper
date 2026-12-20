@@ -20,6 +20,7 @@
 | `clean.js` | `cleanModelOutput`：思考标签、HTML 注释、`<content>` 外壳 |
 | `json-repair.js` | `readJson` / `readPartialJson` / `repairJson` / `jsonFailure` / `TRUNCATED_JSON` |
 | `raw-output.js` | 弹窗里的「查看模型原始输出」`rawOutputBox` |
+| `blank-reply.js` | 正文在对话里显示为空时判断原因并弹提示（`watchBlankReplies`） |
 | `endmark.js` | `END_MARK = '【完】'`、`findMark`、`takeEnd`：按标记拆段的任务怎么判截断 |
 | `usage.js` / `usage-data.js` | 用量记录与汇总 |
 
@@ -183,6 +184,20 @@
 `onRaw` 拿的是去思考、过正则之前的原文。加了它的弹窗：整理进总纲、收卷、新建世界书（三个框：整理定案和落修改、生成条目、拆分秘密）、续写转世界书和只借设定、轻量整理和升级、回退、重写的倒推、故事线 AI 整理、体检文风整理、查原文。
 定稿（`finalize.js` 的 `data-raw`）和审稿（`review.js`）早就有自己的一份，没换。新加调模型再解析结果的弹窗，照这个加上。
 
+### 正文回复显示为空（`blank-reply.js`，1.28.1）
+
+正文是酒馆自己生成的，`onRaw` 管不到，作者常见的是「接口监控里有数据、对话里空白」。`watchBlankReplies` 在最后一条回复画完（`CHARACTER_MESSAGE_RENDERED`）后读页面上 `.mes_text` 的文字，空的就用 `blankReplyReason` 按酒馆存下的东西分五种，`blankReplyNotice` 给各自的办法：
+
+| 原因 | 怎么认 | 办法 |
+|------|------|------|
+| `regex` | 原文有字，过「仅显示」正则（`hiddenByDisplayRegex`，`isMarkdown: true, depth: 0`）后空了 | 重新生成；常这样去查正则 |
+| `html` | 原文有字，正则没藏光，页面还是空 | 没收尾的 HTML 标签或注释，点编辑删掉 |
+| `parsed` | 原文空，思考块 `reasoning_type` 是 `parsed` | 核对「高级格式 → 推理」前后缀，调大长度 |
+| `thinking` | 原文空，思考块来自接口 | 调大最大回复长度 |
+| `empty` | 原文和思考都空 | 关流式试试；开着「去掉不完整的句子」时提这个开关 |
+
+读不到页面（找不到 `.mes_text`）时只按原文判断，原文有字就不报，免得误报。只在绑了书或有卷数据的对话里查；作者点停止、首条消息、非最后一条不查；同一条只提示一次。只提示、不改消息。
+
 ### 截断判断（`endmark.js`）
 
 接口不告诉插件 `finish_reason`。JSON 任务被截断会报 `TRUNCATED_JSON`（见上一节）；但按标记拆段的文本任务被截断时只是最后一段悄悄变短。
@@ -217,6 +232,7 @@
 - `tests/clean.test.js`：`cleanModelOutput`、`stripHtml`、无正则引擎时的 `messageText` / `tailText` / `filterOutput` / `latestChapterReply`。
 - `tests/prompt-extras.test.js`：id 唯一、两种拼接位置、读写与清空、旧设置兼容。
 - `tests/markers.test.js`、`tests/parser-edges.test.js`：`takeEnd`、`findMark` 优先行首。
+- `tests/blank-reply.test.js`：五种原因、读不到页面不误报、提示文字、事件接线的过滤。
 - `tests/usage-data.test.js`：累加、分隔符替换、补回复字数、裁剪、范围、汇总。
 
 ## 改动时要同步

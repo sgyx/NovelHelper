@@ -1,6 +1,6 @@
 # 与酒馆（SillyTavern）的集成
 
-> 类别：architecture · 更新：2026-12-18 · 状态：已实现
+> 类别：architecture · 更新：2026-12-20 · 状态：已实现
 
 扩展完全跑在酒馆前端里，没有自己的后端：世界书、对话、设置都存在酒馆服务器上，模型请求也走酒馆。
 它用到的酒馆能力分三层：稳定的 `getContext()`、酒馆内部模块里的函数、酒馆后端的 HTTP 接口。
@@ -39,7 +39,7 @@
     └─ #leftSendForm 里加「定稿归档」图标按钮 #novel-workflow-archive-button
 ```
 
-### 事件钩子（全部在 `index.js` 的 `mount` 和 `usage.js` / `autopilot.js` 里注册）
+### 事件钩子（全部在 `index.js` 的 `mount` 和 `usage.js` / `autopilot.js` / `blank-reply.js` 里注册）
 
 | 事件 | 做什么 |
 |------|------|
@@ -50,6 +50,7 @@
 | `GENERATION_STARTED`（非 dryRun）→ `CHAT_COMPLETION_PROMPT_READY` | 正式生成的那一次请求组好后，用 `ensureInjections` 补回被丢掉的底稿 / 原书设定 |
 | `GENERATION_ENDED`、`GENERATION_STOPPED` | 清掉上面的「正式生成中」标记 |
 | `CHAT_COMPLETION_SETTINGS_READY` + `MESSAGE_RECEIVED` | `usage.js` 记正文请求的发送字数、回复字数 |
+| `CHARACTER_MESSAGE_RENDERED`（`blank-reply.js`，1.28.1） | 最后一条回复画到页面上后，页面上是空的就按消息原文、思考块（`extra.reasoning` / `reasoning_type`）、「仅显示」正则（`textfilter.js` 的 `hiddenByDisplayRegex`）判断原因弹提示。用这个事件而不是 `MESSAGE_RECEIVED`：酒馆按标签拆思考块挂在 `MESSAGE_RECEIVED` 上，拆完、画完才发这个，流式和非流式都一样。同文件另听 `GENERATION_STARTED` / `GENERATION_STOPPED`：作者点了停止的不提示 |
 | `GENERATION_STOPPED`（`autopilot.js`） | 自动写作期间作者点了酒馆停止键 → 判为被打断 |
 | `CHAT_CHANGED`（`autopilot.js`） | 自动写作运行中切到了别的对话 → 停止（`SWITCH_STOP`） |
 
@@ -227,6 +228,7 @@ Chat Completion 把 IN_PROMPT 注入挂在 Main Prompt 旁边；预设的提示�
 - `tests/st-api.test.js` 另有 `hostName` 的识别。
 - `tests/prompt-guard.test.js`：已有不补、缺了插在系统消息之后、两段合并、多模态和宏替换下也认得。
 - `tests/chatname-draft.test.js`：默认名识别、各类对话命名、重名加序号。
+- `tests/blank-reply.test.js`：空回复五种原因的判断、读不到页面时不误报、只在开着「去掉不完整的句子」时提这个开关；事件接线跳过作者点停止、非最后一条、首条消息、非插件对话，同一条只提示一次。
 
 ## 改动时要同步
 

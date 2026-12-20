@@ -13,7 +13,8 @@ import { describeMainModel } from './route-picker.js';
 import { showFinalizeDialog } from './finalize.js';
 import { showClosingDialog } from './closing.js';
 import { endingOf, toChineseNumber } from './volume-close.js';
-import { latestChapterReply, loadRegexEngine, messageText } from './textfilter.js';
+import { hiddenByDisplayRegex, latestChapterReply, loadRegexEngine, messageText } from './textfilter.js';
+import { watchBlankReplies } from './blank-reply.js';
 import { isChapterInstruction, withTailHook } from './archive-tail.js';
 import { showNewBookDialog } from './newbook.js';
 import { showReviewDialog } from './review.js';
@@ -2056,6 +2057,12 @@ function mount() {
             });
         }
         watchMainUsage(getContext);
+        // 对话里的回复显示为空时说明原因。只管插件的对话（绑了书，或有卷数据的讨论 / 开书对话），别的角色扮演对话不打扰
+        watchBlankReplies(getContext, {
+            shouldCheck: context => !!(context.chatMetadata?.[METADATA_KEY] || context.chatMetadata?.[VOLUME_KEY]),
+            hiddenByRegex: hiddenByDisplayRegex,
+            notify: message => globalThis.toastr?.warning?.(message, '小说写作助手', { escapeHtml: true, timeOut: 20000, extendedTimeOut: 10000 }),
+        });
         const messageEvents = [eventTypes.MESSAGE_RECEIVED, eventTypes.MESSAGE_EDITED, eventTypes.MESSAGE_DELETED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED];
         for (const type of messageEvents) {
             if (type) eventSource.on(type, refreshLightSoon);

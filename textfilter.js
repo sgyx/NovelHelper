@@ -48,6 +48,20 @@ function applyRegex(text, options) {
     }
 }
 
+/**
+ * 消息原文按酒馆页面上的口径过一遍「仅显示」正则后是不是空了（blank-reply.js 用来区分「正则藏光」和「HTML 吞了」）。
+ * 不看插件自己的「用酒馆正则」开关：要回答的是酒馆页面为什么空，页面上的正则开没开只看酒馆。
+ * depth 传 0：只查最后一条回复，酒馆画它时用的也是 0，带深度限制的脚本才能和页面一致。
+ */
+export function hiddenByDisplayRegex(context, text) {
+    if (!engine || context.extensionSettings?.disabledExtensions?.includes('regex')) return false;
+    try {
+        return !String(engine.getRegexedString(String(text ?? ''), engine.regex_placement.AI_OUTPUT, { isMarkdown: true, depth: 0 }) ?? '').trim();
+    } catch {
+        return false;
+    }
+}
+
 // 仅显示的正则常把状态栏换成一整块 HTML 卡片。块级元素整块去掉（连同里面的数值），
 // 剩下的标签只去标签留文字。只认 ASCII 标签名：小说里「<系统提示>」这类中文尖括号是正文，不能删。
 // 块内容里不许再出现同名开始标签：每轮只去最里层的块，外层下一轮再去。
