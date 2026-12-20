@@ -5,7 +5,7 @@
 // 和那边的区别：那边要的是查阅用的大纲，这里要的是续写资料，所以档案多一栏「文风要点」，
 // 最后也不合并成一份大纲，而是转成世界书条目、前情提要和剧情状态。
 import { parseNumber } from './volume.js';
-import { readJson } from './json-repair.js';
+import { readJson, jsonFailure } from './json-repair.js';
 
 export const MARK_OUTLINE = '〓本段大纲〓';
 export const MARK_ARCHIVE = '〓更新档案〓';
@@ -629,8 +629,8 @@ export function parseContinuation(response) {
     let data;
     try {
         data = readJson(text);
-    } catch {
-        throw new Error('模型没有返回可读取的世界书结构，请重新生成。');
+    } catch (error) {
+        throw jsonFailure(error, '模型没有返回可读取的世界书结构，请重新生成。');
     }
     const str = value => (typeof value === 'string' ? value.trim() : '');
     const lore = (Array.isArray(data.lore) ? data.lore : [])

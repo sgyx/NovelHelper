@@ -5,7 +5,7 @@ import { BUDGET_EXEMPT_TITLES, OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from
 import { chatTitle, isDefaultChatName, uniqueChatName } from './chatname.js';
 import { BOOK_RULES_TITLE, formatRules, hasRules, isRulesTitle } from './book-rules.js';
 import { THREADS_TITLE, formatThreads, isThreadsTitle, mergeThreads } from './threads.js';
-import { readJson } from './json-repair.js';
+import { readJson, jsonFailure } from './json-repair.js';
 
 export { OUTLINE_KEY };
 
@@ -41,8 +41,8 @@ export function proposedEntries(response) {
     let data;
     try {
         data = readJson(text);
-    } catch {
-        throw new Error('模型未返回可读取的世界书结构，请重新生成。');
+    } catch (error) {
+        throw jsonFailure(error, '模型未返回可读取的世界书结构，请重新生成。');
     }
     if (typeof data?.foundation !== 'string' || !Array.isArray(data.lore) || typeof data.outline !== 'string') {
         throw new Error('生成结果缺少世界书字段，请重新生成。');

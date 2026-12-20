@@ -6,6 +6,7 @@ import { saveBookData } from './snapshot.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { readVolume } from './volume.js';
 import { isLoreEntry } from './lore.js';
 import { findByTitle, findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
@@ -90,6 +91,7 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
     extractBox.append(el('h4', '', 'AI 整理'), el('span', 'novel-workflow-hint',
         '从全书总纲、前情提要、剧情状态和人物条目里整理出故事线。已经在写、还没有故事线表的书先用它；已有的表会保留线名，只补充和更正。整理结果先放进上面的文本框，核对后再保存。'),
     picker.root, extractActions);
+    const raw = rawOutputBox().place(extractStatus);
 
     const actions = el('div', 'novel-workflow-actions');
     const saveButton = el('button', 'menu_button', '保存');
@@ -141,6 +143,7 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
         render();
         const live = getContext();
         extractStatus.textContent = `正在用${routeLabel(live, 'threads')}整理…`;
+        raw.clear();
         try {
             const data = await readBook(live, book);
             const response = await runTask(live, 'threads', {
@@ -148,6 +151,7 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
                 user: buildExtractRequest(data, reviewed),
                 json: true,
                 format: '只输出一个 JSON 对象：{"threads":[…]}，不要任何其他文字。',
+                onRaw: raw.capture(),
             });
             const [updates] = jsonList(response, 'threads');
             if (!updates.length) throw new Error('模型没有整理出任何故事线，请重试。');
@@ -157,7 +161,7 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
             warned = false;
             extractStatus.textContent = `整理好了：新增 ${merged.added.length} 条${merged.changed.length ? `，更新 ${merged.changed.length} 条` : ''}。核对后点「保存」。`;
         } catch (error) {
-            extractStatus.textContent = error.message || '整理失败，请重试。';
+            extractStatus.textContent = raw.hint(error.message || '整理失败，请重试。');
         } finally {
             busy = false;
             render();

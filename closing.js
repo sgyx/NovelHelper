@@ -13,6 +13,7 @@ import { importedUids } from './wb-check.js';
 import { findProfile, runTask } from './llm.js';
 import { END_RULE, lastSection, takeEnd } from './endmark.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { getLimit, getRoute } from './settings.js';
 import { readVolume, writeVolume } from './volume.js';
 import { latestChapterReply, messageText } from './textfilter.js';
@@ -109,6 +110,8 @@ export async function showClosingDialog({ getContext, notice, target }) {
     const saveButton = $('[data-save]');
     const genStatus = $('[data-gen-status]');
     const status = $('[data-status]');
+    // 收卷三个请求一起发，各自的原文分段放：哪一部分「模型没有给出」时，对照这里看是没写、写错标记还是被截断
+    const raw = rawOutputBox().place(genStatus);
 
     volumeInput.value = volume.volume ?? '';
     // 只对填了文风的书（第三期都只对启用文风的书）；读书失败就不显示，不挡收卷
@@ -244,6 +247,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
         refresh();
         const live = getContext();
         genStatus.textContent = `正在生成：整理用${routeLabel(live, 'closeVolume')}，退役名单用${routeLabel(live, 'retire')}…`;
+        raw.clear();
         try {
             assertSameChat(target, live);
             const book = await readBook(live, target.name);
@@ -277,9 +281,10 @@ export async function showClosingDialog({ getContext, notice, target }) {
                     }),
                     format: `依次写「【卷回顾】」「【前情提要】」「【新增设定】」「【总纲修订】」四个标记，每个标记下面写对应内容。${END_RULE}`,
                     markers: CLOSE_MARKS,
+                    onRaw: raw.capture('卷回顾、前情提要、总纲修订'),
                 }),
                 retireRequest.candidates.length
-                    ? runTask(live, 'retire', { system: RETIRE_INSTRUCTIONS, user: retireRequest.user, json: true, format: '只输出一个 JSON 对象：{"retire":[…]}，不要任何其他文字。' })
+                    ? runTask(live, 'retire', { system: RETIRE_INSTRUCTIONS, user: retireRequest.user, json: true, format: '只输出一个 JSON 对象：{"retire":[…]}，不要任何其他文字。', onRaw: raw.capture('退役名单') })
                     : Promise.resolve('{"retire":[]}'),
                 // 还没有故事线表的书不发：表要先在「故事线」弹窗里整理，收卷不替作者凭空建一份
                 oldThreads.length
@@ -294,6 +299,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
                         }),
                         json: true,
                         format: '只输出一个 JSON 对象：{"threads":[…],"added":[…]}，不要任何其他文字。',
+                        onRaw: raw.capture('故事线'),
                     })
                     : Promise.resolve(null),
             ]);
@@ -414,9 +420,9 @@ export async function showClosingDialog({ getContext, notice, target }) {
             } else {
                 retireStatus.textContent = `退役名单生成失败：${retireResult.reason?.message ?? retireResult.reason}`;
             }
-            genStatus.textContent = problems.length ? problems.join('；') : '已生成，逐项核对后写回。';
+            genStatus.textContent = problems.length ? raw.hint(problems.join('；')) : '已生成，逐项核对后写回。';
         } catch (error) {
-            genStatus.textContent = error.message || '生成失败，请重试。';
+            genStatus.textContent = raw.hint(error.message || '生成失败，请重试。');
         } finally {
             busy = false;
             refresh();

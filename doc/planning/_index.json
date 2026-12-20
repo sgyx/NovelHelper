@@ -20,7 +20,7 @@
     {
       "file": "planning.md",
       "summary": "规划讨论对话怎么开（新开 / 在原讨论里接着规划）、每次请求注入什么、「整理进总纲」的讨论模式全流程、本次讨论从哪里算起（planFrom）、修改还没写的卷、outlineVolumeRough 粗纲判断与「细化第N卷」。",
-      "keywords": ["planning.js", "plan-dialog.js", "showPlanExtendDialog", "planExtendInstructions", "buildPlanRequest", "parsePlan", "applyRestore", "planInjection", "isRetired", "outlineVolumeRough", "outlineHasVolume", "ROUGH_CHARS", "EARLIER_LIMIT", "openPlanNext", "openPlanHere", "openPlanExtend", "computeNext", "PLAN_INJECT_KEY", "planFrom", "planned", "continuation", "startCandidates", "writtenSoFar", "规划后续卷", "整理进总纲", "细化第N卷", "开第N卷", "本次讨论从这里算起", "待细化", "冲突与待定"],
+      "keywords": ["planning.js", "plan-dialog.js", "showPlanExtendDialog", "planExtendInstructions", "buildPlanRequest", "parsePlan", "planPatchOf", "readPartialJson", "规划结果里没有总纲", "applyRestore", "planInjection", "isRetired", "outlineVolumeRough", "outlineHasVolume", "ROUGH_CHARS", "EARLIER_LIMIT", "openPlanNext", "openPlanHere", "openPlanExtend", "computeNext", "PLAN_INJECT_KEY", "planFrom", "planned", "continuation", "startCandidates", "writtenSoFar", "规划后续卷", "整理进总纲", "细化第N卷", "开第N卷", "本次讨论从这里算起", "待细化", "冲突与待定"],
       "sections": [
         { "title": "关键文件", "about": "规划相关的纯逻辑、弹窗和 index.js 入口" },
         { "title": "流程 / 调用链", "about": "开规划讨论、讨论期间的注入、整理进总纲从点按钮到写回" },

@@ -1,6 +1,6 @@
 # 规划后续卷与整理进总纲
 
-> 类别：planning · 更新：2026-12-13 · 状态：已实现
+> 类别：planning · 更新：2026-12-20 · 状态：已实现
 
 开书时只规划了几卷、或者后面的卷只写了粗纲，写到那里要接着往下规划。流程是：开一个**规划讨论对话**
 （绑定同一本世界书）→ 和 AI 讨论后面几卷 →「整理进总纲」（通读讨论，修订总纲、新建条目、恢复退役条目、更新故事线，逐项确认后写回）→「开第 N 卷」。
@@ -150,12 +150,15 @@ patch 模式：
  "threads":[{"name":"","type":"","people":"","arc":"","status":""}]}
 ```
 
-整份模式：`"outline": "整份新总纲"`。`readJson`（`json-repair.js`）容错：尾逗号、字符串里的原样换行、后面跟着别的 `{…}`。
+整份模式：`"outline": "整份新总纲"`。用 `readPartialJson`（`json-repair.js`）读，容错：尾逗号、字符串里的原样换行、后面跟着别的 `{…}`；回复被截断时取回已经写完的顶层字段。
 
 `parsePlan(response, book, { outline = true })` 的规则：
 
-- `outline` 是非数组对象 → `outlinePatch`，`outline` 字段置空；是字符串 → 整份；`outline: true` 时两者都没有就抛「规划结果里没有总纲」。
+- `planPatchOf` 认按卷修改：`outline` 是非数组对象；或者模型写走样的三种（1.28.0）——`outline` 直接是卷的数组（项里有 `content`）、`head` / `volumes` 写到了最外层（这时没有 `outline` 字段）、整个对象又包成了以 `{"head"` / `{"volumes"` / `{"remove"` 开头的字符串。
+  认出来 → `outlinePatch`，`outline` 字段置空；是普通字符串 → 整份；`outline: true` 时两者都没有：截断的抛 `TRUNCATED_JSON` 加「总纲还没写完」，没截断的抛「规划结果里没有总纲（模型返回的内容里找不到 outline 这一项）」。
   patch 模式下模型偶尔仍给整份字符串，调用方按整份处理并查丢卷。
+- `missing`：截断但总纲已写完时，没拿到的部分（「新条目」「恢复退役条目」「冲突提醒」「故事线」，`outline: false` 时不算总纲），弹窗状态栏提醒作者；没截断是空数组。
+  为什么不直接报错：1.28.0 之前截断一律报「没有总纲」（`readJson` 拿到了里面的 `outline` 值），总纲其实已经写完，重来又是一次大请求。
 - `created`：title、content 都非空；和书里已有条目（含已退役的）或同批前面的重名 → 进 `ignored`；keywords 去重、去掉不足 2 字的，一个不剩时用 title。
 - `restore`：可以是对象或直接写字符串；只认 `isRetired` 的条目，同一条只恢复一次；不是退役条目的进 `ignored`。
 - `threads`：去掉模型给的 `progress` / `last`——规划不写进度，进度只认收卷时按实际写出来的内容。

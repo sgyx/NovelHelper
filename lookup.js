@@ -7,6 +7,7 @@ import {
 } from './recall.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { messageText } from './textfilter.js';
 import { activeChat } from './world-state.js';
 import { readVolume } from './volume.js';
@@ -58,6 +59,8 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
     const list = $('[data-list]');
     const run = $('[data-run]');
     const runStatus = $('[data-run-status]');
+    // 回答或依据缺了一块时，对照原文看是模型没写【依据】，还是被预设、正则清掉了
+    const rawBox = rawOutputBox().place(runStatus);
     const answer = $('[data-answer]');
     const evidenceBox = $('[data-evidence]');
     const insert = $('[data-insert]');
@@ -174,12 +177,14 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
         const live = getContext();
         runStatus.dataset.tone = '';
         runStatus.textContent = `正在用${routeLabel(live)}查 ${chosen.length} 章原文…`;
+        rawBox.clear();
         try {
             const raw = await runTask(live, 'lookup', {
                 system: LOOKUP_INSTRUCTIONS,
                 user: buildLookupRequest(text, chosen),
                 format: '先写一行「【回答】」，下面是回答；再写一行「【依据】」，下面每行「第N章：「原文摘句」」。',
                 markers: ['【回答】', '【依据】'],
+                onRaw: rawBox.capture(),
             });
             const current = activeChat(getContext());
             if (current.chatId !== chat.chatId || current.avatar !== chat.avatar) throw new Error('对话已经切换，查到的内容没有填入。');
@@ -189,7 +194,7 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
             renderEvidence(result.quotes, chosen);
             runStatus.textContent = `查完了（${chosen.length} 章）。`;
         } catch (error) {
-            runStatus.textContent = error.message || '查原文失败，请重试。';
+            runStatus.textContent = rawBox.hint(error.message || '查原文失败，请重试。');
         } finally {
             busy = false;
             refresh();

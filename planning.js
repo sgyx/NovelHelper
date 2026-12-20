@@ -11,7 +11,7 @@ import { formatThreads, isThreadsTitle, readThreads } from './threads.js';
 import { isLoreEntry } from './lore.js';
 import { findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
 import { segmentedOutline, splitOutline } from './outline-patch.js';
-import { readJson } from './json-repair.js';
+import { TRUNCATED_JSON, jsonFailure, readPartialJson } from './json-repair.js';
 
 const titleOf = entry => String(entry?.comment ?? '').trim();
 
@@ -109,18 +109,53 @@ function cleanKeys(list, title) {
     return keys.length ? keys : [title];
 }
 
+// 规划结果的几部分，回复截断时按这个告诉作者哪些没拿到
+const PLAN_PARTS = [['outline', '总纲'], ['created', '新条目'], ['restore', '恢复退役条目'], ['conflicts', '冲突提醒'], ['threads', '故事线']];
+
+/**
+ * 按卷修改的总纲（patch）。除了要求的 {"outline":{head, volumes, remove}}，还认模型常见的几种走样：
+ * outline 直接给成卷的数组、把 head/volumes/remove 写到了最外层、把整个对象又包成了一个字符串。
+ * 这几种以前都报「规划结果里没有总纲」，可总纲其实写了，只是放错了地方。
+ */
+export function planPatchOf(data) {
+    const outline = data?.outline;
+    if (outline && typeof outline === 'object' && !Array.isArray(outline)) return outline;
+    const isVolumes = list => Array.isArray(list) && list.some(item => item && typeof item === 'object' && 'content' in item);
+    if (isVolumes(outline)) return { head: '', volumes: outline, remove: [] };
+    if (typeof outline === 'string' && /^\s*\{\s*"(?:head|volumes|remove)"/.test(outline)) {
+        try {
+            const inner = JSON.parse(outline);
+            if (inner && typeof inner === 'object' && !Array.isArray(inner)) return inner;
+        } catch {
+            // 解析不了就当它是整份总纲的文字，交给后面按整份处理
+        }
+    }
+    if (outline === undefined && (isVolumes(data?.volumes) || (typeof data?.head === 'string' && data.head.trim()))) {
+        return { head: data.head ?? '', volumes: Array.isArray(data.volumes) ? data.volumes : [], remove: Array.isArray(data.remove) ? data.remove : [] };
+    }
+    return null;
+}
+
+/**
+ * missing：回复被截断时没拿到的部分（中文名）。截断但总纲已经写完的照样返回结果：
+ * 总纲是这一步最贵的部分，丢掉重来又是一次大请求；没拿到的部分由弹窗提醒作者。
+ */
 export function parsePlan(response, book, { outline: needOutline = true } = {}) {
-    const text = String(response ?? '');
     let data;
+    let truncated = false;
     try {
-        data = readJson(text);
-    } catch {
-        throw new Error('模型没有返回可读取的规划结果，请重新整理。');
+        ({ value: data, truncated } = readPartialJson(response));
+    } catch (error) {
+        throw jsonFailure(error, '模型没有返回可读取的规划结果，请重新整理。');
     }
     // outline 是字符串 = 整份新总纲；是对象 = 按卷修改（patch 模式）。模型在 patch 模式下偶尔仍给整份字符串，调用方会按整份处理并查丢卷
-    const outlinePatch = data?.outline && typeof data.outline === 'object' && !Array.isArray(data.outline) ? data.outline : null;
+    const outlinePatch = planPatchOf(data);
     // 导入后续卷大纲的配套检查不要总纲（大纲是插件原文写的）
-    if (needOutline && !outlinePatch && (typeof data?.outline !== 'string' || !data.outline.trim())) throw new Error('规划结果里没有总纲，请重新整理。');
+    if (needOutline && !outlinePatch && (typeof data?.outline !== 'string' || !data.outline.trim())) {
+        if (truncated) throw Object.assign(new Error(`${TRUNCATED_JSON}。总纲还没写完就停了，这次的结果用不上。`), { truncated: true });
+        throw new Error('规划结果里没有总纲（模型返回的内容里找不到 outline 这一项），请重新整理。');
+    }
+    const missing = truncated ? PLAN_PARTS.filter(([key]) => (needOutline || key !== 'outline') && !(key in data) && !(key === 'outline' && outlinePatch)).map(([, label]) => label) : [];
     const titles = new Set(Object.values(book.entries).map(titleOf).filter(Boolean));
     const ignored = [];
     const created = [];
@@ -159,6 +194,7 @@ export function parsePlan(response, book, { outline: needOutline = true } = {}) 
         // 规划不写进度：模型给了也去掉，进度只认收卷时按实际写出来的内容
         threads: (Array.isArray(data.threads) ? data.threads : []).filter(item => item && typeof item === 'object').map(({ progress: _progress, last: _last, ...rest }) => rest),
         ignored,
+        missing,
     };
 }
 

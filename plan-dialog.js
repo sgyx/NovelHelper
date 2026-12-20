@@ -17,6 +17,7 @@ import { analyzeImport, mergeImport, rangeText } from './plan-import.js';
 import { readTextFile } from './draft-dialog.js';
 import { saveBookData } from './snapshot.js';
 import { lostVolumes, mergePlanOutline, splitOutline } from './outline-patch.js';
+import { rawOutputBox } from './raw-output.js';
 import { applyThreads, findThreadsEntry, formatThreads, mergeThreads, parseThreads, readThreads } from './threads.js';
 
 function el(tag, className, text) {
@@ -103,6 +104,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             <button data-run type="button" class="menu_button">整理</button>
             <span data-status role="status" aria-live="polite"></span>
         </div>
+        <div data-raw></div>
         <div data-conflicts></div>
         <div data-results></div>
         <div class="novel-workflow-actions">
@@ -116,6 +118,12 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
     const saveStatus = $('[data-save-status]');
     const results = $('[data-results]');
     const conflictsBox = $('[data-conflicts]');
+    const raw = rawOutputBox();
+    $('[data-raw]').replaceWith(raw.element);
+    // 回复截断、只拿到前面几部分：总纲照样能用，但没拿到的要说清楚，不然作者以为讨论里没有新人物、没有冲突
+    const missingNote = plan => (plan.missing?.length
+        ? ` 注意：模型的回复写到一半停了（多半撞上了最大长度），没拿到${plan.missing.join('、')}；要的话把「模型」一行下的最大长度调大后重新整理。`
+        : '');
     const scope = $('[data-scope]');
     const fromSelect = $('[data-from-select]');
     const importBox = $('[data-import]');
@@ -372,6 +380,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             if (!info.volumes.length) throw new Error(info.note || '没有能导入的卷。');
             const merged = mergeImport(oldOutline, info.volumes, written, { remove: beyondCheck.checked ? info.beyond : [] });
             let plan = { created: [], restore: [], conflicts: [], threads: [], ignored: [] };
+            raw.clear();
             if (importCheck.checked) {
                 status.textContent = `正在用${routeLabel(live, 'plan')}对照已写的剧情检查…`;
                 const response = await runTask(live, 'plan', {
@@ -379,6 +388,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                     user: buildPlanImportRequest(book, info.volumes.map(item => item.content).join('\n\n'), written),
                     json: true,
                     format: '只输出一个 JSON 对象：{"created":[…],"restore":[…],"conflicts":[…],"threads":[…]}，不要任何其他文字，不要复述大纲。',
+                    onRaw: raw.capture(),
                 });
                 assertSameChat(target, getContext());
                 plan = parsePlan(response, book, { outline: false });
@@ -386,10 +396,10 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
             renderConflicts(plan, '这些不会自动改世界书，也不会改导入的大纲。要改大纲，在下面的总纲框里直接改，或者先写回、再在这个对话里讨论后点「整理」；要改已经写出来的事实，得用「重写本卷」或「回退到第 N 章」。');
             renderRows(book, plan, oldOutline, merged.text, merged.notes, merged.warn);
             status.textContent = importCheck.checked
-                ? `检查完成：${plan.conflicts.length} 处冲突、${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。`
+                ? `检查完成：${plan.conflicts.length} 处冲突、${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。${missingNote(plan)}`
                 : '没让 AI 检查，只写总纲。核对后写回。';
         } catch (error) {
-            status.textContent = error.message || '导入失败，请重试。';
+            status.textContent = raw.hint(error.message || '导入失败，请重试。');
         } finally {
             busy = false;
             refresh();
@@ -402,6 +412,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
         refresh();
         const live = getContext();
         status.textContent = `正在用${routeLabel(live, 'plan')}整理…`;
+        raw.clear();
         let fromNote = '';
         try {
             assertSameChat(target, live);
@@ -421,6 +432,7 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                 format: patch
                     ? '只输出一个 JSON 对象：{"outline":{"head":"","volumes":[…],"remove":[…]},"created":[…],"restore":[…],"conflicts":[…],"threads":[…]}，不要任何其他文字。'
                     : '只输出一个 JSON 对象：{"outline":"","created":[…],"restore":[…],"conflicts":[…],"threads":[…]}，不要任何其他文字。',
+                onRaw: raw.capture(),
             });
             assertSameChat(target, getContext());
             const plan = parsePlan(response, book);
@@ -456,9 +468,9 @@ export async function showPlanExtendDialog({ getContext, notice, target }) {
                 }
             }
             renderRows(book, plan, oldOutline, after, notes, warn);
-            status.textContent = `整理完成：${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。${fromNote ? ` ${fromNote}` : ''}`;
+            status.textContent = `整理完成：${plan.created.length} 个新条目、${plan.restore.length} 个恢复${plan.ignored.length ? `；忽略了：${plan.ignored.join('、')}` : ''}。逐项核对后写回。${missingNote(plan)}${fromNote ? ` ${fromNote}` : ''}`;
         } catch (error) {
-            status.textContent = error.message || '整理失败，请重试。';
+            status.textContent = raw.hint(error.message || '整理失败，请重试。');
         } finally {
             busy = false;
             refresh();

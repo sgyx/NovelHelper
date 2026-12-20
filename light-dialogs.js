@@ -9,6 +9,7 @@ import { messageText } from './textfilter.js';
 import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { diffSentences, applyLoreChanges } from './lore.js';
 import { END_RULE, takeEnd } from './endmark.js';
 import { hideEndFor } from './finalize.js';
@@ -200,6 +201,7 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
     const { row: saveRow, status: saveStatus } = actionsRow(save);
     results.append(state.box, stateDiff, usedBox, marked, saveRow);
     root.append(picker.root, actions, results);
+    const rawBox = rawOutputBox().place(status);
 
     let busy = false;
     let original = null;
@@ -230,6 +232,7 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
         refresh();
         const live = getContext();
         status.textContent = `正在用${routeLabel(live, 'archive')}整理…`;
+        rawBox.clear();
         try {
             assertSameChat(target, live);
             const book = await readBook(live, target.name);
@@ -251,6 +254,7 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
                 }),
                 format: `依次写「【剧情状态】」「【看点记录】」「【这批写到的想看】」三个标记，每个标记下面写对应内容。${END_RULE}`,
                 markers: ['【剧情状态】', '【看点记录】'],
+                onRaw: rawBox.capture(),
             });
             const end = takeEnd(raw);
             const parsed = parseTidy(end.text);
@@ -266,7 +270,7 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
             status.textContent = end.complete ? '整理好了，核对后写回。' : '回复末尾没有结束标记【完】，可能被截断了，核对完整再写回。';
             status.dataset.tone = end.complete ? '' : 'warn';
         } catch (error) {
-            status.textContent = error.message || '整理失败。';
+            status.textContent = rawBox.hint(error.message || '整理失败。');
         } finally {
             busy = false;
             refresh();
@@ -387,6 +391,7 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
     const { row: saveRow, status: saveStatus } = actionsRow(confirm);
     results.append(outline.box, loreBox, threadsBox, saveRow);
     root.append(picker.root, actions, results);
+    const rawBox = rawOutputBox().place(status);
 
     let busy = false;
     let generated = null;
@@ -402,6 +407,7 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
         refresh();
         const live = getContext();
         status.textContent = `正在用${routeLabel(live, 'buildBook')}整理…`;
+        rawBox.clear();
         try {
             const data = await readBook(live, book);
             const rules = readRules(data);
@@ -419,6 +425,7 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
                 }),
                 json: true,
                 format: '只输出一个 JSON 对象：{"outline":"","lore":[…],"threads":[…],"focus":""}，不要任何其他文字。',
+                onRaw: rawBox.capture(),
             });
             generated = readJson(raw);
             outline.input.value = String(generated.outline ?? '').trim();
@@ -430,7 +437,7 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
             results.hidden = false;
             status.textContent = '整理好了，核对后点「确认升级」。';
         } catch (error) {
-            status.textContent = error.message || '整理失败。';
+            status.textContent = rawBox.hint(error.message || '整理失败。');
         } finally {
             busy = false;
             refresh();

@@ -1,6 +1,6 @@
 # 模块总表与依赖方向
 
-> 类别：architecture · 更新：2026-12-16 · 状态：已实现
+> 类别：architecture · 更新：2026-12-20 · 状态：已实现
 
 扩展是 76 个平铺在仓库根目录的 ES 模块（以 `node tools/check.mjs` 报的数为准）（无构建、无依赖、无子目录），酒馆按 `manifest.json` 的
 `"js": "index.js"` 加载入口，再顺着 `import` 把其余文件拉进来。文件多、全在一层，第一次看很难找到
@@ -57,7 +57,8 @@
 | `prompt-extras.js` | 提示词附加要求（只能追加）：`PROMPT_GROUPS`、`withSystemExtra`、`withChatExtra` | ✅ |
 | `textfilter.js` | 酒馆正则 + 思考标签的统一清理管线：`messageText`（读聊天）、`filterOutput`（后台输出）、`latestChapterReply` | ✅ |
 | `clean.js` | 去思考标签、HTML 注释、`<content>` 外壳（`cleanModelOutput`） | ✅ |
-| `json-repair.js` | 从回复里按括号配对取 JSON 并修两类常见错误（`readJson` / `repairJson`） | ✅ |
+| `json-repair.js` | 从回复里按括号配对取 JSON 并修两类常见错误（`readJson` / `repairJson`）；认出截断（`TRUNCATED_JSON`）、截断时取回已写完的字段（`readPartialJson`） | ✅ |
+| `raw-output.js` | 弹窗里的「查看模型原始输出」（`rawOutputBox`），调模型再解析结果的弹窗共用 | |
 | `endmark.js` | 按标记拆段的文本任务的结束标记 `END_MARK`、`findMark`，判断是否被截断 | ✅ |
 | `usage.js` | 请求用量记录入口（`recordTask`、`watchMainUsage`）与「用量」弹窗 | |
 | `usage-data.js` | 用量的存储格式、汇总、裁剪（纯逻辑） | ✅ |
@@ -175,7 +176,7 @@ index.js（唯一装配点，谁都不 import 它）
 
 ## 核心设计（为什么这样做）
 
-- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 79 个文件在一层，靠这张表导航。
+- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 80 个文件在一层，靠这张表导航。
 - **纯逻辑能在 Node 里跑**：`st-api.js` 在 Node 里加载时所有内部文件都 import 失败、全部走顶替（不打日志），所以依赖它的纯逻辑文件照样能被 `node --test` 导入。`llm.js` 也能测：上下文是参数，测试传一个只有 `generateRaw` / `extensionSettings` 的假对象（见 `tests/llm-empty.test.js`）。
 - **`st-api.js` 用了顶层 `await`**（`await Promise.all([load(...)])`）：所有直接或间接依赖它的模块都要等这几个内部文件加载完才执行。动态 import 失败返回 `{}`，不会让整个扩展起不来。
 

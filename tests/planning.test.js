@@ -110,6 +110,38 @@ ${JSON.stringify({
         }
     });
 
+    test('模型把按卷修改放错了地方：outline 直接给卷数组、写到最外层、包成字符串，都认成按卷修改', () => {
+        const volumes = [{ volume: 3, content: '第三卷：重返' }];
+        const book = retiredBook();
+        assert.deepEqual(parsePlan(JSON.stringify({ outline: volumes, created: [] }), book).outlinePatch, { head: '', volumes, remove: [] });
+        assert.deepEqual(parsePlan(JSON.stringify({ head: '', volumes, remove: [4], created: [] }), book).outlinePatch, { head: '', volumes, remove: [4] });
+        const patch = { head: '新开头', volumes, remove: [] };
+        assert.deepEqual(parsePlan(JSON.stringify({ outline: JSON.stringify(patch) }), book).outlinePatch, patch);
+    });
+
+    test('回复被截断但总纲已经写完：照样返回，missing 列出没拿到的部分', () => {
+        const full = JSON.stringify({
+            outline: { head: '', volumes: [{ volume: 3, content: '第三卷：重返' }], remove: [] },
+            created: [{ title: '魔教圣女', keywords: ['月璃'], content: '魔教圣女月璃，' + '很长的设定'.repeat(20) }],
+            restore: [], conflicts: [], threads: [],
+        });
+        const cut = full.slice(0, full.indexOf('很长的设定') + 30);
+        const plan = parsePlan(cut, retiredBook());
+        assert.deepEqual(plan.outlinePatch.volumes, [{ volume: 3, content: '第三卷：重返' }]);
+        assert.deepEqual(plan.created, []);
+        assert.deepEqual(plan.missing, ['新条目', '恢复退役条目', '冲突提醒', '故事线']);
+        assert.deepEqual(parsePlan(full, retiredBook()).missing, []);
+    });
+
+    test('回复被截断、总纲没写完：报「写到一半就停了」而不是「没有总纲」', () => {
+        const full = JSON.stringify({ outline: { head: '', volumes: [{ volume: 3, content: '第三卷：重返宗门，' + '内容'.repeat(50) }], remove: [] }, created: [] });
+        const cut = full.slice(0, 80);
+        assert.throws(() => parsePlan(cut, retiredBook()), error => /写到一半就停了/.test(error.message) && !/没有总纲/.test(error.message));
+        // 总纲排在后面、前面的字段写完了：也说清楚是总纲没写完
+        const late = `{"conflicts":[],"outline":"第三卷：重返宗门，${'内容'.repeat(50)}`;
+        assert.throws(() => parsePlan(late, retiredBook()), /写到一半就停了.*总纲还没写完/);
+    });
+
     test('不是 JSON 时报错', () => {
         assert.throws(() => parsePlan('我整理了一下讨论……', retiredBook()), /模型没有返回可读取的规划结果/);
         assert.throws(() => parsePlan('', retiredBook()), /模型没有返回可读取的规划结果/);

@@ -175,9 +175,11 @@ describe('parseLoreResponse', () => {
     });
 
     test('没有 JSON、JSON 坏了、空字符串都抛出可读的错误', () => {
-        for (const bad of ['', '本章没有需要更新的条目。', '{"updates":[{"title":"林远"', '}{', null, '{“updates”:[]}']) {
+        for (const bad of ['', '本章没有需要更新的条目。', '}{', null, '{“updates”:[]}']) {
             assert.throws(() => parseLoreResponse(bad, candidates, book), /模型没有返回可读取的条目更新/);
         }
+        // 写到一半停了的回复要说清楚是截断：作者只看到「没有返回可读取的」会原样重试，撞上同一个最大长度
+        assert.throws(() => parseLoreResponse('{"updates":[{"title":"林远"', candidates, book), /写到一半就停了/);
     });
 
     test('尾逗号、JSON 后面跟着带花括号的状态栏都能读', () => {

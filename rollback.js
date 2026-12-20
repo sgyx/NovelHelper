@@ -8,6 +8,7 @@ import { diffSentences } from './lore.js';
 import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { DISCARDED_FLAG, VOLUME_KEY, isDiscarded, readVolume, writeVolume } from './volume.js';
 import { pruneSamples, readCalibration } from './length-calibration.js';
 import { latestChapterReply, messageText, textReader } from './textfilter.js';
@@ -131,6 +132,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
     const legacyBox = $('[data-legacy]');
     const rewindButton = $('[data-rewind]');
     const rewindStatus = $('[data-rewind-status]');
+    const raw = rawOutputBox().place(rewindStatus);
     const runButton = $('[data-run]');
     const status = $('[data-status]');
 
@@ -275,6 +277,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
         refresh();
         const live = getContext();
         rewindStatus.textContent = `正在用${routeLabel(live, 'rewind')}倒推…`;
+        raw.clear();
         try {
             assertSameChat(target, live);
             book = await readBook(live, target.name);
@@ -289,7 +292,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
                 discarded: range(legacy.from, legacy.to).map(number => chapterDigest(live, volume, number)).join('\n'),
                 state: findState(simulated)?.content ?? '',
             });
-            const response = await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, 0, false), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。' });
+            const response = await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, 0, false), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。', onRaw: raw.capture() });
             assertSameChat(target, getContext());
             const parsed = parseRewind(response, request.candidates, simulated);
             if (!historyState && !parsed.state) throw new Error('模型没有给出退回后的剧情状态，请重新倒推。');
@@ -298,7 +301,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
             rewindStatus.textContent = `倒推完成：${parsed.changes.length} 处条目改动${parsed.ignored.length ? `（忽略了不认识的：${parsed.ignored.join('、')}）` : ''}，逐条核对。`;
             render();
         } catch (error) {
-            rewindStatus.textContent = error.message || '倒推失败，请重试。';
+            rewindStatus.textContent = raw.hint(error.message || '倒推失败，请重试。');
         } finally {
             busy = false;
             refresh();

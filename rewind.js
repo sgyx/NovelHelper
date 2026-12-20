@@ -6,7 +6,7 @@
 import { REVIEW_TITLE_RE } from './constants.js';
 import { findCandidates, isLoreEntry } from './lore.js';
 import { volumeNumberIn } from './volume.js';
-import { readJson } from './json-repair.js';
+import { readJson, jsonFailure } from './json-repair.js';
 import { splitSpeech, withSpeech } from './voice.js';
 
 export function rewindInstructions(stateLimit, recapLimit, withRecap) {
@@ -50,8 +50,8 @@ export function parseRewind(response, candidates, book) {
     let data;
     try {
         data = readJson(text);
-    } catch {
-        throw new Error('模型没有返回可读取的倒推结果，请重新生成。');
+    } catch (error) {
+        throw jsonFailure(error, '模型没有返回可读取的倒推结果，请重新生成。');
     }
     const byTitle = new Map(candidates.map(entry => [String(entry.comment ?? '').trim(), entry]));
     const lore = new Map(Object.values(book.entries).filter(isLoreEntry).map(entry => [String(entry.comment ?? '').trim(), entry]));

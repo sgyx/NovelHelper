@@ -7,6 +7,7 @@ import { assertWritingChat, bindBook, createNovelBook, nameCurrentChat } from '.
 import { activeChat, assertSameChat, readBook, worldRequest } from './world-state.js';
 import { ABORT_NAME, findProfile, runTask } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { END_RULE, takeEnd } from './endmark.js';
 import { getLimit, getRoute, getSettings } from './settings.js';
 import { VOLUME_KEY, readVolume, writeVolume } from './volume.js';
@@ -234,6 +235,9 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
     const borrowStatus = $('[data-borrow-status]');
     const draftField = $('[data-adapt-draft]');
     const adaptStatus = $('[data-adapt-status]');
+    // 转世界书、只借设定两步解析模型的结构化回复，出错时作者要能看到模型实际回了什么
+    const bookRaw = rawOutputBox().place(bookStatus);
+    const borrowRaw = rawOutputBox().place(borrowStatus);
     // 逐段整理的模型跑的时候也能换：每段发请求时才读设置，换了从下一段起生效。
     // 常见用法是某一段被一个模型拦了，换个模型重跑这一段，跑完再换回来。
     const chunkPicker = buildRoutePicker(getContext, ['continueChunk'], { onChange: () => sizeDefault() });
@@ -978,6 +982,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         buttons.build.disabled = true;
         building = true;
         bookStatus.textContent = '正在把整理资料转成世界书条目…';
+        bookRaw.clear();
         refresh();
         try {
             const context = getContext();
@@ -988,6 +993,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
                 user: composeMaterial({ title: job.title, archive, parts, outline: job.outline, until: cutUntil(), lastChapterTitle: meta.lastChapterTitle }),
                 json: true,
                 format: '只输出一个 JSON 对象：{"foundation":"","lore":[…],"recap":"","state":"","style":""}，不要任何其他文字。',
+                onRaw: bookRaw.capture(),
             }));
             assertWritingChat(chat, getContext());
             const specs = [
@@ -1003,7 +1009,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
             bookStatus.textContent = `已生成 ${rows.length} 条，可修改；清空某条就跳过它。`;
             await persistResults();
         } catch (error) {
-            bookStatus.textContent = error.message || '生成失败，请重试。';
+            bookStatus.textContent = bookRaw.hint(error.message || '生成失败，请重试。');
         } finally {
             building = false;
             refresh();
@@ -1014,6 +1020,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         extracting = true;
         refresh();
         borrowStatus.textContent = '正在从整理资料里提取设定…';
+        borrowRaw.clear();
         try {
             const context = getContext();
             assertWritingChat(chat, context);
@@ -1024,6 +1031,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
                 user: composeBorrowMaterial({ title: job.title, archive, parts, outline: job.outline }),
                 format: '按系统说明里的分节输出，每节标题单独一行、用【】括起来，不要任何其他文字。',
                 markers: ['【核心机制】', '【世界规则】'],
+                onRaw: borrowRaw.capture(),
             });
             assertWritingChat(chat, getContext());
             const result = parseBorrow(raw, options);
@@ -1034,7 +1042,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
             showLeak();
             borrowStatus.textContent = '已提取。可以先在框里删改，然后点「填进输入框」。';
         } catch (error) {
-            borrowStatus.textContent = error.message || '提取失败，请重试。';
+            borrowStatus.textContent = borrowRaw.hint(error.message || '提取失败，请重试。');
         } finally {
             extracting = false;
             refresh();

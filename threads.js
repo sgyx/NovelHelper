@@ -16,7 +16,7 @@
 //
 // 存在作品世界书的停用条目里（跟着书走、备份自然带上；停用是为了不被酒馆每次自动发出去）。
 // 纯逻辑，不碰酒馆接口，方便单独测试。
-import { readJson } from './json-repair.js';
+import { readJson, jsonFailure } from './json-repair.js';
 
 export const THREADS_TITLE = '〔故事线〕';
 export const THREAD_TYPES = ['主线', '感情', '配角', '单元', '其他'];
@@ -305,8 +305,8 @@ export function jsonList(response, ...keys) {
     let data;
     try {
         data = readJson(text);
-    } catch {
-        throw new Error('模型没有返回可读取的故事线结果，请重新生成。');
+    } catch (error) {
+        throw jsonFailure(error, '模型没有返回可读取的故事线结果，请重新生成。');
     }
     return keys.map(key => (Array.isArray(data?.[key]) ? data[key] : []));
 }

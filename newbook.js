@@ -16,6 +16,7 @@ import { THREADS_TITLE } from './threads.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { VOLUME_KEY, readVolume, writeVolume } from './volume.js';
 import { buildFor, digestStatus as savedDigestStatus, discussionCount, packRevision, readNewBook, sourceKey } from './newbook-state.js';
 import { messageText } from './textfilter.js';
@@ -101,6 +102,11 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     const first = $('[data-first]');
     const preview = $('[data-book-preview]');
     const status = $('[data-book-status]');
+    // 整理定案、落修改、生成条目、拆分秘密都要解析模型的结构化回复；报「缺少字段」「没有返回可读取的」时作者要能看到原文
+    const digestRaw = rawOutputBox().place(digestStatus);
+    const bookRaw = rawOutputBox().place(status);
+    // 秘密那一块每次都重画，原文框只建一个，重画时挪过去
+    const secretsRaw = rawOutputBox();
     const leakLine = $('[data-leak]');
     if (borrowed) {
         const note = $('[data-borrowed]');
@@ -343,6 +349,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         refresh();
         const context = getContext();
         digestStatus.textContent = `正在用${routeLabel(context, 'buildBook')}通读讨论…`;
+        digestRaw.clear();
         try {
             assertWritingChat(chat, context);
             await refreshAttachments(context);
@@ -351,6 +358,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 user: JSON.stringify({ 书名: name.value.trim() || '（未定）', 讨论记录: transcriptOf(context).text }),
                 format: '先写一行「【定案】」，下面是分节整理的定案内容；再写一行「【未定】」，下面每条一行。',
                 markers: ['【定案】', '【未定】'],
+                onRaw: digestRaw.capture(),
             });
             assertWritingChat(chat, getContext());
             const { settled, open, marked } = splitDigest(result);
@@ -365,7 +373,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             status.textContent = '核对定案资料后，点「生成条目」。';
             await saveState({ digest: { open, count: countOf(getContext()) } });
         } catch (error) {
-            digestStatus.textContent = error.message || '整理失败，请重试。';
+            digestStatus.textContent = digestRaw.hint(error.message || '整理失败，请重试。');
         } finally {
             busy = false;
             refresh();
@@ -396,6 +404,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         refresh();
         const context = getContext();
         digestStatus.textContent = `正在用${routeLabel(context, 'buildBook')}把讨论里的修改落到底稿上…`;
+        digestRaw.clear();
         try {
             assertWritingChat(chat, context);
             await refreshAttachments(context);
@@ -415,6 +424,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                     : { 底稿: draftForModel(sections), 讨论记录: current.text }),
                 json: true,
                 format: '只输出一个 JSON 对象：{"changes":[…],"added":[…],"removed":[…],"open":[…]}，不要任何其他文字。',
+                onRaw: digestRaw.capture(),
             });
             assertWritingChat(chat, getContext());
             const data = readJson(result);
@@ -434,7 +444,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 count: countOf(getContext()), through, at: Date.now(), edited: false,
             } });
         } catch (error) {
-            digestStatus.textContent = error.message || '修改失败，请重试。';
+            digestStatus.textContent = digestRaw.hint(error.message || '修改失败，请重试。');
         } finally {
             busy = false;
             refresh();
@@ -453,6 +463,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             user: JSON.stringify({ 书名: requestedName, 大纲: draftForModel(sections) }),
             json: true,
             format: `只输出一个 JSON 对象：{"map":[…],"settings":{…},"foundation":"","lore":[…],"threads":[…],"secrets":[…]${adapt ? ',"keep":null' : ''}}，不要任何其他文字。`,
+            onRaw: bookRaw.capture(),
         });
         assertWritingChat(chat, getContext());
         const data = readJson(generated);
@@ -492,6 +503,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         }
         clearPreview();
         delete status.dataset.skipped;
+        bookRaw.clear();
         busy = true;
         refresh();
         try {
@@ -508,7 +520,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}${skipped ? `有 ${skipped} 条人物或设定缺标题或正文，已跳过，需要的话重新生成或在世界书里补。` : ''}`;
             await saveState({ build: { sourceHash: sourceKey(source), specs: currentSpecs(), map: lastMap, keep: lastKeep, at: Date.now() } });
         } catch (error) {
-            status.textContent = error.message || '世界书生成失败，请重试。';
+            status.textContent = bookRaw.hint(error.message || '世界书生成失败，请重试。');
         } finally {
             busy = false;
             refresh();
@@ -523,6 +535,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             user: JSON.stringify(fromBook ? { 书名: requestedName, 定案资料: source, 已有条目: existing } : { 书名: requestedName, 定案资料: source }),
             json: true,
             format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
+            onRaw: bookRaw.capture(),
         });
         assertWritingChat(chat, getContext());
         const proposed = proposedEntries(generated);
@@ -592,6 +605,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         const runStatus = el('span', 'novel-workflow-hint');
         row.append(run, runStatus);
         secretsBox.append(row);
+        secretsRaw.place(runStatus);
         run.addEventListener('click', () => void splitSecrets(runStatus));
         for (const item of splitItems) {
             const box = el('div', 'novel-workflow-change');
@@ -637,6 +651,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             }
             const candidates = all.filter(entry => !splitTried.has(entry.uid)).slice(0, SECRET_BATCH);
             runStatus.textContent = `正在用${routeLabel(context, 'buildBook')}拆分 ${candidates.length} 条…`;
+            secretsRaw.clear();
             const outline = rows.find(item => item.spec.keys.includes(OUTLINE_KEY))?.field.value ?? '';
             const response = await runTask(context, 'buildBook', {
                 // 单独的提示词编号：作者给「生成条目」加的附加要求不该带到这一步
@@ -645,6 +660,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 user: JSON.stringify({ 全书总纲: outline, 条目: candidates.map(entry => ({ title: entry.comment, content: entry.content })) }),
                 json: true,
                 format: '只输出一个 JSON 对象：{"items":[…]}，不要任何其他文字。',
+                onRaw: secretsRaw.capture(),
             });
             assertWritingChat(chat, getContext());
             const fresh = parseSecretSplit(response, candidates).map(item => ({ ...item, accepted: !item.shrunk }));
@@ -658,7 +674,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 : '模型认为这几条里的内容不需要隐藏，没有拆。'}${splitRemaining ? `还有 ${splitRemaining} 条带隐藏真相的没拆，再点一次接着拆。` : ''}`;
             await saveState();
         } catch (error) {
-            runStatus.textContent = error.message || '拆分失败，请重试。';
+            runStatus.textContent = secretsRaw.hint(error.message || '拆分失败，请重试。');
         } finally {
             busy = false;
             refresh();

@@ -1,6 +1,6 @@
 # 模型选择与后台请求
 
-> 类别：architecture · 更新：2026-12-18 · 状态：已实现
+> 类别：architecture · 更新：2026-12-20 · 状态：已实现
 
 插件的模型请求分两类：**正文**（开卷排纲、写本章、按审稿意见修改、压缩扩写）在聊天里生成，走酒馆自己的
 生成流程，插件只负责把指令插进输入框、必要时先切连接；**后台任务**（整理定案、生成条目、定稿、审稿、收卷……）
@@ -18,7 +18,8 @@
 | `prompt-dialog.js` | 设置弹窗「提示词」页，`defaultText` 给每条提示词渲染默认全文 |
 | `textfilter.js` | 清理管线：`filterOutput`（后台输出）、`messageText`（读聊天）、`tailText`、`latestChapterReply` |
 | `clean.js` | `cleanModelOutput`：思考标签、HTML 注释、`<content>` 外壳 |
-| `json-repair.js` | `readJson` / `repairJson` |
+| `json-repair.js` | `readJson` / `readPartialJson` / `repairJson` / `jsonFailure` / `TRUNCATED_JSON` |
+| `raw-output.js` | 弹窗里的「查看模型原始输出」`rawOutputBox` |
 | `endmark.js` | `END_MARK = '【完】'`、`findMark`、`takeEnd`：按标记拆段的任务怎么判截断 |
 | `usage.js` / `usage-data.js` | 用量记录与汇总 |
 
@@ -167,9 +168,24 @@
 `readJson(response, { open })` 顺序：代码块里 → 全文按括号配对（跳过字符串里的括号，最多试 30 个开括号）→ 退回旧的首尾截取。
 每个候选先 `JSON.parse`，失败再 `repairJson`（只修字符串内的原样控制字符和字符串外的尾逗号）再试。取不到抛 `'no json'`，调用方换成自己的提示。
 
+截断（1.28.0）：某个候选开头像 JSON（`JSON_START_RE`：`{"`、`[{`、`["`），却一直到文末都没配完括号（不是括号对不上），就停止往后找，抛 `TRUNCATED_JSON`（带 `truncated: true`）。
+以前会接着试它里面的开括号，拿里面第一个完整的小对象当结果：整理进总纲被截断时拿到的是 `outline` 的值，于是报「规划结果里没有总纲」；倒推被截断时报「没有给出起点的剧情状态」。
+说明文字里没配上的「{时间:夜」不像 JSON 开头，不算截断，照样往后找。
+调用方的 `catch` 用 `jsonFailure(error, 自己的提示)`：截断的报错原样抛，其余换成自己的提示——换掉的话作者只会原样重试，撞上同一个最大长度。
+`TRUNCATED_JSON` 的措辞不能有「太长」「过长」「超出…长度」「超时」：`isTooLongError`、`classifyError` 按文字分类，这种要落到「可重试」。
+
+`readPartialJson(response)`：和 `readJson` 一样，截断时不报错，而是退到顶层最后一个逗号、补右括号，返回 `{ value: 已写完的顶层字段, truncated: true }`；写到一半的字段整个不要；一个字段都没写完照样抛截断。
+目前只有 `parsePlan` 用（总纲排在最前、最贵），用它的调用方必须告诉作者哪些部分没拿到。
+
+### 查看模型原始输出（`raw-output.js`）
+
+`rawOutputBox()` 返回 `{ element, place, clear, capture, hint }`：`place(状态文字元素)` 放到那一行按钮下面；每次调模型前 `clear()`；`runTask` 的 `onRaw` 传 `capture('步骤名')`（一次发几个任务的，比如收卷，各传各的名字，分段显示）；报错时 `hint(文字)` 在有原文时补一句去哪看。
+`onRaw` 拿的是去思考、过正则之前的原文。加了它的弹窗：整理进总纲、收卷、新建世界书（三个框：整理定案和落修改、生成条目、拆分秘密）、续写转世界书和只借设定、轻量整理和升级、回退、重写的倒推、故事线 AI 整理、体检文风整理、查原文。
+定稿（`finalize.js` 的 `data-raw`）和审稿（`review.js`）早就有自己的一份，没换。新加调模型再解析结果的弹窗，照这个加上。
+
 ### 截断判断（`endmark.js`）
 
-接口不告诉插件 `finish_reason`。JSON 任务被截断会解析失败直接报错；但按标记拆段的文本任务被截断时只是最后一段悄悄变短。
+接口不告诉插件 `finish_reason`。JSON 任务被截断会报 `TRUNCATED_JSON`（见上一节）；但按标记拆段的文本任务被截断时只是最后一段悄悄变短。
 所以这类提示词末尾要求单独一行写 `【完】`（`END_RULE`），`takeEnd` 判断：标记后只允许 `TAIL_SLACK = 12` 个收尾字符（代码块、句号、空白、`*#>`）才算完整。
 
 ## 数据格式
@@ -197,7 +213,7 @@
 ## 相关单测
 
 - `tests/llm-empty.test.js`：回空重发一次、只有空白算回空、重发后还空报错、有内容不重发、`onRaw` 拿有内容的那次、`EMPTY_REPLY` 在 `classifyError` 里算可重试、指定连接配置时也重发。
-- `tests/json-repair.test.js`：代码块、状态栏花括号、字符串里的括号和转义、原样换行、尾逗号、取数组、截断抛错。
+- `tests/json-repair.test.js`：代码块、状态栏花括号、字符串里的括号和转义、原样换行、尾逗号、取数组；截断抛 `truncated`、不拿里面的小对象、报错措辞不触发「请求太长」；`readPartialJson` 取回已写完的字段；`jsonFailure`。
 - `tests/clean.test.js`：`cleanModelOutput`、`stripHtml`、无正则引擎时的 `messageText` / `tailText` / `filterOutput` / `latestChapterReply`。
 - `tests/prompt-extras.test.js`：id 唯一、两种拼接位置、读写与清空、旧设置兼容。
 - `tests/markers.test.js`、`tests/parser-edges.test.js`：`takeEnd`、`findMark` 优先行首。

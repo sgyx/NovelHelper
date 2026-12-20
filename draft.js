@@ -11,7 +11,7 @@
 // 底稿存在开书讨论对话自己的 chat_metadata 里（volume.draft，和借设定的素材一样跟着对话走）。
 // 纯逻辑，不碰酒馆接口，方便单独测试；导入弹窗在 draft-dialog.js，建书在 newbook.js。
 import { headingNumber, splitOutline } from './outline-patch.js';
-import { readJson as readJsonObject } from './json-repair.js';
+import { readJson as readJsonObject, jsonFailure } from './json-repair.js';
 import { FOUNDATION_RULE, LORE_RULE, SETTINGS_RULE, THREADS_BUILD_RULE } from './book-workflow.js';
 
 const MD_HEADING = /^\s{0,3}#{1,6}\s+\S/;
@@ -325,8 +325,8 @@ export function draftVolumeCheck(text) {
 export function readJson(response) {
     try {
         return readJsonObject(response);
-    } catch {
-        throw new Error('模型没有返回可读取的结果，请重试。');
+    } catch (error) {
+        throw jsonFailure(error, '模型没有返回可读取的结果，请重试。');
     }
 }
 

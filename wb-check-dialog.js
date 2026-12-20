@@ -8,6 +8,7 @@ import { SNAPSHOT_PREFIX } from './history.js';
 import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { readJson } from './draft.js';
 import { PACES } from './book-rules.js';
 import {
@@ -414,6 +415,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
         runStatus.setAttribute('role', 'status');
         row.append(run, runStatus);
         box.append(picker.root, row, el('b', '', '正文要求'), styleArea, el('b', '', '文风'), voiceArea);
+        const raw = rawOutputBox().place(runStatus);
         body.append(box);
         refreshers.push(() => {
             picker.refresh();
@@ -429,6 +431,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
             const area = styleArea;
             const { profileId } = getRoute(live, 'buildBook');
             runStatus.textContent = `正在用${profileId ? `「${findProfile(live, profileId)?.name ?? '已删除的配置'}」` : '当前连接'}整理…`;
+            raw.clear();
             try {
                 const response = await runTask(live, 'buildBook', {
                     // 单独的提示词编号：作者给「生成条目」加的附加要求不该带到这一步
@@ -437,6 +440,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
                     user: JSON.stringify({ 条目: chosen.map(item => ({ 条目名: item.entry.comment, 正文: item.entry.content })) }),
                     json: true,
                     format: '只输出一个 JSON 对象：{"write":"","voice":"","pace":""}，不要任何其他文字。',
+                    onRaw: raw.capture(),
                 });
                 const data = readJson(response);
                 // 整理期间换了书：结果是上一本的，丢掉
@@ -446,7 +450,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
                 pace = PACES.includes(String(data.pace ?? '').trim()) ? String(data.pace).trim() : '';
                 runStatus.textContent = styleArea.value || voiceArea.value ? `已整理，可以直接改${pace ? `；节奏建议「${pace}」，会一起写进本书设置` : ''}。` : '没有整理出内容，可以自己写。';
             } catch (error) {
-                runStatus.textContent = error.message || '整理失败，可以重试或自己写。';
+                runStatus.textContent = raw.hint(error.message || '整理失败，可以重试或自己写。');
             } finally {
                 busy = false;
                 refreshAll();

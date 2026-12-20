@@ -6,7 +6,7 @@ import { splitSpeech, withSpeech } from './voice.js';
 import { OUTLINE_KEY, OUTLINE_TITLE, RECAP_TITLE, REVIEW_TITLE_RE, STATE_TITLE } from './constants.js';
 import { evidenceList } from './evidence.js';
 import { RECENT_MARK, importedUids, splitRecent, withRecent } from './wb-check.js';
-import { readJson } from './json-repair.js';
+import { readJson, jsonFailure } from './json-repair.js';
 
 export const MAX_CANDIDATES = 30;
 export const ENTRY_LIMIT = 300;
@@ -122,8 +122,8 @@ export function parseLoreResponse(response, candidates, book) {
     let data;
     try {
         data = readJson(text);
-    } catch {
-        throw new Error('模型没有返回可读取的条目更新，请重新生成。');
+    } catch (error) {
+        throw jsonFailure(error, '模型没有返回可读取的条目更新，请重新生成。');
     }
     const byTitle = new Map(candidates.map(entry => [String(entry.comment ?? '').trim(), entry]));
     const imported = importedUids(book);

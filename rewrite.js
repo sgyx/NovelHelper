@@ -15,6 +15,7 @@ import { applyLoreChanges, diffSentences, isLoreEntry } from './lore.js';
 import { findProfile, runTask } from './llm.js';
 import { bookRegistry, getLimit, getRoute, recordMerge } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { rawOutputBox } from './raw-output.js';
 import { VOLUME_KEY, emptyVolume, readVolume, writeVolume } from './volume.js';
 import { pruneSamples, readCalibration } from './length-calibration.js';
 import { latestChapterReply } from './textfilter.js';
@@ -204,6 +205,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
     const rebuildBox = $('[data-rebuild]');
     const rewindButton = $('[data-rewind]');
     const rewindStatus = $('[data-rewind-status]');
+    const raw = rawOutputBox().place(rewindStatus);
     const rewindRowsBox = $('[data-rewind-rows]');
     const saveStartButton = $('[data-save-start]');
     const targetField = $('[data-target]');
@@ -274,6 +276,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
         refresh();
         const live = getContext();
         rewindStatus.textContent = `正在用${routeLabel(live, 'rewind')}倒推…`;
+        raw.clear();
         try {
             assertSameChat(target, live);
             const data = await readBook(live, book);
@@ -288,7 +291,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
                 state,
                 recap: findByTitle(data, RECAP_TITLE)?.content ?? '',
             });
-            const response = await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, recapLimit, true), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。' });
+            const response = await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, recapLimit, true), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。', onRaw: raw.capture() });
             rewind = parseRewind(response, request.candidates, data);
             if (!rewind.state) throw new Error('模型没有给出起点的剧情状态，请重新倒推。');
             rewindRowsBox.replaceChildren();
@@ -299,7 +302,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
             rewindStatus.textContent = `倒推完成：${rewind.changes.length} 处条目改动${later.length ? `；存快照时会去掉${later.join('、')}` : ''}。逐条核对后存为起点快照。`;
             saveStartButton.hidden = false;
         } catch (error) {
-            rewindStatus.textContent = error.message || '倒推失败，请重试。';
+            rewindStatus.textContent = raw.hint(error.message || '倒推失败，请重试。');
         } finally {
             busy = false;
             refresh();

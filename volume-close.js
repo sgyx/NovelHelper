@@ -11,7 +11,7 @@ import { isLoreEntry } from './lore.js';
 import { isDiscarded, leadingChapter } from './volume.js';
 import { FULL_CONTENT_FIELD } from './history.js';
 import { findMark } from './endmark.js';
-import { readJson } from './json-repair.js';
+import { readJson, jsonFailure } from './json-repair.js';
 
 export const CORE_TITLE = '核心设定';
 export const MAX_RETIRE_CANDIDATES = 200;
@@ -210,8 +210,8 @@ export function parseRetire(response, candidates) {
     let data;
     try {
         data = readJson(text);
-    } catch {
-        throw new Error('模型没有返回可读取的退役名单，请重新生成。');
+    } catch (error) {
+        throw jsonFailure(error, '模型没有返回可读取的退役名单，请重新生成。');
     }
     const byTitle = new Map(candidates.map(entry => [entryTitle(entry), entry]));
     const items = [];
