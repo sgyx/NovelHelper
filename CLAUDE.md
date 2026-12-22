@@ -41,7 +41,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 | 分组 | 主要文件 | 能否单测 |
 |------|---------|---------|
-| 入口与界面 | `index.js`、`panel.js`、`dialogs.js`、`fill-form.js` + `fill-dialog.js`（分栏填写）、`style.css` | ❌ 弹窗层（`fill-form.js` ✅） |
+| 入口与界面 | `index.js`、`panel.js`、`entry-choices.js` + `choice-dialog.js`（合并后的入口点开选哪一种）、`dialogs.js`、`fill-form.js` + `fill-dialog.js`（分栏填写）、`style.css` | ❌ 弹窗层（`fill-form.js`、`entry-choices.js` ✅） |
 | 酒馆接口 | `st-api.js`、`world-state.js`（世界书读写入口） | 部分 |
 | 模型请求 | `llm.js`、`settings.js`、`route-picker.js`、`prompt-extras.js`、`textfilter.js`、`json-repair.js`、`raw-output.js`（弹窗里的「查看模型原始输出」）、`blank-reply.js`（对话回复显示为空时提示原因） | 部分 |
 | 开书 | `newbook.js`、`book-workflow.js`、`draft.js`、`lore.js`、`book-rules.js`、`threads.js`、`voice.js` + `voice-ref.js` + `voice-dialog.js`（文风） | ✅ 纯逻辑部分 |
@@ -51,7 +51,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | 续写改写加料 | `continuation.js`、`chunking.js`、`adapt.js`、`spice.js` + `spice-dialog.js`（原作加料）、`lookup.js`、`recall.js` | ✅ 纯逻辑部分 |
 | 轻量与体检 | `light.js`、`wb-check.js` 及各自的 `*-dialog.js` | ✅ 纯逻辑部分 |
 
-全部 81 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
+全部 83 个文件的逐个职责见 `doc/architecture/modules.md`。固定拆法：**纯逻辑放一个文件配单测，弹窗层另一个文件只管交互**（`autopilot-logic.js` / `autopilot.js`、`overview-data.js` / `overview.js`、`backup-data.js` / `backup.js`……）。
 
 ## 最高频硬约束
 
@@ -98,7 +98,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 ## 当前进度
 
-- ✅ 当前版本 1.30.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 当前版本 1.31.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
 - ⚠️ 性能：插件以前常让酒馆整份读写大文件（列全部世界书、列全部对话、一次操作多次整对话上传），1.27.1 做了第一批，剩下的按 `doc/conventions/performance_review.md` 分批做；新代码别再「只为拿名字就列全部」
 - ✅ 文风（可选）1.25.0 第一期（文风对话、参照小说、整合进【文风】、写正文注入、审稿次查）、1.26.0 第二期（校准文风、模型通读、模型合并与找重复、逐字比对）、1.27.0 第三期（人物说话行、收卷高频词串、注入深度开关、体检口吻分进文风），见 `doc/craft/book_style_requirement.md`；本地酒馆 + 假模型走过，没接真模型
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份

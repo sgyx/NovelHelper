@@ -26,7 +26,7 @@
 ### 总览
 
 ```
-输入框上方「总览」/ 面板第 2 组「总览」→ openOverview → showOverviewDialog({ getContext })
+输入框上方「总览」/ 面板「总览」→ openOverview → showOverviewDialog({ getContext })
   activeBook(context) 为空 → 报「这个对话还没有作品世界书」
   book = readBook ; parts = bookParts(book) ; volume = readVolume(context)
   「本卷」页：
@@ -49,7 +49,7 @@
 ### 导出本卷 txt
 
 ```
-面板第 3 组「导出本卷 txt」→ openExport → selectedNovel() → showExportDialog({ getContext, notice, target })
+面板底部「备份与导出」→ 选「导出本卷 txt」→ openExport → selectedNovel() → showExportDialog({ getContext, notice, target })
   messages = chat 中 !is_user && !isDiscarded 的消息 → { index, text: messageText(context, message) }
   all = pickChapters(messages)
   「只导出已定稿的章」：只有存在 number > archivedThrough 的章时才可勾

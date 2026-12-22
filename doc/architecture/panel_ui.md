@@ -1,6 +1,6 @@
 # 面板、「下一步」、弹窗约定与提醒
 
-> 类别：architecture · 更新：2026-12-14 · 状态：已实现
+> 类别：architecture · 更新：2026-12-22 · 状态：已实现
 
 插件的界面入口有三处：酒馆扩展抽屉里的**面板**、输入框上方的**快捷按钮栏**（含一个装着完整面板的弹出菜单）、
 输入框左侧的**定稿归档图标**。日常写作只点「下一步」一个按钮：它按当前对话的进度算出该做什么。
@@ -11,9 +11,10 @@
 
 | 文件 | 职责 |
 |------|------|
-| `panel.js` | `GROUPS`（四组按钮的 id / 图标 / 文案 / `scope` / `mode`）、`buildContent`、`buildPanel`、`buildChipBar`。零依赖 |
+| `panel.js` | `GROUPS`（各组按钮的 id / 图标 / 文案 / `scope` / `mode`）、`buildContent`、`buildPanel`、`buildChipBar`。零依赖 |
 | `index.js` | `mount` 挂载、`handlers` 表、`refreshStatus` / `refreshStatusOnce`、`computeNext` / `lightNext`、`describeVolume` / `describeLength`、`insertMain` / `insertTemplate`、各 `openXxx` |
 | `dialogs.js` | `showOutlineDialog`（本卷大纲）、`showSettingsDialog`（设置）、`showMainModelDialog`（写正文用的模型）、`showGuideDialog`（上手指南） |
+| `entry-choices.js` / `choice-dialog.js` | 合并后的入口点开的选择窗（1.31.0）：前者是各项的文案、排序、变灰条件（纯逻辑），后者 `askChoice` 只管弹窗，返回选中的 id 或 null |
 | `route-picker.js` | 状态区「正文模型」文字 `describeMainModel` |
 | `notify.js` | 自动写作结束提醒：`notifyDone`、`prepareNotify`、`notificationSupport`、`chimeWav` |
 | `keepalive.js` | 后台保活：`startKeepAlive` / `stopKeepAlive` / `keepAliveState` / `onKeepAliveChange`、`silentWav` |
@@ -27,18 +28,37 @@
 #novel-writing-workflow（inline-drawer，默认展开）
   标题「小说写作助手 v1.13.4」          ← 版本号读自己的 manifest.json（no-store）；TauriTavern 里后面加「 · TauriTavern」
   .novel-workflow-compat                ← compatibilityProblems() 非空才显示
-  状态区 dl：世界书 / 注意（有才显示）/ 剧情状态 / 本卷进度 / 本章字数（+压缩或扩写按钮）/ 正文模型（+「换」）
+  状态区 dl：世界书（+「选择」）/ 注意（有才显示）/ 剧情状态 / 本卷进度 / 本章字数（+压缩或扩写按钮）/ 正文模型（+「换」）
   「下一步：xxx」大按钮
-  1 准备作品 · 2 逐章写作 · 3 收尾 · 4 扩展与改写   ← GROUPS
-  底部：上手指南 · 备份 · 用量 · 设置
+  没绑书：开始一本书（开新书 / 从别人的小说开始）
+  绑了书：1 这本书 · 2 逐章写作 · 3 收尾 · 4 规划与重写   ← 都在 GROUPS
+  底部：上手指南 · 备份与导出 · 用量 · 设置
 ```
 
 - 版本号紧跟标题：换新包后一眼确认酒馆加载的是新版本而不是浏览器缓存。版本号**只读 `manifest.json`**，不在代码里另写一份（两处迟早对不上）。
-- 按钮显隐由 `setBookMode(mode)` 决定，`mode` 来自 `index.js` 的 `setBookMode()`：对话没绑书 = `none`；绑了书按本书设置是否轻量 = `light` / `plot`。
-  - `scope: 'start'`：只在没绑书时显示（开书入口）；`scope: 'book'`：只在绑了书时显示；
+- 按钮显隐由 `setBookMode(mode, { voice })` 决定，`mode` 来自 `index.js` 的 `setBookMode()`：对话没绑书 = `none`；绑了书按本书设置是否轻量 = `light` / `plot`。
+  - `scope: 'start'`：只在没绑书时显示（开书入口），没绑书时也**只**显示它；`scope: 'book'`：只在绑了书时显示；`scope: 'voice'`：只在文风对话里显示（`voice: true`）；
   - `mode: 'plot'` / `'light'`：只在对应模式显示；`lightLabel` / `lightDesc` / 组的 `lightHint` 在轻量模式下替换文案；
-  - 一组按钮全藏了，整组 `section` 也藏。
+  - 一组按钮全藏了，整组 `section` 也藏；
+  - 组上的 `wide: true`：弹出菜单里也显示说明、一行一个（只有「开始一本书」用：按钮少放得下，手机上又没有悬停提示）；`step` 可以不给（没绑书那组不编号）。
+- 没绑书时，值为「—」的状态行收起来（`syncRows`）：新用户看到「剧情状态 —」不知道是什么。
 - 按钮点击统一走 `handlers[action.id]?.()`；`handlers` 在 `index.js` 的 `mount` 里定义，键就是 `GROUPS` 里的 `id`（有几个是中文 id：`'开卷排纲'`、`'写本章'`、`'独立审稿'`）。
+
+### 合并的入口与选择窗（1.31.0）
+
+原来没绑书时摆着 22 个按钮，七种开书方式并排、名字又像，第一次用的人不知道点哪个。现在同类的合成一个按钮，点开再选：
+
+| 按钮（`handlers` 键） | 选项（`entry-choices.js`） | 说明 |
+|------|------|------|
+| 开新书 `startBook` | `startChoices({ talked })` | 没聊过时「只有个想法」排第一；聊过了「已经聊好了」排第一 |
+| 从别人的小说开始 `fromNovel` | `sourceChoices()` | 续写 / 改写 / 借设定 / 加料；续写和借设定打开同一个弹窗，`preset.purpose` 选好用途并藏起用途栏 |
+| 回退 / 重写 `redo` | `redoChoices(volume)` | 用不了的变灰并写原因，条件和 `rollback.js` 打开时的检查一致，改一处要改另一处 |
+| 备份与导出 `keep` | `keepChoices({ bound, light, discussion })` | 导出 txt / 备份与恢复 / 清理快照。有没有书看 `inBook()`，不能看 `activeBook`：角色主世界书也会算进来 |
+
+- 每项的 `title` 是大白话（「你手上有什么」），`name` 是功能名，手册、报错文案里用的是 `name`，两个都要显示，否则作者按手册找不到。
+- 选中的 id 去 `index.js` 的 `CHOICE_ACTIONS` 里找动作。加选项时两边都要加，`tests/entry-choices.test.js` 会查。
+- 文风对话、人物说话、世界书体检收进「本书设置」顶上的折叠区「可选的工具」（`book-rules-dialog.js` 的 `onVoice` / `onCheck` 等回调）；换世界书在状态区「世界书」一行的「选择」（`handlers.chooseBook`）。
+- 「只有个想法」→ `startTalking`：把规划提示词的第一条填进输入框，不发送。
 
 ### 快捷按钮栏（`buildChipBar`）
 
@@ -56,7 +76,7 @@
 
 | 行 | 来源 | 提示色 |
 |------|------|------|
-| 世界书 | `activeBook`：对话绑的书名，或「xxx（角色主世界书）」，没有则「未选择……」 | 读失败 `warn` |
+| 世界书 | `activeBook`：对话绑的书名，或「xxx（角色主世界书）」，没有则提示开新书时会自动建好、写以前的书点「选择」 | 读失败 `warn` |
 | 注意 | `strayWarning`：全局开着的世界书里有快照、重写副本、别的小说书（`strayBookLabel`）。会和本书一起发给模型、事实混在一起 | `warn` |
 | 剧情状态 | 读主书的 `当前剧情状态` 首行「当前剧情状态｜截至第N章」+ 常驻字数 `constantChars` / `constantLimit` | 超预算 `warn` |
 | 本卷进度 | `describeVolume`：只读对话（回退过、被合并作废、放弃的重写）、各类讨论对话、已定稿 a/b 章、待定稿、下一章 | — |
@@ -68,7 +88,7 @@
 返回 `{ label, desc, icon, action }`，没有 `action` 时按钮禁用。按顺序判断，第一个命中即返回：
 
 1. 没打开单人对话 →「先打开一个单人写作对话」（在 `refreshStatusOnce` 里）。
-2. 没绑作品书（或只有角色主世界书且本对话没进度）→「新建小说世界书」，desc 按 `fromBook` / `draft` / 普通三种写。
+2. 没绑作品书（或只有角色主世界书且本对话没进度）：对话里还没发过消息、也没有底稿 / 借设定 / 原书体检结果 →「开新书」（打开选择窗，第一次用从这里开始）；否则 →「新建小说世界书」，desc 按 `fromBook` / `draft` / 普通三种写。
 3. `blockedReason` 非空 →「这个对话只留作参考」（无 action）。
 4. 文风对话（`volume.styleChat`，1.25.0）→ `voiceNext`：对话里有成对的【文风小结】→「整合进世界书」，没有 →「参照小说」。必须排在下面几条讨论对话的判断之前：文风对话的 role 也是 discussion，落下去会显示「开第一卷」「规划后续卷」。
 5. 轻量模式的书 → `lightNext`（`light.js` 的 `lightStage`：排一批 / 保存这批章节卡 / 写第N章 / 整理并排下一批 / 开新对话接着写）。回复开头认不出章号时停在「写第N章」，靠面板「记为写完」手动推，见 `doc/light/light_mode.md`。
@@ -119,7 +139,7 @@ fillIn(text, title)
 
 ## 上手指南（`showGuideDialog`）
 
-面板底部「上手指南」打开，一个只读弹窗：开始前（只做一次）→ 选一种开书方式（六种入口）→ 「下一步」说明 → 可折叠的「剧情模式怎么写」「轻量模式怎么写」「用现成世界书开书怎么用」→ 自动写本卷 → 备份 → 用量 → 可折叠的「模型怎么选」。
+面板底部「上手指南」打开，一个只读弹窗。不折叠的只有第一次用要看的：开始前（只做一次）→ 第一次写，照这几步走 → 几个词是什么意思；其余全部折叠：开书有哪几种选法、剧情模式怎么写、轻量模式怎么写、用现成世界书开书怎么用、自动写本卷、备份导出用量、模型怎么选。加功能时写进折叠的部分，别把开头越写越长。
 只讲顺序和去哪点，细节留给各弹窗的说明和使用手册。**按钮名、流程顺序、数字（如一批默认 4 章、一个对话写满 30 章、审稿记录留 10 次）都写死在 HTML 里**，改了功能这里不会自动变。
 
 ## 提醒与保活
@@ -148,7 +168,8 @@ fillIn(text, title)
 ## 不变量与易错点
 
 - `panel.js` 不许 import 任何模块（预览页要能脱离酒馆打开）；需要状态的地方由 `index.js` 调 `setStatus` / `setNext` / `setBookMode` / `setMode` / `setPromptSet` / `setAuto` 推进去。
-- 新按钮的 `id` 必须在 `handlers` 里有同名键，否则点了没反应、也不报错（`handlers[action.id]?.()`）。
+- 新按钮的 `id` 必须在 `handlers` 里有同名键，否则点了没反应、也不报错（`handlers[action.id]?.()`）；`tests/entry-choices.test.js` 会查。
+- 新功能先想能不能放进现有入口的选择窗或「本书设置」的工具区，不要直接往面板加按钮。
 - 面板和弹出菜单是**两份** `buildContent`，所有更新都要同时推给 `panel` 和 `chips`（`showStatus` / `showNext` / `setBookMode` 已经这样做）。
 - `style.css`：酒馆 `.menu_button` 写了 `display: flex`，压过浏览器对 `[hidden]` 的 `display: none`，所以样式里单独写回了 `[hidden]`；`.menu_button` 是 `width: min-content`，中文会被压成竖条，面板和弹窗里都改过。新增按钮类元素沿用现有 class。
 - 新弹窗根元素 class 要带 `novel-workflow` 前缀，`wheel.js` 才会把长文本上的滚轮转给外层。1.27.2 起滚轮监听不再挂在整个页面上（非被动监听会让页面任何地方滚动都先等脚本），而是用 MutationObserver 看 body 的直接子元素，含插件内容的（酒馆的 Popup 把 dialog 直接加到 body 下）才挂；插件的长文本框都在弹窗里。新做的长文本框如果不放在弹窗里，要另外挂。
@@ -157,6 +178,7 @@ fillIn(text, title)
 ## 相关单测
 
 - `tests/fill-form.test.js`：开卷排纲 / 重排 / 排一批 / 空白章节卡 / 写本章补充的拆分，说明正文里同名句子不误认，附加要求和本书设置插在前面不误认，未改动时拼回与原文一致，草稿带回规则。
+- `tests/entry-choices.test.js`：选择窗各项的排序、变灰条件，每个选项在 `CHOICE_ACTIONS` 有动作、`GROUPS` 每个按钮在 `handlers` 有同名键。
 - `tests/notify.test.js`：`chimeWav` 格式和渐入渐出、两种音不同、`notificationSupport` 三种原因。
 - `tests/keepalive.test.js`：保活 WAV 的格式、每个采样都是 `DC_LEVEL` 且在门槛范围内、没有浏览器音频时开关不报错。
 - `tests/light.test.js`（`lightStage` 等）、`tests/book-rules.test.js` / `tests/draft.test.js` / `tests/wb-check.test.js`（顺带覆盖 `plan-prompts.js`）：「下一步」和「规划提示词」用到的纯逻辑。面板本身和 `computeNext` 没有单测，改完要在酒馆里点一遍。

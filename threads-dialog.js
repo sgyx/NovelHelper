@@ -50,7 +50,7 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
     const context = getContext();
     const current = activeBook(context);
     if (!current || !context.chatMetadata?.[METADATA_KEY]) {
-        throw new Error('当前对话还没绑定作品世界书。先「新建小说世界书」或用「本卷世界书」选一本，再打开故事线。');
+        throw new Error('当前对话还没绑定作品世界书。先「新建小说世界书」或在面板状态区「世界书」那一行点「选择」选一本，再打开故事线。');
     }
     const book = current.name;
     const saved = await readBook(context, book);

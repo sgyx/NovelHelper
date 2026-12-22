@@ -87,7 +87,7 @@ async function ask(getContext, taskId, options) {
 /** 文风对话绑的主书名。文风对话开的时候就按主书绑（见 index.js 的 openVoiceChat），这里再过一次 baseBookName 保险 */
 function voiceBook(context) {
     const volume = readVolume(context);
-    if (!volume.styleChat) throw new Error('这不是文风对话。先点面板里的「文风」开一个文风对话。');
+    if (!volume.styleChat) throw new Error('这不是文风对话。先点面板「本书设置」里的「文风对话」开一个。');
     const bound = context.chatMetadata?.[METADATA_KEY];
     if (!bound) throw new Error('这个文风对话没有绑定作品世界书。');
     return { volume, book: baseBookName(bound) };

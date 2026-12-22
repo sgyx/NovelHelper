@@ -1,6 +1,6 @@
 {
   "category": "architecture",
-  "description": "架构与基础设施：全部 76 个模块的分组与依赖方向、和酒馆打交道的兼容层（st-api.js、世界书接口、事件、注入）、后台任务请求与模型选择（llm.js、连接配置、回空重发、清理管线、JSON 修复、附加要求、用量）、数据存放与快照 / 撤销记录 / 整本备份、面板与「下一步」和弹窗约定。新增文件、新增酒馆依赖、新增会调模型的任务、新增持久数据、新增按钮或改按钮名之前必读；改按钮名 / 流程要同步上手指南、使用手册、CHANGELOG、manifest 版本号。",
+  "description": "架构与基础设施：全部 83 个模块的分组与依赖方向、和酒馆打交道的兼容层（st-api.js、世界书接口、事件、注入）、后台任务请求与模型选择（llm.js、连接配置、回空重发、清理管线、JSON 修复、附加要求、用量）、数据存放与快照 / 撤销记录 / 整本备份、面板与「下一步」和弹窗约定。新增文件、新增酒馆依赖、新增会调模型的任务、新增持久数据、新增按钮或改按钮名之前必读；改按钮名 / 流程要同步上手指南、使用手册、CHANGELOG、manifest 版本号。",
   "documents": [
     {
       "file": "modules.md",
@@ -8,7 +8,7 @@
       "keywords": ["index.js", "panel.js", "st-api.js", "constants.js", "tools/check.mjs", "check.yml", "manifest.json", "package.json", "纯逻辑", "弹窗层", "具名导入", "循环依赖", "tests/fixtures", "fill-form.js", "fill-dialog.js", "adapt.js"],
       "sections": [
         { "title": "关键文件", "about": "manifest、package.json、静态检查脚本、CI、样式文件各管什么" },
-        { "title": "全部模块（按功能分组）", "about": "76 个 .js 文件每个一行职责，标出哪些有单测" },
+        { "title": "全部模块（按功能分组）", "about": "83 个 .js 文件每个一行职责，标出哪些有单测" },
         { "title": "依赖方向", "about": "谁能 import 谁、纯逻辑 / 弹窗层的固定拆法" },
         { "title": "核心设计（为什么这样做）", "about": "为什么平铺无构建、纯逻辑为什么能在 Node 里跑、st-api 顶层 await 的影响" },
         { "title": "不变量与易错点", "about": "导入名对不上会让整个扩展消失、check.mjs 认哪些导出写法、不要建子目录、弹窗 class 前缀" },
@@ -62,7 +62,7 @@
     {
       "file": "panel_ui.md",
       "summary": "面板与快捷按钮栏的结构、按钮按 scope / mode 显隐、状态区每行的数据来源、computeNext 决定「下一步」的完整顺序、弹窗统一写法（Popup、忙时不让关、防重复打开、autopilotBusy）、上手指南 showGuideDialog、自动写作的提醒 notify 与后台保活 keepalive，以及改功能必须同步的四样东西。",
-      "keywords": ["GROUPS", "buildPanel", "buildChipBar", "buildContent", "setBookMode", "handlers", "computeNext", "lightNext", "describeVolume", "describeLength", "strayWarning", "showStatus", "showNext", "insertMain", "insertTemplate", "autopilotBusy", "notice", "Popup", "showGuideDialog", "showSettingsDialog", "showOutlineDialog", "showMainModelDialog", "notifyDone", "prepareNotify", "notificationSupport", "chimeWav", "startKeepAlive", "stopKeepAlive", "silentWav", "installWheelPassThrough", "style.css", "下一步", "上手指南", "写作助手", "正文模型", "规划提示词", "CHANGELOG.md", "manifest.json", "fillIn", "parseFillForm", "buildFilled", "FILL_SLOTS", "showFillDialog", "fillForm", "分栏填写"],
+      "keywords": ["GROUPS", "askChoice", "startChoices", "sourceChoices", "redoChoices", "keepChoices", "CHOICE_ACTIONS", "开新书", "从别人的小说开始", "备份与导出", "buildPanel", "buildChipBar", "buildContent", "setBookMode", "handlers", "computeNext", "lightNext", "describeVolume", "describeLength", "strayWarning", "showStatus", "showNext", "insertMain", "insertTemplate", "autopilotBusy", "notice", "Popup", "showGuideDialog", "showSettingsDialog", "showOutlineDialog", "showMainModelDialog", "notifyDone", "prepareNotify", "notificationSupport", "chimeWav", "startKeepAlive", "stopKeepAlive", "silentWav", "installWheelPassThrough", "style.css", "下一步", "上手指南", "写作助手", "正文模型", "规划提示词", "CHANGELOG.md", "manifest.json", "fillIn", "parseFillForm", "buildFilled", "FILL_SLOTS", "showFillDialog", "fillForm", "分栏填写"],
       "sections": [
         { "title": "关键文件", "about": "界面相关文件分工" },
         { "title": "面板结构", "about": "面板由哪几块组成、按钮怎么按书的模式显隐、快捷按钮栏何时显示" },

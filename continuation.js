@@ -111,7 +111,7 @@ export function fillOutlineEntry(entry, content) {
     });
 }
 
-const CUT_HINT = '不填就是全书。只想接着前面某处写、后面的原文完全不用时填：章号、章名里的字、全书百分比（如 43.5%）或一句原文，截在那一章末尾。想改原作后面的剧情，用面板上的「改写原作」';
+const CUT_HINT = '不填就是全书。只想接着前面某处写、后面的原文完全不用时填：章号、章名里的字、全书百分比（如 43.5%）或一句原文，截在那一章末尾。想改原作后面的剧情，到「从别人的小说开始」里选「改写原作」';
 
 const INTRO = {
     continue: '把原作补档成「写到这里」的状态（设定、人物、前情、剧情状态、文风样本），这个对话就成了续写讨论：和 AI 定好方向，点「整理续写方向」，再「开续写卷」接着写。',
@@ -121,7 +121,7 @@ const INTRO = {
 
 /**
  * onInsert(text, { cursorAt })：借设定、改写原作时把第一条消息填进输入框（index.js 的 insertMain）。
- * preset：{ purpose }，面板「改写原作」选了「没有大纲」时传 { purpose: 'adapt' }：用途选好并藏起用途那一栏。
+ * preset：{ purpose }，用途在面板「从别人的小说开始」里已经选过：选好并藏起用途那一栏，不让作者再选一次。
  * 也可以带 { title, text, charset } 直接载入一本书。
  */
 export async function showContinuationDialog({ getContext, notice, onInsert, preset = null }) {
@@ -155,7 +155,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
                 <label>全书大纲<textarea data-outline class="text_pole" rows="6" placeholder="把这本书的全书大纲贴进来"></textarea></label>
                 <label>补最后几章 <span class="novel-workflow-hint">只把这几章逐段补准，前面靠贴的大纲</span><input data-tail class="text_pole" type="number" min="1" step="1" value="10"></label>
             </div>
-            <span data-adapt-mode-hint class="novel-workflow-hint" hidden>改写要把全书从头到尾读一遍（方式 A），拼出整本的原作大纲。几百万字的书要几十次大请求：手上有现成的原作大纲的话，关掉这里，在「改写原作」里选「有大纲」直接粘贴，省得多。</span>
+            <span data-adapt-mode-hint class="novel-workflow-hint" hidden>改写要把全书从头到尾读一遍（方式 A），拼出整本的原作大纲。几百万字的书要几十次大请求：手上有现成的原作大纲的话，关掉这里，关掉这里，重新点「从别人的小说开始」→「改写原作」，选「有，直接粘贴」，省得多。</span>
             <span data-borrow-mode-hint class="novel-workflow-hint" hidden>只借设定时方式 B 一般够用：现成大纲里通常已经有设定，最后几章补准就行。方式 A 要把全书读一遍。</span>
             <label>每段正文最多多少字 <span data-size-hint class="novel-workflow-hint"></span>
                 <input data-size class="text_pole" type="number" min="${MIN_CHUNK}" step="5000"></label>
@@ -349,8 +349,9 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         const borrow = purpose() === 'borrow';
         const adapt = adapting();
         for (const radio of root.querySelectorAll('input[name="nww-purpose"]')) radio.disabled = running || saving || extracting || building || drafting || Boolean(savedName);
-        // 改写是从面板「改写原作」进来的，不在这里选：用途那一栏整个藏起来，免得作者以为还要再选一次
-        $('[data-purpose-row]').hidden = adapt;
+        // 用途是进来之前选好的：那一栏藏起来，免得作者以为还要再选一次。
+        // 接回上次的补档会按进度里记的用途切换（见 resumeJob），和进来时选的不一样就露出来，让作者能切回去
+        $('[data-purpose-row]').hidden = adapt || purpose() === preset?.purpose;
         $('[data-heading]').textContent = borrow ? '只借设定开新书' : adapt ? '改写原作：从原作建立大纲' : '续写已有小说';
         $('[data-intro]').textContent = INTRO[purpose()] ?? INTRO.continue;
         $('[data-step3]').textContent = borrow ? '第三步：提取设定' : adapt ? '第三步：生成原作大纲' : '第三步：生成作品世界书';
@@ -370,7 +371,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
         buttons.draft.textContent = draftField.value.trim() ? '重新生成原作大纲' : '生成原作大纲';
         buttons['save-draft'].disabled = drafting || !draftField.value.trim();
         draftField.readOnly = drafting;
-        if (partialJob && !drafting) adaptStatus.textContent = '这本书之前用方式 B 补的档，只补了最后几章，拼不出整本的原作大纲。点上面的「从头重来」按方式 A 重补；或者关掉这里，在「改写原作」里选「有大纲」，直接粘贴你手上的大纲。';
+        if (partialJob && !drafting) adaptStatus.textContent = '这本书之前用方式 B 补的档，只补了最后几章，拼不出整本的原作大纲。点上面的「从头重来」按方式 A 重补；或者关掉这里，重新点「从别人的小说开始」→「改写原作」，选「有，直接粘贴」。';
         buttons.extract.disabled = running || extracting || !finished;
         buttons.extract.textContent = settingField.value.trim() ? '重新提取' : '提取设定';
         buttons.insert.disabled = extracting || !finished || !settingField.value.trim();
@@ -595,7 +596,7 @@ export async function showContinuationDialog({ getContext, notice, onInsert, pre
     }
 
     /** 按「只用到哪里」截好原文，再看这份原文有没有存过的补档（截法不同 = 指纹不同 = 各自一份进度）。 */
-    async function useText({ keepPurpose = purpose() !== 'continue' } = {}) {
+    async function useText({ keepPurpose = Boolean(preset?.purpose) || purpose() !== 'continue' } = {}) {
         if (!fullText) return;
         const saved = $('[data-resume] details');
         if (saved) saved.open = false;

@@ -48,7 +48,7 @@
 
 | 改了什么 | 还要改 |
 |---------|--------|
-| 加功能、改流程、改按钮或弹窗名字 | `dialogs.js` 的 `showGuideDialog`（上手指南）、`docs/使用手册.md` 对应章节、`CHANGELOG.md`、`manifest.json` 版本号；按钮还要改 `panel.js` 的 `GROUPS` 和 `index.js` 的 `handlers`，并全仓搜一遍旧名字 |
+| 加功能、改流程、改按钮或弹窗名字 | `dialogs.js` 的 `showGuideDialog`（上手指南）、`docs/使用手册.md` 对应章节、`CHANGELOG.md`、`manifest.json` 版本号；按钮还要改 `panel.js` 的 `GROUPS` 和 `index.js` 的 `handlers`，选择窗里的选项改 `entry-choices.js` 和 `CHOICE_ACTIONS`，并全仓搜一遍旧名字 |
 | 加一个会调模型的任务 | `settings.js` 的 `TASKS`、`route-picker.js` 的 `SHORT_LABELS`、弹窗里放 `buildRoutePicker`、`prompt-extras.js` 的 `PROMPT_GROUPS`、`prompt-dialog.js` 的 `defaultText`、手册「模型怎么选」 |
 | 用到新的酒馆接口 | `st-api.js` 的导出和兜底、`compatibilityProblems()`、`tests/st-api.test.js` |
 | 新增一种插件自己的世界书条目 | `constants.js` 常量；四份排除名单（`lore.js` 的 `isLoreEntry`、`planning.js` 的 `isRetired`、`overview-data.js`、`wb-check.js` 的 `PLUGIN_TITLES`）；需要不受预算限制的加进 `BUDGET_EXEMPT_TITLES` |

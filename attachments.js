@@ -63,7 +63,7 @@ export function attachmentNote(result, { suggestDraft = false } = {}) {
     if (result.count) parts.push(`本对话有 ${result.count} 个附件（约 ${result.chars} 字），整理时会和讨论一起读进去，当作你上传的资料。`);
     if (result.failed.length) parts.push(`附件${result.failed.map(name => `《${name}》`).join('')}读不到（文件可能已被删掉），整理时不会带上：需要的话把内容直接贴进对话或下面的资料框。`);
     if (suggestDraft && result.count) {
-        parts.push('附件如果是一整份写好的大纲，更稳的做法是在面板里用「导入已有大纲」开书：整理定案会把大纲重新概括一遍，原来的措辞和细节可能丢；导入的底稿只改讨论里定下的地方，分卷大纲按原文拼进总纲。');
+        parts.push('附件如果是一整份写好的大纲，更稳的做法是点面板「开新书」，选「导入已有大纲」：整理定案会把大纲重新概括一遍，原来的措辞和细节可能丢；导入的底稿只改讨论里定下的地方，分卷大纲按原文拼进总纲。');
     }
     return parts.join('');
 }

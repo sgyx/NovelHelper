@@ -49,7 +49,7 @@
 ### 回退到第 N 章
 
 ```
-面板第 4 组「回退到第 N 章」→ openRollback → runSide（sideOpen 锁 + autopilotBusy）→ assertWritable
+面板「回退 / 重写」→ 选「回退到第 N 章」→ openRollback → runSide（sideOpen 锁 + autopilotBusy）→ assertWritable
 → showRollbackDialog
    拒绝：讨论对话 / 已回退过（rolledBack）/ 已收卷（closed → 用重写本卷）/ archivedThrough <= startedThrough
    选项：startedThrough+1 … archivedThrough 倒序
@@ -92,7 +92,7 @@
 ### 重写本卷
 
 ```
-面板第 4 组「重写本卷」→ openRewrite → runSide
+面板「回退 / 重写」→ 选「重写本卷」→ openRewrite → runSide
   volume.rewrite 存在且未合并未放弃 → showRewriteMergeDialog
   否则 assertWritable → showRewriteDialog
 showRewriteDialog：循环 rewriteDialogFor(pick)，弹窗里换了卷号就关掉、按新卷号重开（1.23.0）

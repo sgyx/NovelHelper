@@ -38,7 +38,7 @@
 ### 轻量开书（`showLightBookDialog`）
 
 ```
-新对话 → 面板第 1 组「轻量开书」
+新对话 → 面板「开新书」→ 选「轻量开书」
   assertFreshChat：对话已绑书、有卷号 / 章节卡 / continuation / borrowed / draft / fromBook / role 任一 → 拦下
   填：书名、每章字数（可空）、人设、想看的（必填）、文风要求（可空）
   「建好并开始」
@@ -76,7 +76,7 @@ lightStage(volume, { replyChapter, batchFrom, segmentChapters = SEGMENT_CHAPTERS
 
 ### 手动记为写完（`markDoneManual`，1.22.1）
 
-回复开头认不出章号时 `replyChapter` 不等于卡号，`lightStage` 一直是 'write'，进度推不动（轻量模式没有定稿可以按章号推）。面板第 2 组「记为写完」（`mode: 'light'`）：
+回复开头认不出章号时 `replyChapter` 不等于卡号，`lightStage` 一直是 'write'，进度推不动（轻量模式没有定稿可以按章号推）。面板「记为写完」（`mode: 'light'`）：
 
 ```
 card = nextCard(volume)；没卡 → 提示整理 / 排一批

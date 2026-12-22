@@ -10,7 +10,7 @@
 所以要分段（分段规则见 `doc/continuation/chunking.md`），要能暂停、接着跑、熬过刷新页面。
 同一套补档还服务另外两种用途（第一步的单选 `nww-purpose`）：「只借设定开新书」（`borrow`）补完不生成续写条目，而是提取纯设定素材；
 「改写原作」（`adapt`，1.21.0）补完把各段大纲拼成一份原作大纲，存成导入大纲的底稿（之后的讨论、建书见 `doc/book/newbook.md`）。
-`adapt` 不在用途栏里选，只从面板「改写原作」进来。1.19.0～1.20.2 的第三种用途「从中间改走向」（`fork`）在 1.21.0 删掉了，旧数据怎么兼容见下面「1.20 及以前的改走向」。
+`adapt` 不在用途栏里选，只从「从别人的小说开始」→「改写原作」进来。1.31.0 起续写和借设定也在面板的选择窗里先选好（`preset.purpose`），用途栏收起来；打开以前存的补档、用途对不上时才露出。1.19.0～1.20.2 的第三种用途「从中间改走向」（`fork`）在 1.21.0 删掉了，旧数据怎么兼容见下面「1.20 及以前的改走向」。
 
 ## 关键文件
 
@@ -28,8 +28,8 @@
 ## 流程 / 调用链
 
 ```
-面板「续写已有小说」→ index.js openContinuation → showContinuationDialog
-面板「改写原作」→ index.js openAdapt → askAdaptSource 选「没有，从原作 txt 建立」
+面板「从别人的小说开始」→ 选「续写已有小说」/「只借设定开新书」→ index.js openContinuation → showContinuationDialog
+面板「从别人的小说开始」→ 选「改写原作」→ index.js openAdapt → askAdaptSource 选「没有，从原作 txt 建立」
   → （当前对话属于作品或聊过 → doNewChat）→ openContinuation({ preset: { purpose: 'adapt' } })
   ├ 打开时 unfinishedJobs() 扫 IndexedDB 里所有 cj:* → 列「保存的补档」（接着跑 / 打开 / 丢弃）
   ├ 第一步：选 txt → loadFile

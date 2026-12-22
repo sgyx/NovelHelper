@@ -2,7 +2,7 @@
 
 > 类别：architecture · 更新：2026-12-20 · 状态：已实现
 
-扩展是 76 个平铺在仓库根目录的 ES 模块（以 `node tools/check.mjs` 报的数为准）（无构建、无依赖、无子目录），酒馆按 `manifest.json` 的
+扩展是 83 个平铺在仓库根目录的 ES 模块（以 `node tools/check.mjs` 报的数为准）（无构建、无依赖、无子目录），酒馆按 `manifest.json` 的
 `"js": "index.js"` 加载入口，再顺着 `import` 把其余文件拉进来。文件多、全在一层，第一次看很难找到
 「某个功能在哪」。这篇按功能分组列出**全部** .js 文件，并写清依赖方向和「纯逻辑 / 弹窗层」的拆法 ——
 新增文件时照这个拆法放，单测和静态检查才管得到。
@@ -27,6 +27,8 @@
 |------|------|------|
 | `index.js` | 唯一装配点：挂面板和快捷按钮、注册酒馆事件、`refreshStatus` 算状态区和「下一步」、所有按钮的 handler、各类注入的设置与撤销。见 `doc/architecture/panel_ui.md`、`doc/architecture/st_integration.md` | |
 | `panel.js` | 面板和输入框上方快捷按钮的长相与文案（`GROUPS` 按钮表、`buildPanel`、`buildChipBar`）。**不引用任何模块**，可脱离酒馆调样式 | |
+| `entry-choices.js` | 合并后的入口（开新书、从别人的小说开始、回退 / 重写、备份与导出）点开的选项：文案、排序、变灰条件（1.31.0） | ✅ |
+| `choice-dialog.js` | 选择窗 `askChoice`：一项一张卡，返回选中的 id | |
 | `dialogs.js` | 「本卷大纲」「设置」「写正文用的模型」「上手指南」（`showGuideDialog`）四个弹窗 | |
 | `fill-form.js` | 分栏填写的纯逻辑：`parseFillForm` 从指令末尾拆出登记过的填写栏（`FILL_SLOTS`）、`buildFilled` 按原格式拼回、取消后带回草稿 | ✅ |
 | `fill-dialog.js` | 「分栏填写」弹窗 `showFillDialog`（开卷排纲、重排、排一批、空白章节卡），草稿只放内存 | |
@@ -72,7 +74,7 @@
 | `newbook-state.js` | 新建世界书弹窗的中间结果存取（存在讨论对话的 `volume.newBook`） | ✅ |
 | `discussion.js` | 讨论整理、审稿请求的拼装（纯逻辑） | ✅ |
 | `draft.js` | 导入已有大纲：底稿存取、分节、落修改、底稿注入文本（纯逻辑） | ✅ |
-| `draft-dialog.js` | 「导入已有大纲」弹窗（`adapt: true` 时是改写原作的「导入原作的大纲」）；`askAdaptSource`：面板「改写原作」先问有没有原作大纲 | |
+| `draft-dialog.js` | 「导入已有大纲」弹窗（`adapt: true` 时是改写原作的「导入原作的大纲」）；`askAdaptSource`：「改写原作」先问有没有原作大纲 | |
 | `book-rules.js` | 本书设置（定位 + 排纲 / 正文要求 + 文风 + 模式）的格式、读写、注入块 | ✅ |
 | `book-rules-dialog.js` | 「本书设置」弹窗 | |
 | `plan-prompts.js` | 开书 / 规划讨论用的分阶段规划提示词模板（`PLAN_PROMPT_SETS`、`promptSetFor`、`firstBlank`） | ✅ |
@@ -177,7 +179,7 @@ index.js（唯一装配点，谁都不 import 它）
 
 ## 核心设计（为什么这样做）
 
-- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 81 个文件在一层，靠这张表导航。
+- **平铺、无构建**：酒馆前端扩展直接以 ES 模块加载，没有打包步骤；加构建链会让用户「用仓库地址安装」的路径变复杂。代价是 83 个文件在一层，靠这张表导航。
 - **纯逻辑能在 Node 里跑**：`st-api.js` 在 Node 里加载时所有内部文件都 import 失败、全部走顶替（不打日志），所以依赖它的纯逻辑文件照样能被 `node --test` 导入。`llm.js` 也能测：上下文是参数，测试传一个只有 `generateRaw` / `extensionSettings` 的假对象（见 `tests/llm-empty.test.js`）。
 - **`st-api.js` 用了顶层 `await`**（`await Promise.all([load(...)])`）：所有直接或间接依赖它的模块都要等这几个内部文件加载完才执行。动态 import 失败返回 `{}`，不会让整个扩展起不来。
 
@@ -191,6 +193,7 @@ index.js（唯一装配点，谁都不 import 它）
 ## 相关单测
 
 - 单测清单与边界见 `doc/conventions/release_and_testing.md`。
+- `tests/entry-choices.test.js`：选择窗的选项和动作对得上、面板每个按钮都有处理函数（读 `index.js` 源码文字查，所以 `handlers`、`CHOICE_ACTIONS` 要保持一行一个键）。
 - `tests/st-api.test.js`：内部模块都加载不到时照样能导入、顶替与自检。
 - `tests/fixtures/book.js`：世界书假数据 `makeBook` 与酒馆接口替身 `fakeApi`。
 - `tests/fixtures/constants.js`：**故意把 `constants.js` 的值写死一份**（不 import）。这些名字（`【全书总纲】`、`当前剧情状态`、总纲固定开头 `OUTLINE_PREFIX`……）已经写进用户的世界书，改了它们老书就认不出来；测试跟着报错正是想要的提醒。

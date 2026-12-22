@@ -140,6 +140,73 @@
     color: var(--SmartThemeEmColor);
 }
 
+/* ---------- 合并入口的选择窗（choice-dialog.js） ---------- */
+
+/* 和面板按钮同一个样子的整行卡片。前面带 .novel-workflow-choices 是为了压过
+   .novel-workflow-archive .menu_button 的 max-content + nowrap：那样写说明文字会冲出手机屏幕 */
+.novel-workflow-archive.novel-workflow-choices .novel-workflow-choice {
+    display: grid;
+    grid-template-columns: 1.6em 1fr;
+    align-items: center;
+    column-gap: 0.6rem;
+    row-gap: 0.2rem;
+    width: 100%;
+    margin: 0;
+    padding: 0.6rem 0.75rem;
+    text-align: start;
+    white-space: normal;
+}
+
+.novel-workflow-choice > i {
+    grid-row: span 2;
+    text-align: center;
+    color: var(--SmartThemeQuoteColor);
+}
+
+.novel-workflow-choice-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.6rem;
+}
+
+.novel-workflow-choice-name,
+.novel-workflow-choice-desc {
+    color: var(--SmartThemeEmColor);
+    font-size: 0.85em;
+}
+
+.novel-workflow-choice-desc {
+    line-height: 1.4;
+}
+
+.novel-workflow-choice-badge {
+    padding: 0 0.4rem;
+    border: 1px solid var(--SmartThemeQuoteColor);
+    border-radius: 5px;
+    color: var(--SmartThemeQuoteColor);
+    font-size: 0.8em;
+}
+
+.novel-workflow-choice[disabled] {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.novel-workflow-book-rules-tools {
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px;
+}
+
+.novel-workflow-book-rules-tools > .novel-workflow-actions {
+    margin-top: 0.4rem;
+}
+
+.novel-workflow-book-rules-tools > .novel-workflow-actions > .novel-workflow-hint {
+    flex: 1 1 14rem;
+}
+
 /* ---------- 弹窗 ---------- */
 
 /* 同面板里的问题：.menu_button 是 min-content，两个按钮并排就被压成竖条。 */
@@ -592,6 +659,15 @@
 
 #novel-workflow-popover .novel-workflow-compact .novel-workflow-group .novel-workflow-action > i {
     grid-row: auto;
+}
+
+/* 「开始一本书」只有两个按钮，带说明、一行一个：两列排时手机上按钮名会断成两行 */
+.novel-workflow-compact .novel-workflow-group-wide {
+    grid-template-columns: 1fr;
+}
+
+#novel-workflow-popover .novel-workflow-compact .novel-workflow-group-wide .novel-workflow-action > i {
+    grid-row: span 2;
 }
 
 /* 弹窗里的「模型」一行：和「生成」按钮挨着，换完直接点生成；预设条目和回复长度收在下面的折叠里 */

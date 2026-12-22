@@ -33,7 +33,7 @@
 
 ```
 「下一步」= 收卷（computeNext：没有下一张卡、没有攒着没定稿的章、!volume.closed）
-或 面板第 3 组「收卷」
+或 面板「收卷」
   → index.js openCloseVolume()
       closingOpen 锁；autopilotBusy() 拦；assertSameChat；assertWritable（回退过/作废/放弃的对话不能收卷）
   → closing.js showClosingDialog({ getContext, notice, target })
@@ -73,7 +73,7 @@ computeNext（index.js）在 !card 时依次判断：
   已合并的「保留结局」重写 → 「重写已合并」（不再往下开卷）
   noNextPlan（总纲里没有第 N+1 卷）→ 「规划后续卷」
   roughNext（第 N+1 卷只是粗纲）→ 「细化第N+1卷」
-  否则 → 「开下一卷」（面板第 3 组的「开下一卷」任何时候都能直接点）
+  否则 → 「开下一卷」（面板的「开下一卷」任何时候都能直接点）
 openNextVolume → openVolumeChat({ first: false })
   nextVolumePending 锁；assertNovelBook；正在生成就拒绝；assertWritable
   本卷没收卷：只提醒，照常开

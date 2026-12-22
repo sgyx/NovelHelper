@@ -22,7 +22,7 @@
 | `spice.js` | 纯逻辑，不碰酒馆。分章 `bookSections` / `sectionAt`；人物摘录 `nameExcerpts`；范围 `rangeOf`、上限 `wholeLimit`（`WHOLE_DEFAULT` / `WHOLE_HARD`）；提示词 `SPICE_INSTRUCTIONS`（整段）、`SPOT_INSTRUCTIONS`（只写一处）、`SPICE_FORMAT` / `SPICE_LEAD` / `SPICE_REMINDER` / `SPICE_MARKERS`；请求 `rangeRequest` / `spotRequest` / `continueRequest`；解析 `parsePatches` / `cleanAnchor`；定位 `indexNormalized` / `locate` / `snapEnd` / `locateIn`；落改动 `paragraphStyle` / `editFor` / `layoutEdit` / `resolvePatches` / `spotPatch`；合成导出 `applyEdits` / `itemEdits` / `rangeText` / `changesText` / `changeList` / `spicedFileName` |
 | `spice-dialog.js` | `showSpiceDialog`：一屏四块（原文 → 要加什么 → 结果 → 导出）、请求与截断续写 `ask`、报错说明 `errorNote`、进度存取（`JOB_VERSION`、`pj:` / `pt:`）、上限 `spiceCap` |
 | `index.js` | `openSpice`：面板入口，`spiceOpen` 防重复打开 |
-| `panel.js` | 面板第 1 组按钮 `spiceBook`「原作加料」 |
+| `panel.js` | 「从别人的小说开始」`fromNovel`，选「原作加料」（选项在 `entry-choices.js` 的 `spiceBook`） |
 | `settings.js` | `TASKS` 里的路由 `spice`（side，默认 `maxTokens` 12288） |
 | `prompt-extras.js` / `prompt-dialog.js` | 附加要求 `spice`（整段、重写、自己加都带上）；设置「提示词」页的默认提示词 `defaultText.spice`（两套指令拼在一起显示） |
 | `chunking.js` | `decode`（txt 编码）、`hashText`（进度键）、`cutChoices`（「从 __ 到 __」）、`findChapters`（经 `bookSections`）、`isBlockedError` / `isGenericError` |
@@ -35,7 +35,7 @@
 ## 流程 / 调用链
 
 ```
-面板「原作加料」→ index.js openSpice → showSpiceDialog({ getContext, notice })
+面板「从别人的小说开始」→ 选「原作加料」→ index.js openSpice → showSpiceDialog({ getContext, notice })
   打开时 savedJobs()：扫 IndexedDB 里 pj:* 且 v === JOB_VERSION 的进度 → 「保存的加料」列表（打开 / 丢弃）
      打开 → 读 pt:<hash> 的原文 → loadText；原文不在了提示重新选 txt
      丢弃 → 删 pj:<hash> 和 pt:<hash>（正打开的那份不让丢）
@@ -274,7 +274,7 @@ item = {
 
 ## 改动时要同步
 
-- 改按钮名、弹窗流程、导出方式：`dialogs.js` 的 `showGuideDialog`、`docs/使用手册.md` 原作加料一节、`CHANGELOG.md`、`manifest.json` 版本号；按钮还要改 `panel.js` 的 `GROUPS`（`spiceBook`）和 `index.js` 的 `handlers`。
+- 改按钮名、弹窗流程、导出方式：`dialogs.js` 的 `showGuideDialog`、`docs/使用手册.md` 原作加料一节、`CHANGELOG.md`、`manifest.json` 版本号；选项还要改 `entry-choices.js` 的 `sourceChoices`（`spiceBook`）和 `index.js` 的 `CHOICE_ACTIONS`。
 - 改提示词：`prompt-dialog.js` 的 `defaultText.spice` 是直接拼 `SPICE_INSTRUCTIONS` 和 `SPOT_INSTRUCTIONS` 的，新加一套指令要一起加进去；附加要求的说明在 `prompt-extras.js` 的 `PROMPT_GROUPS`。
 - 改路由：`settings.js` 的 `TASKS`；`route-picker.js` 的 `SHORT_LABELS` 现在没有 `spice`，显示时回退用 `TASKS` 里的 `label`「原作加料」；手册「模型怎么选」。
 - 改 `cutChoices`、`findChapters`、`decode`：这里和续写共用，见 `doc/continuation/chunking.md`、`doc/continuation/continuation.md`。

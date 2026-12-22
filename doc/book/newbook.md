@@ -23,7 +23,7 @@
 | `newbook-state.js` | 中间结果（`volume.newBook`）的读取、作废判断、重开时的说明文字 |
 | `book-workflow.js` | 建书的提示词与规则常量、`proposedEntries`（模型 JSON → 条目 spec）、`createNovelBook`、`bindBook`、`nameCurrentChat`、`assertWritingChat` |
 | `draft.js` | 导入大纲的纯逻辑：切节、合并修改、归位、拼总纲、分卷检查、讨论注入 |
-| `draft-dialog.js` | 「导入已有大纲」弹窗：选文件 / 粘贴、看分节、存进对话；`showDraftDialog({ adapt: true, onInsert })` 是改写原作的粘贴入口；`askAdaptSource` 是面板「改写原作」的第一句话（有没有原作大纲） |
+| `draft-dialog.js` | 「导入已有大纲」弹窗：选文件 / 粘贴、看分节、存进对话；`showDraftDialog({ adapt: true, onInsert })` 是改写原作的粘贴入口；`askAdaptSource` 是「改写原作」的第一句话（有没有原作大纲） |
 | `adapt.js` | 改写原作的纯逻辑（1.21.0）：`adaptMessage` / `ADAPT_BLANKS`（第一条消息）、`ADAPT_REVISE_NOTE`、`ADAPT_BUILD_NOTE`、`parseAdaptKeep`；从原作 txt 拼底稿的几个函数见 `doc/continuation/continuation.md` |
 | `discussion.js` | `DIGEST_INSTRUCTIONS`、`splitDigest`、`discussionTranscript`（整理定案用，归讨论类文档） |
 | `wb-check.js` | 在现成世界书上开书时的 `buildCopy`、`SECRET_SPLIT_INSTRUCTIONS`、`applySecretSplits`、`insertSecrets` |
@@ -31,7 +31,7 @@
 ## 流程 / 调用链
 
 ```
-面板「新建小说世界书」 → index.js openNewBook → showNewBookDialog
+面板「下一步：新建小说世界书」或「开新书」→「已经聊好了」 → index.js openNewBook → showNewBookDialog
   ├─ 第一步（普通 / 借设定 / 现成世界书）digest 按钮
   │    runTask('buildBook', promptId 'digest', markers ['【定案】','【未定】'])
   │    → splitDigest → marked=false 直接报错（多半是预设里的写作条目压过了任务）
@@ -93,7 +93,7 @@
 ## 创建与绑定
 
 - `createNovelBook(getContext, chat, requestedName, entries, { base })`：
-  书名过 `getSanitizedFilename`；用 `worldRequest('list')` 查重名（NFC 规范化 + 忽略大小写），重名直接拒绝（沿用旧书请用「本卷世界书」）；
+  书名过 `getSanitizedFilename`；用 `worldRequest('list')` 查重名（NFC 规范化 + 忽略大小写），重名直接拒绝（沿用旧书点面板状态区「世界书」那一行的「选择」）；
   `base` 给了就在它的 `structuredClone` 上加条目（编号由酒馆往后排，不撞原书号）；每条 `createWorldInfoEntry` 后设
   `comment / content / key / constant / position: 1 / addMemo: true / matchWholeWords: false / displayIndex`，
   停用 spec 加 `disable: true`，`BUDGET_EXEMPT_TITLES` 里的加 `ignoreBudget: true`，总纲加 `scanDepth: 1, preventRecursion, excludeRecursion`；
@@ -161,7 +161,7 @@ newBook = {
 改写原作 = 导入已有大纲，只是底稿换成原作的大纲、讨论从「原作是这样，我想改成那样」开始。讨论、落修改、按节归位、建书、开卷全是现成的，
 所以不另起一套流程，只在几处按 `draft.adapt` 换说法、加说明（方案见 `doc/continuation/adapt_redesign.md`「二、改写」）。
 
-- **底稿从哪来**：面板「改写原作」→ `index.js` 的 `openAdapt` → `askAdaptSource` 问有没有原作大纲。
+- **底稿从哪来**：面板「从别人的小说开始」→「改写原作」→ `index.js` 的 `openAdapt` → `askAdaptSource` 问有没有原作大纲。
   「有」→ `showDraftDialog({ adapt: true, onInsert })`，粘贴或选文件，存成带 `adapt` 的 `volume.draft`；
   「没有」→ 续写弹窗的 `adapt` 用途，补档后 `assembleAdaptDraft` 拼成底稿再「存进对话」（`doc/continuation/continuation.md`）。
   两条路最后都把 `adaptMessage(title)` 填进输入框，光标在【想怎么改】下。当前对话已经属于作品（`assertFreshChat` 不过）或者有用户发过的消息时，`openAdapt` 先 `doNewChat`：

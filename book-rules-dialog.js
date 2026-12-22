@@ -49,12 +49,12 @@ export function voiceNote(result) {
     return lines.join('\n');
 }
 
-export async function showBookRulesDialog({ getContext, notice, onSaved, onDefineVoice, onSpeech }) {
+export async function showBookRulesDialog({ getContext, notice, onSaved, onDefineVoice, onSpeech, onCheck }) {
     const context = getContext();
     const current = activeBook(context);
     // 只认对话绑定的作品书：没绑时 activeBook 会退回角色自带的世界书，那可能是别人角色卡里的书，不能往里写
     if (!current || !context.chatMetadata?.[METADATA_KEY]) {
-        throw new Error('当前对话还没绑定作品世界书。先「新建小说世界书」或用「本卷世界书」选一本，再打开本书设置。');
+        throw new Error('当前对话还没绑定作品世界书。先「新建小说世界书」或在面板状态区「世界书」那一行点「选择」选一本，再打开本书设置。');
     }
     // 重写本卷时对话绑的是工作副本；设置一律存在主书里，重写、合并、换卷都读同一份
     const book = baseBookName(current.name);
@@ -89,7 +89,7 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
     const voice = field('文风（可选）',
         '这本书自己的写法：口吻、叙述离主角多近、幽默从哪来、句子长短，以及和通用写法规范冲突时怎么办。'
         + `填了就每章跟章节卡一起发给模型，审稿也按它查；空着就是不用这个功能。建议 ${VOICE_LIMIT} 字以内，只写和通用规范不同的，不点名具体人物，不写以后的剧情。`
-        + '想和 AI 慢慢定，点下面的「文风对话」：从头定，或者写了几章后对着正文校准。',
+        + '想和 AI 慢慢定，点最上面「可选的工具」里的「文风对话」：从头定，或者写了几章后对着正文校准。',
         '例：叙述紧贴主角，吐槽从他心里和嘴里出来，旁白不抖机灵；对话短，少用「说」「道」，多直接接话。',
         saved.voice, 4);
     const voiceChecks = el('pre', 'novel-workflow-hint novel-workflow-voice-checks');
@@ -97,19 +97,41 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
     voice.box.append(voiceChecks);
     const defineVoice = el('button', 'menu_button', '文风对话（定文风 / 校准文风）');
     defineVoice.type = 'button';
-    // 轻量模式的书不开文风对话（面板「文风」按钮也只在剧情模式显示）；想用文风直接在这一栏手填
+    // 轻量模式的书不开文风对话；想用文风直接在这一栏手填
     defineVoice.hidden = !onDefineVoice || saved.mode === '轻量';
     // 人物说话行只对填了文风的书（没启用文风的书，人物条目格式一点不变）
     const speechButton = el('button', 'menu_button', '人物说话');
     speechButton.type = 'button';
     speechButton.hidden = !onSpeech || saved.mode === '轻量' || !saved.voice;
+    const checkButton = el('button', 'menu_button', '世界书体检');
+    checkButton.type = 'button';
+    checkButton.hidden = !onCheck;
+    // 文风对话、人物说话、体检的入口都收在这里（1.31.0 起面板上不再单独摆）。放最上面但折起来：
+    // 压在一长串输入框下面，手机上要翻很久才看得到；全摊开，第一次用的人又会以为必须先做完这几样
+    const tools = el('details', 'novel-workflow-book-rules-tools');
+    const toolRows = [
+        [defineVoice, '单开一个对话，和 AI 慢慢定这本书的写法；写了几章后还能对着正文校准'],
+        [speechButton, '每个人物怎么说话、对主角什么态度，放在一起改'],
+        [checkButton, '检查这本书的条目：有没有角色扮演用的、关键词会不会误触发、每章要带多少字。改之前自动存一份备份'],
+    ].filter(([button]) => !button.hidden);
+    tools.hidden = !toolRows.length;
+    tools.append(el('summary', '', `可选的工具：${toolRows.map(([button]) => button.textContent.replace(/（.*）/, '')).join('、')}`));
+    for (const [button, text] of toolRows) {
+        const line = el('div', 'novel-workflow-actions');
+        line.append(button, el('span', 'novel-workflow-hint', text));
+        tools.append(line);
+    }
+    // 有改动没保存时点上面的工具，提示要出现在按钮旁边：表单底部的状态栏这时多半在屏幕外
+    const toolStatus = el('span', 'novel-workflow-hint');
+    toolStatus.setAttribute('role', 'status');
+    tools.append(toolStatus);
     const actions = el('div', 'novel-workflow-actions');
     const saveButton = el('button', 'menu_button', '保存');
     saveButton.type = 'button';
     const status = el('span', 'novel-workflow-hint');
     status.setAttribute('role', 'status');
-    actions.append(saveButton, defineVoice, speechButton, status);
-    root.append(position, plan.box, write.box, voice.box, actions);
+    actions.append(saveButton, status);
+    root.append(tools, position, plan.box, write.box, voice.box, actions);
 
     const inputs = { focus: focus.input, pace: pace.input, structure: structure.input, plan: plan.input, write: write.input, voice: voice.input };
     const showVoiceChecks = () => {
@@ -129,6 +151,7 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
     const dirty = () => Object.entries(values()).some(([key, value]) => value !== base[key]);
     const sync = () => {
         saveButton.disabled = busy || !dirty();
+        toolStatus.textContent = '';
         warned = false;
     };
     for (const input of Object.values(inputs)) {
@@ -171,12 +194,12 @@ export async function showBookRulesDialog({ getContext, notice, onSaved, onDefin
 
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
     let leaveFor = null;
-    // 先关弹窗再开文风对话、人物说话：开着的弹窗之后一保存，表单里的旧值会盖掉别处刚写进来的
-    for (const [node, run] of [[defineVoice, onDefineVoice], [speechButton, onSpeech]]) {
+    // 先关弹窗再开文风对话、人物说话、体检：开着的弹窗之后一保存，表单里的旧值会盖掉别处刚写进来的
+    for (const [node, run] of [[defineVoice, onDefineVoice], [speechButton, onSpeech], [checkButton, onCheck]]) {
         node.addEventListener('click', async () => {
             if (busy) return;
             if (dirty()) {
-                status.textContent = '有改动还没保存：先保存，或撤回改动，再走。';
+                toolStatus.textContent = '下面的设置有改动还没保存：先点最下面的「保存」，或者撤回改动，再来点这里。';
                 return;
             }
             leaveFor = run;

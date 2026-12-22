@@ -124,7 +124,7 @@ export async function bindBook(getContext, chat, name, extra = null) {
     const stored = response.ok ? await response.json() : null;
     assertWritingChat(chat, getContext());
     if (stored?.[0]?.chat_metadata?.[METADATA_KEY] !== name) {
-        throw new Error('未能确认对话的世界书绑定已保存。请在「本卷世界书」里检查或重选。');
+        throw new Error('未能确认对话的世界书绑定已保存。请在面板状态区「世界书」那一行点「选择」检查或重选。');
     }
     document.querySelectorAll('.chat_lorebook_button').forEach(button => button.classList.add('world_set'));
 }
@@ -147,7 +147,7 @@ export async function createNovelBook(getContext, chat, requestedName, entries, 
     const taken = names.some(item => String(item).normalize('NFC').toLowerCase() === canonical)
         || (shown !== null && Object.keys((await worldRequest(context, 'get', { name }))?.entries ?? {}).length > 0);
     if (taken) {
-        throw new Error('已有同名世界书。沿用原有作品时可用「本卷世界书」选择它。新作品请换个名称。');
+        throw new Error('已有同名世界书。沿用原有作品时，在面板状态区「世界书」那一行点「选择」选它。新作品请换个名称。');
     }
     const data = base ? structuredClone(base) : { entries: {} };
     for (const spec of entries) {

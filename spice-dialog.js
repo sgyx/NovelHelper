@@ -88,7 +88,7 @@ export async function showSpiceDialog({ getContext, notice }) {
     const root = el('section', 'novel-workflow-archive novel-workflow-spice');
     root.innerHTML = `
         <h3>原作加料</h3>
-        <p class="novel-workflow-hint">在一段原文里加几段（比如把一笔带过的场面写出来），原文其余部分一字不动，导出加料后的文本。不碰对话和世界书。要改剧情走向、改结局，用面板上的「改写原作」。</p>
+        <p class="novel-workflow-hint">在一段原文里加几段（比如把一笔带过的场面写出来），原文其余部分一字不动，导出加料后的文本。不碰对话和世界书。要改剧情走向、改结局，到「从别人的小说开始」里选「改写原作」。</p>
         <div data-saved></div>
         <div class="novel-workflow-section">
             <h4>原文</h4>

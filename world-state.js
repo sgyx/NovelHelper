@@ -90,7 +90,7 @@ export function assertSameChat(expected, context) {
 
 export function assertNovelBook(book) {
     if (Object.values(book.entries).some(entry => entry?.comment === '通用正文写作规范')) {
-        throw new Error('通用写作指导应跨书共用。请用「本卷世界书」选择这部小说的专属世界书。');
+        throw new Error('通用写作指导应跨书共用。请在面板状态区「世界书」那一行点「选择」，换成这部小说的专属世界书。');
     }
 }
 
@@ -258,7 +258,7 @@ export async function readSourceBook(context, name) {
 
 /** readSourceBook 的问题说成一句话：text 是出了什么事，fix 是怎么办（调用方在两句中间可以插自己的后果） */
 export function sourceBookProblem(name, problem, error = null) {
-    const again = '或者新开对话重新「用现成世界书开书」';
+    const again = '或者新开对话，点「开新书」重新选「用现成世界书开书」';
     if (problem === 'gone') return { text: `酒馆里已经没有叫《${name}》的世界书了（被改名或删掉了）`, fix: `把原书改回这个名字，${again}` };
     if (problem === 'empty') return { text: `原书《${name}》还在，但里面一条条目都没有`, fix: `把原书内容重新导入这本世界书，${again}` };
     if (problem === 'error') return { text: `读取原书《${name}》时出错：${error?.message || error || '未知错误'}`, fix: '刷新页面后再试' };

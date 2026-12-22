@@ -1,83 +1,53 @@
 // 面板只管长相和文案，不引用酒馆模块：这样能脱离酒馆单独打开预览页调样式。
 // 按钮按「准备 → 写作 → 收尾」的实际使用顺序分组，每个按钮带一句说明，
-// 因为光看「本卷世界书」「开下一卷」这类名字，猜不出点了会发生什么。
+// 因为光看「收卷」「开下一卷」这类名字，猜不出点了会发生什么。
 
 export const PANEL_ID = 'novel-writing-workflow';
 
 export const GROUPS = [
     {
-        step: '1',
-        title: '准备作品',
-        hint: '每部小说做一次',
+        // 没绑书的对话只显示这一组：第一次用的人只需要先回答「自己的故事，还是从别人的书开始」，
+        // 具体哪种开法点开再选（entry-choices.js）
+        title: '开始一本书',
+        hint: '拿不准就点第一个',
+        // 弹出菜单里也把说明写出来：总共就两个按钮放得下，而第一次用的人没法悬停看提示（手机上更没有悬停）
+        wide: true,
         actions: [
             {
-                id: 'newBook',
+                id: 'startBook',
                 scope: 'start',
                 icon: 'fa-book-medical',
-                label: '新建小说世界书',
-                desc: '在开书讨论的对话里用：先通读讨论整理出定案，再拆成世界书条目，创建后可直接开第一卷',
+                label: '开新书',
+                desc: '写自己的故事。只有个想法、大纲写好了、有现成的世界书，或者想马上开写，点开选一种',
             },
             {
-                id: 'continueBook',
+                id: 'fromNovel',
                 scope: 'start',
-                icon: 'fa-file-import',
-                label: '续写已有小说',
-                desc: '导入原作 txt，全书逐段整理或用现成大纲补最后几章，生成续写用的世界书，再开续写卷；也可以只借原作的设定开一本新书',
+                icon: 'fa-book-open-reader',
+                label: '从别人的小说开始',
+                desc: '手上有一本小说（txt 或大纲）：接着往下写、改成另一个故事、只借它的世界观，或者只给原文加几段',
             },
-            {
-                id: 'adaptBook',
-                scope: 'start',
-                icon: 'fa-pen-nib',
-                label: '改写原作',
-                desc: '把别人的书改成另一个故事（改结局、改感情线、换走向）：原作大纲粘贴进来或从原作 txt 建立，在对话里和 AI 定怎么改（从头改还是保留前面一段也在对话里定），再按改后的大纲一卷一卷重新写',
-            },
-            {
-                id: 'spiceBook',
-                icon: 'fa-pepper-hot',
-                label: '原作加料',
-                desc: '给一段原文加料（比如把一笔带过的场面写出来）：选 txt 圈一段范围或直接粘贴，写一句要加什么，逐条勾选、不满意的按意见重写，导出加料后的文本，原文其余部分一字不动',
-            },
-            {
-                id: 'lightBook',
-                scope: 'start',
-                icon: 'fa-bolt',
-                label: '轻量开书',
-                desc: '为某个爽点、某类场面写的书：不要总纲和分卷，填人设、想看的、文风就能开写，写几章排几章',
-            },
-            {
-                id: 'importDraft',
-                scope: 'start',
-                icon: 'fa-file-lines',
-                label: '导入已有大纲',
-                desc: '已经写好了整份大纲（比如用别的模型写的）：导入后在对话里改几处，再按底稿建世界书，分卷大纲原文不重写、不压缩',
-            },
-            {
-                id: 'fromWorldbook',
-                scope: 'start',
-                icon: 'fa-book-atlas',
-                label: '用现成世界书开书',
-                desc: '拿别人写好的世界书来写：先体检（停用扮演用的变量、状态栏、输出格式，检查关键词和每章负担），复制成新书再轻量开写，原书不动',
-            },
-            {
-                id: 'chooseBook',
-                icon: 'fa-link',
-                label: '本卷世界书',
-                desc: '给当前对话选择或更换这部小说的专属世界书，续写已有作品时用',
-            },
+        ],
+    },
+    {
+        step: '1',
+        title: '这本书',
+        hint: '建书时会自动填好，随时能改',
+        actions: [
             {
                 id: 'bookRules',
                 scope: 'book',
-                icon: 'fa-clipboard-list',
+                icon: 'fa-sliders',
                 label: '本书设置',
-                desc: '这本书的定位（核心看点、节奏、结构）和每卷都要交代的要求：排纲时按它分配主线和支线，正文要求每章写正文时带上',
+                desc: '这本书的看点、节奏，和每章都要守的要求。想细调文风、检查世界书条目，也在里面',
             },
             {
+                // 只在文风对话里单独显示：在那里它是主要操作（参照小说、整合），不该再绕一层本书设置
                 id: 'voice',
-                scope: 'book',
-                mode: 'plot',
+                scope: 'voice',
                 icon: 'fa-feather',
                 label: '文风',
-                desc: '可选：单开一个文风对话定这本书的写法，可以导入想参照的小说、试写对比，定好后整合进本书设置的【文风】，每章写正文时带上；在文风对话里点这里导入参照小说、整合进世界书',
+                desc: '这个文风对话的操作：导入参照小说、把定好的文风整合进本书设置、再开一个文风对话',
             },
             {
                 id: 'threads',
@@ -102,13 +72,6 @@ export const GROUPS = [
                 icon: 'fa-arrow-up-right-dots',
                 label: '升级成剧情模式',
                 desc: '写着写着想认真写下去：按已写的内容整理出总纲、人物条目和故事线，之后收卷、规划后续卷',
-            },
-            {
-                id: 'checkBook',
-                scope: 'book',
-                icon: 'fa-stethoscope',
-                label: '世界书体检',
-                desc: '检查这本书：扮演用的条目、会误触发的关键词、每章要带多少字，确认后直接改（先存快照）；用现成世界书开的书还能对比合并原书新版本',
             },
         ],
     },
@@ -214,13 +177,6 @@ export const GROUPS = [
                 desc: '这个对话写得太长时：新开一个对话，带上剧情状态和最后一章的结尾接着写',
             },
             {
-                id: 'exportVolume',
-                icon: 'fa-file-export',
-                label: '导出本卷 txt',
-                lightLabel: '导出本段 txt',
-                desc: '把这个对话里写的正文按章号排好导出成一个 txt，每章取最后一版，文件名按「书名 第N卷（第a-b章）」起好',
-            },
-            {
                 id: 'nextVolume',
                 mode: 'plot',
                 icon: 'fa-forward-step',
@@ -231,8 +187,8 @@ export const GROUPS = [
     },
     {
         step: '4',
-        title: '扩展与改写',
-        hint: '写完计划想接着写，或者对写过的不满意',
+        title: '规划与重写',
+        hint: '大纲写完了想接着写，或者对写过的不满意',
         actions: [
             {
                 id: 'planNext',
@@ -242,25 +198,11 @@ export const GROUPS = [
                 desc: '原计划写完了还想接着写，或者下一卷在总纲里还只是粗纲要写全：在卷对话里点是新开一个规划讨论，在开书讨论对话里点是接着原来的讨论聊；定下后面几卷后整理进总纲（补新人物、恢复回归的退役条目），再开新卷。在别处写好了后续卷大纲的，在规划讨论里点「整理进总纲」选「导入」，原文写进总纲、不改写',
             },
             {
-                id: 'rollback',
+                id: 'redo',
                 mode: 'plot',
                 icon: 'fa-rotate-left',
-                label: '回退到第 N 章',
-                desc: '本卷从某一章起整段重写：剧情状态、那几章改过的条目、进度都退回去，在分支对话里接着写；动手前先存整本快照',
-            },
-            {
-                id: 'rewrite',
-                mode: 'plot',
-                icon: 'fa-pen-ruler',
-                label: '重写本卷',
-                desc: '重写已收卷的某一卷：在这本书任何一个对话里都能点，弹窗里选第几卷（那一卷的对话删了也行）；从上一卷末的快照复制工作副本来写，主世界书不动；可保留结局或改结局，写完再合并',
-            },
-            {
-                id: 'cleanSnapshots',
-                scope: 'book',
-                icon: 'fa-broom',
-                label: '清理快照',
-                desc: '列出这本书的快照和重写工作副本，一次删掉不要的：回退前、重写前、体检前的备份和作废的卷末快照默认勾上，卷末快照默认不勾，重写对话在用的工作副本删不了',
+                label: '回退 / 重写',
+                desc: '对写过的不满意：这一卷从某一章起重来，或者把已经收卷的某一卷整卷重写。只改几句文字不用来这里，直接改那一章就行',
             },
         ],
     },
@@ -275,7 +217,7 @@ function el(tag, className, text) {
 
 /**
  * 面板的正文（状态、下一步、分组按钮、设置）。扩展面板和输入框上方的弹出菜单各用一份，长得一样、走同一套 handlers。
- * compact：弹出菜单里不显示每个按钮的说明（放进鼠标悬停提示），一屏放得下；
+ * compact：弹出菜单里不显示每个按钮的说明（放进鼠标悬停提示），一屏放得下；标了 wide 的组例外；
  * onAction：点了任何按钮之后调用，弹出菜单用它把自己收起来。
  */
 export function buildContent(handlers, { compact = false, onAction = null } = {}) {
@@ -283,7 +225,18 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
     const content = el('div', `novel-workflow-panel${compact ? ' novel-workflow-compact' : ''}`);
 
     const status = el('dl', 'novel-workflow-status');
-    const bookValue = el('dd');
+    // 换世界书是偶尔做一次的事，放在「世界书」这一行就地选，不占一个大按钮：
+    // 开新书时插件会自动建好并绑上，第一次用的人用不到，单独摆个按钮反而像是必须先做的一步
+    const bookValue = el('dd', 'novel-workflow-length');
+    const bookText = el('span');
+    const bookButton = el('button', 'menu_button novel-workflow-inline-button', '选择');
+    bookButton.type = 'button';
+    bookButton.title = '给当前对话选一本已有的作品世界书。开新书时会自动建好并选上，不用点这里';
+    bookButton.addEventListener('click', () => {
+        handlers.chooseBook?.();
+        after();
+    });
+    bookValue.append(bookText, bookButton);
     const stateValue = el('dd');
     const volumeValue = el('dd');
     // 本章字数：模型数不清自己写了多少，写完就把差距摆出来，差太多时给一键压缩或扩写。
@@ -315,9 +268,18 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
     const warningValue = el('dd');
     warningValue.dataset.tone = 'warn';
     warningTerm.hidden = warningValue.hidden = true;
+    // 还没有内容（「—」）的行，在没绑书的对话里整行收起来：第一次打开面板时一排「—」只会让人觉得哪里没弄好
+    const progressRows = [['剧情状态', stateValue], ['本卷进度', volumeValue], ['本章字数', lengthValue]].map(([name, value]) => ({ term: el('dt', '', name), value }));
+    let unbound = true;
+    const syncRows = () => {
+        for (const { term, value } of progressRows) {
+            const text = value === lengthValue ? lengthText.textContent : value.textContent;
+            term.hidden = value.hidden = unbound && (!text || text === '—');
+        }
+    };
     status.append(
-        el('dt', '', '世界书'), bookValue, warningTerm, warningValue, el('dt', '', '剧情状态'), stateValue, el('dt', '', '本卷进度'), volumeValue,
-        el('dt', '', '本章字数'), lengthValue, el('dt', '', '正文模型'), modelValue,
+        el('dt', '', '世界书'), bookValue, warningTerm, warningValue, ...progressRows.flatMap(({ term, value }) => [term, value]),
+        el('dt', '', '正文模型'), modelValue,
     );
     content.append(status);
 
@@ -339,10 +301,12 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
     // 按这本书的模式显示按钮：轻量模式的书没有总纲、不收卷，那些按钮留着只会让面板变挤、点了也用不上
     const modal = [];
     for (const group of GROUPS) {
-        const section = el('section', 'novel-workflow-group');
+        const section = el('section', `novel-workflow-group${group.wide ? ' novel-workflow-group-wide' : ''}`);
+        const brief = compact && !group.wide;
         const heading = el('div', 'novel-workflow-group-title');
         const hint = el('span', 'novel-workflow-group-hint', group.hint);
-        heading.append(el('span', 'novel-workflow-step', group.step), el('span', '', group.title));
+        if (group.step) heading.append(el('span', 'novel-workflow-step', group.step));
+        heading.append(el('span', '', group.title));
         heading.append(hint);
         section.append(heading);
         const buttons = [];
@@ -354,7 +318,7 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
             const label = el('span', 'novel-workflow-action-label', action.label);
             button.append(icon, label);
             const desc = el('span', 'novel-workflow-action-desc', action.desc);
-            if (compact) button.title = action.desc;
+            if (brief) button.title = action.desc;
             else button.append(desc);
             buttons.push({ action, button, desc, label });
             button.addEventListener('click', () => {
@@ -363,24 +327,30 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
             });
             section.append(button);
         }
-        modal.push({ group, section, hint, buttons });
+        modal.push({ group, section, hint, buttons, brief });
         content.append(section);
     }
 
-    // mode：none = 对话还没绑作品书（只显示开新书的入口）；plot / light = 绑了书，按书的模式显示，开新书的入口藏起来
-    function setBookMode(mode) {
+    // mode：none = 对话还没绑作品书，只显示「开始一本书」：写章、收卷这些没有书都用不了，摆出来只会让人不知道先点哪个；
+    // plot / light = 绑了书，按书的模式显示，开新书的入口藏起来。voice：这是文风对话，多显示「文风」
+    function setBookMode(mode, { voice = false } = {}) {
         const light = mode === 'light';
         const bound = mode !== 'none';
-        for (const { group, section, hint, buttons } of modal) {
+        unbound = !bound;
+        syncRows();
+        const visible = action => {
+            if (!bound) return action.scope === 'start';
+            if (action.scope === 'start' || (action.scope === 'voice' && !voice)) return false;
+            return !action.mode || action.mode === (light ? 'light' : 'plot');
+        };
+        for (const { group, section, hint, buttons, brief } of modal) {
             let shown = 0;
             for (const { action, button, desc, label } of buttons) {
-                button.hidden = (Boolean(action.mode) && action.mode !== (light ? 'light' : 'plot'))
-                    || (action.scope === 'start' && bound)
-                    || (action.scope === 'book' && !bound);
+                button.hidden = !visible(action);
                 label.textContent = light && action.lightLabel ? action.lightLabel : action.label;
                 if (!button.hidden) shown++;
                 const text = light && action.lightDesc ? action.lightDesc : action.desc;
-                if (compact) button.title = text;
+                if (brief) button.title = text;
                 else desc.textContent = text;
             }
             hint.textContent = light && group.lightHint ? group.lightHint : group.hint;
@@ -416,10 +386,10 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
     backupButton.type = 'button';
     const backupIcon = el('i', 'fa-solid fa-box-archive');
     backupIcon.setAttribute('aria-hidden', 'true');
-    backupButton.append(backupIcon, el('span', '', '备份'));
-    backupButton.title = '把整本书（世界书、快照、全部讨论和卷对话、合并记录）导出成一个文件，或从备份文件恢复';
+    backupButton.append(backupIcon, el('span', '', '备份与导出'));
+    backupButton.title = '把正文导出成 txt、备份整本书或从备份恢复、清理用不着的自动备份';
     backupButton.addEventListener('click', () => {
-        handlers.backup?.();
+        handlers.keep?.();
         after();
     });
     // 用量也是隔一阵看一次的，不属于写作流程，和备份、设置一起放底部
@@ -456,12 +426,13 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
             : lengthActionLabel.startsWith('调高')
                 ? '字数打了折扣还写短了：比例调高 10 个百分点，隐藏短的那一版，插一条重写本章的指令，发送后写出新的一版'
                 : '往输入框插一条压缩指令：先删过场和重复描写，必达事件、关键对白和收章点保留';
-        bookValue.textContent = book;
+        bookText.textContent = book;
         bookValue.dataset.tone = bookTone;
         stateValue.textContent = state;
         stateValue.dataset.tone = stateTone;
         volumeValue.textContent = volume;
         volumeValue.dataset.tone = volumeTone;
+        syncRows();
     }
 
     /** 下一步按钮。没有 action 时禁用（比如还没打开对话）。 */

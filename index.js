@@ -32,6 +32,8 @@ import { readThreads, withPlanThreads } from './threads.js';
 import { draftInjection, readRevision } from './draft.js';
 import { ensureInjections } from './prompt-guard.js';
 import { askAdaptSource, showDraftDialog } from './draft-dialog.js';
+import { askChoice } from './choice-dialog.js';
+import { keepChoices, redoChoices, sourceChoices, startChoices } from './entry-choices.js';
 import { showSpiceDialog } from './spice-dialog.js';
 import { BATCH_SIZE, batchPrompt, lightStage, markDoneTarget, readLooks } from './light.js';
 import { assertFreshChat, showLightBookDialog, showLooksDialog, showMarkDoneDialog, showTidyDialog, showUpgradeDialog } from './light-dialogs.js';
@@ -211,7 +213,7 @@ function maybeVoiceHint(context, book, rules, volume) {
     if (volume.archivedThrough < 3 || volume.archivedThrough > 5) return;
     if (bookRegistry(context, book).voice.hinted) return;
     saveVoiceRecord(context, book, { hinted: true });
-    notice(`第一卷已经定稿到第 ${volume.archivedThrough} 章，可以校准文风了：在这个对话里点面板「文风」→「校准文风」，对着写出来的几章调。不想调就不用管，这条只提醒一次。`, 'info');
+    notice(`第一卷已经定稿到第 ${volume.archivedThrough} 章，可以校准文风了：在这个对话里点面板「本书设置」→「文风对话」→「校准文风」，对着写出来的几章调。不想调就不用管，这条只提醒一次。`, 'info');
 }
 
 /** 文风对话里的消息，按 voice.js 的 latestSummary 要的格式：取页面上看到的正文，隐藏的消息标出来 */
@@ -280,7 +282,8 @@ function describeVolume(context, book, volume) {
     }
     if (volume.role === 'discussion') return { volume: '开书讨论对话（各卷在新对话里写）', volumeTone: 'muted' };
     if (volume.light && !volume.cards.length) return { volume: `第${volume.volume ?? 1}段 · 还没排章节，先「排一批」`, volumeTone: 'muted' };
-    if (!volume.cards.length) return { volume: '未保存本卷大纲', volumeTone: 'muted' };
+    // 还没有书的对话谈不上本卷进度：给「—」，面板会把这一行收起来（panel.js 的 syncRows）
+    if (!volume.cards.length) return { volume: inBook(context, volume) ? '未保存本卷大纲' : '—', volumeTone: 'muted' };
     const card = nextCard(volume);
     const total = volume.cards.length;
     // 按本卷大纲里的章数算进度：续写卷的章号接着原作（比如 321～340），不能拿章号当分母
@@ -342,6 +345,11 @@ function describeLength(context, volume, latest = () => latestChapterReply(conte
     return { length: finalized ? `${length} · 已定稿` : length, lengthShort, lengthTone: rewrite ? 'warn' : check.tone, lengthAction: fix?.run ?? null, lengthActionLabel: fix?.label ?? '' };
 }
 
+/** 作者在这个对话里发过消息没有（开场白、隐藏的不算）：决定没建书时先引去选开法，还是去整理讨论 */
+function hasTalked(context) {
+    return Boolean(context.chat?.some(message => message.is_user && !message.is_system));
+}
+
 function computeNext(context, book, volume, { noNextPlan = false, roughNext = null, written = 0, latest = () => latestChapterReply(context) } = {}) {
     // 只有角色主世界书、本对话又没有任何进度时，多半是新开的讨论对话：
     // 写作角色的主世界书通常是跨书共用的写作规范，不该把人引去直接排纲。
@@ -356,7 +364,11 @@ function computeNext(context, book, volume, { noNextPlan = false, roughNext = nu
         return { label: '新建小说世界书', desc: '大纲已经导入：要改的地方先在对话里说（输入框上方「规划提示词」里有导入大纲专用的几步），定了点这里，按底稿建世界书', icon: 'fa-book-medical', action: openNewBook };
     }
     if (!book || onlyCharacterBook) {
-        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里生成世界书；已经写好了整份大纲用「导入已有大纲」；只为某个爽点写、不要总纲用「轻量开书」；续写别人的书用「续写已有小说」，把别人的书改成另一个故事用「改写原作」，已有世界书用「本卷世界书」', icon: 'fa-book-medical', action: openNewBook };
+        // 一句话都没聊就提示「新建小说世界书」，第一次用的人不知道这是什么、点进去也没东西可整理：先让他选从哪开始
+        if (!volume.borrowed && !hasTalked(context)) {
+            return { label: '开新书', desc: '第一次用从这里开始：选一种开法，插件一步步带着走。想续写或改写别人的小说，点下面的「从别人的小说开始」', icon: 'fa-book-medical', action: openStart };
+        }
+        return { label: '新建小说世界书', desc: '先在这里和 AI 聊想写什么（输入框上方「规划提示词」可以一步步引导），聊定了点这里，把聊好的内容整理成这本书的资料。已经有大纲、有现成世界书的，点下面的「开新书」选', icon: 'fa-book-medical', action: openNewBook };
     }
     const blocked = blockedReason(context, book, volume);
     if (blocked) return { label: '这个对话只留作参考', desc: blocked, icon: 'fa-lock' };
@@ -492,16 +504,27 @@ function isLightChat(context = getContext()) {
     return Boolean(bound && lightBook && baseBookName(bound) === lightBook);
 }
 
+/**
+ * 这个对话算不算「在写某本书」。没绑书、但已经有大纲或卷号的也算（世界书解绑了，或者一直用角色主世界书写）：
+ * 不然写章、定稿的按钮全藏了，作者会以为进度丢了。只有角色主世界书的不算，那多半是跨书共用的写作规范
+ */
+function inBook(context, volume = readVolume(context)) {
+    return Boolean(context.chatMetadata?.[METADATA_KEY]) || volume.cards.length > 0 || volume.volume != null;
+}
+
 function setBookMode() {
     let mode = 'none';
+    let voice = false;
     try {
         const context = getContext();
-        if (context.chatMetadata?.[METADATA_KEY]) mode = isLightChat(context) ? 'light' : 'plot';
+        const volume = readVolume(context);
+        voice = Boolean(volume.styleChat);
+        if (inBook(context, volume)) mode = isLightChat(context) || (!context.chatMetadata?.[METADATA_KEY] && volume.light) ? 'light' : 'plot';
     } catch {
         // 没打开对话时当作还没绑书
     }
-    panel?.setBookMode?.(mode);
-    chips?.setBookMode?.(mode);
+    panel?.setBookMode?.(mode, { voice });
+    chips?.setBookMode?.(mode, { voice });
 }
 
 /**
@@ -694,7 +717,7 @@ async function refreshStatusOnce({ readState, hint = null }) {
     if (!book) {
         const warning = await strayWarning(book);
         if (token !== statusToken) return;
-        stateCache = { chatId: context.chatId, book: '未选择，先「新建小说世界书」或「本卷世界书」', bookTone: 'warn', state: '—', stateTone: 'muted', warning };
+        stateCache = { chatId: context.chatId, book: '还没有，开新书时会自动建好。接着写以前的书，点「选择」', bookTone: 'muted', state: '—', stateTone: 'muted', warning };
         showStatus({ ...stateCache, ...view });
         return;
     }
@@ -819,8 +842,8 @@ async function fillIn(text, title) {
     }
 }
 
-/** form：指令名（弹窗标题）。给了就先走分栏填写，取消就什么都不插 */
-async function insertMain(text, { cursorAt = null, form = '' } = {}) {
+/** form：指令名（弹窗标题）。给了就先走分栏填写，取消就什么都不插。done：插好后的提示，不给就用通用的那句 */
+async function insertMain(text, { cursorAt = null, form = '', done } = {}) {
     if (autopilotBusy() || inserting) return;
     if (form) {
         const filled = await fillIn(text, form);
@@ -850,7 +873,7 @@ async function insertMain(text, { cursorAt = null, form = '' } = {}) {
         } catch (error) {
             notice(error.message, 'warning');
         }
-        insertTemplate(text, cursorAt);
+        insertTemplate(text, cursorAt, done);
     } finally {
         inserting = false;
     }
@@ -1196,6 +1219,100 @@ async function planRules(read = name => readBook(getContext(), name)) {
     }
 }
 
+/**
+ * 合并入口（1.31.0）：先弹选择窗，再走选中的那个功能原来的入口。
+ * 各入口自己的检查（自动写作在跑、对话已经属于别的书……）照旧由它们做，这里不重复。
+ */
+const CHOICE_ACTIONS = {
+    talk: startTalking,
+    newBook: () => openNewBook(),
+    importDraft: () => openImportDraft(),
+    fromWorldbook: () => openFromWorldbook(),
+    lightBook: () => openLightBook(),
+    continueBook: () => openContinuation({ preset: { purpose: 'continue' } }),
+    adaptBook: () => openAdapt(),
+    borrowBook: () => openContinuation({ preset: { purpose: 'borrow' } }),
+    spiceBook: () => openSpice(),
+    rollback: () => openRollback(),
+    rewrite: () => openRewrite(),
+    exportVolume: () => openExport(),
+    backup: () => openBackup(),
+    cleanSnapshots: () => openCleanup(),
+};
+
+let choosing = false;
+
+async function choose(build) {
+    if (choosing) return;
+    choosing = true;
+    let picked = null;
+    try {
+        const context = getContext();
+        const chat = activeChat(context);
+        picked = await askChoice(getContext, build(context));
+        // 选择窗开着时对话可能换了（自动写作开新对话、别的扩展切换）：选项是按原来那个对话给的
+        if (picked) assertWritingChat(chat, getContext());
+    } catch (error) {
+        picked = null;
+        notice(error.message || '无法打开。', 'error');
+    } finally {
+        choosing = false;
+    }
+    if (picked) await CHOICE_ACTIONS[picked]?.();
+}
+
+function openStart() {
+    return choose(context => ({
+        title: '开新书',
+        intro: '你现在手上有什么？',
+        items: startChoices({ talked: hasTalked(context) }),
+        note: '不管选哪种，插件都会给这本书建一本「世界书」：替你记着人物、设定和写到哪了，写每一章时自动带给 AI。你不用自己动手建。',
+    }));
+}
+
+function openFromNovel() {
+    return choose(() => ({ title: '从别人的小说开始', intro: '想拿这本小说做什么？', items: sourceChoices() }));
+}
+
+function openRedo() {
+    return choose(context => ({
+        title: '回退 / 重写',
+        intro: '想从哪里重来？',
+        items: redoChoices(readVolume(context)),
+        note: '只想改某一章的文字、剧情不变，不用来这里：直接改那一章的正文就行。',
+    }));
+}
+
+function openKeep() {
+    return choose(context => ({
+        title: '备份与导出',
+        items: keepChoices({ bound: inBook(context), light: isLightChat(context), discussion: readVolume(context).role === 'discussion' }),
+    }));
+}
+
+/** 「只有个想法」：直接把这个对话该用的那套规划提示词的第一条填进输入框，不用新手自己去找「规划提示词」 */
+async function startTalking() {
+    const set = PLAN_PROMPT_SETS[promptSetFor(readVolume(getContext()))] ?? PLAN_PROMPT_SETS.newbook;
+    // 接下来该做什么直接写进插入后的那条提示：连弹两条，新用户先看到的是没用的那句
+    await insertPlanPrompt(set.items[0], '提示词已填进输入框：把【】下面的空位填上（没想好的删掉），再点发送。聊完这一步，后面几步在输入框上方「规划提示词」里。');
+}
+
+async function insertPlanPrompt(item, done) {
+    // 定文风的「试写对比」「专项调整」：附上本书现在的正文要求和文风，试写照写正文时真正发出去的要求来
+    const text = item.withBookRules ? `${item.text}\n\n${await voiceRulesNote(getContext)}` : item.text;
+    await insertMain(text, { cursorAt: firstBlank(text), done });
+}
+
+// 自动写作在跑时不让恢复：恢复会覆盖它正在写的对话和世界书
+async function openBackup() {
+    if (autopilotBusy()) return;
+    try {
+        await showBackupDialog({ getContext, notice });
+    } catch (error) {
+        notice(error.message || '无法打开备份与恢复。', 'error');
+    }
+}
+
 async function openImportDraft() {
     try {
         await showDraftDialog({ getContext, notice, onImported: () => void refreshStatus() });
@@ -1283,7 +1400,7 @@ async function writeChecked(target, label, change) {
 async function openBookRules() {
     if (autopilotBusy()) return;
     try {
-        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus(), onDefineVoice: () => void openVoice(), onSpeech: () => void openSpeech() });
+        await showBookRulesDialog({ getContext, notice, onSaved: () => void refreshStatus(), onDefineVoice: () => void openVoice(), onSpeech: () => void openSpeech(), onCheck: () => void openCheckBook() });
     } catch (error) {
         notice(error.message || '无法打开本书设置。', 'error');
     }
@@ -1306,7 +1423,7 @@ function outlineBase(volume) {
 
 let continuationOpen = false;
 
-/** preset：面板「改写原作」选了「没有大纲」时带 { purpose: 'adapt' }；面板「续写已有小说」点开时没有 */
+/** preset：{ purpose: 'continue' | 'borrow' | 'adapt' }，用途在「从别人的小说开始」里已经选过，弹窗里不再问一遍 */
 async function openContinuation({ preset = null } = {}) {
     if (continuationOpen) return;
     continuationOpen = true;
@@ -1483,7 +1600,7 @@ async function openSettings() {
 }
 
 /** cursorAt：光标放在插入文字里的第几个字符（规划提示词用来停在第一个空位上），不给就放末尾。 */
-function insertTemplate(text, cursorAt = null) {
+function insertTemplate(text, cursorAt = null, done = '模板已插入输入框。') {
     const composer = document.getElementById('send_textarea');
     if (!composer || composer.disabled) return notice('请先打开写作对话。', 'warning');
     // 输入框里已有文字时接在后面，不覆盖：作者可能已经先写了一半想法
@@ -1494,7 +1611,7 @@ function insertTemplate(text, cursorAt = null) {
     composer.focus();
     const cursor = cursorAt === null ? composer.value.length : start + cursorAt;
     composer.setSelectionRange(cursor, cursor);
-    notice('模板已插入输入框。');
+    notice(done);
 }
 
 async function chooseVolumeBook() {
@@ -1502,7 +1619,7 @@ async function chooseVolumeBook() {
         activeChat(getContext());
         await assignLorebookToChat();
     } catch (error) {
-        notice(error.message || '无法打开本卷世界书选择。', 'error');
+        notice(error.message || '无法打开世界书选择。', 'error');
     }
     void refreshStatus();
 }
@@ -1694,7 +1811,7 @@ function openVoiceChat({ kind = 'define', after = null } = {}) {
 async function openVoiceCalibrate(chapters = chatChapters(getContext())) {
     if (autopilotBusy()) return;
     if (!chapters.length) {
-        notice('这个对话里还没有写出来的章节。到写过正文的卷对话里点「文风」→「校准文风」。', 'warning');
+        notice('这个对话里还没有写出来的章节。到写过正文的卷对话里点「本书设置」→「文风对话」→「校准文风」。', 'warning');
         return;
     }
     const picked = await pickCalibrationChapters({ getContext, chapters });
@@ -1946,7 +2063,9 @@ function mount() {
     const settings = document.getElementById('extensions_settings2');
     if (settings && !document.getElementById(PANEL_ID)) {
         const handlers = panelHandlers = {
-            newBook: openNewBook,
+            startBook: openStart,
+            fromNovel: openFromNovel,
+            redo: openRedo,
             chooseBook: chooseVolumeBook,
             archive: openArchive,
             nextVolume: openNextVolume,
@@ -1954,45 +2073,26 @@ function mount() {
             closeVolume: openCloseVolume,
             settings: openSettings,
             guide: () => void showGuideDialog(getContext).catch(error => notice(error.message || '无法打开上手指南。', 'error')),
-            // 自动写作在跑时不让恢复：恢复会覆盖它正在写的对话和世界书
-            backup: () => {
-                if (autopilotBusy()) return;
-                void showBackupDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开备份与恢复。', 'error'));
-            },
+            keep: openKeep,
             usage: () => void showUsageDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开用量统计。', 'error')),
             mainModel: openMainModel,
             '开卷排纲': async () => insertMain(await outlineTemplate(readVolume(getContext())), { form: '开卷排纲' }),
             bookRules: openBookRules,
             threads: openThreads,
-            importDraft: openImportDraft,
-            lightBook: openLightBook,
-            fromWorldbook: openFromWorldbook,
-            checkBook: openCheckBook,
             looks: openLooks,
             upgrade: openUpgrade,
             arrangeBatch,
             tidy: openTidy,
             nextSegment: openNextSegment,
-            continueBook: () => openContinuation(),
-            adaptBook: openAdapt,
-            spiceBook: openSpice,
             '写本章': writeChapter,
             markDone: markDoneManual,
             '独立审稿': openReview,
             autopilot: openAutopilot,
-            exportVolume: openExport,
             lookup: openLookup,
             overview: openOverview,
             planNext: openPlanNext,
-            rollback: openRollback,
-            rewrite: openRewrite,
-            cleanSnapshots: openCleanup,
             voice: openVoice,
-            planPrompt: async item => {
-                // 定文风的「试写对比」「专项调整」：附上本书现在的正文要求和文风，试写照写正文时真正发出去的要求来
-                const text = item.withBookRules ? `${item.text}\n\n${await voiceRulesNote(getContext)}` : item.text;
-                await insertMain(text, { cursorAt: firstBlank(text) });
-            },
+            planPrompt: insertPlanPrompt,
         };
         panel = buildPanel(handlers);
         autopilot = createAutopilot({

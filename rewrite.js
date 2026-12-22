@@ -160,7 +160,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
             // 不处理的话会一直被上面那句挡住，而它说的重写对话根本不存在
             const ok = await confirmPopup(context, `发现上次开始重写时中途失败留下的工作副本「${work}」，没有任何对话在用它。删掉它重新开始？`);
             if (ok) await deleteBook(context, work);
-            else blocked = `没有删除「${work}」。要重写第 ${k} 卷，需要先删掉这份残留的工作副本（也可以用「清理快照」删）。`;
+            else blocked = `没有删除「${work}」。要重写第 ${k} 卷，需要先删掉这份残留的工作副本（也可以在面板底部「备份与导出」→「清理快照」里删）。`;
         }
     }
     const stateLimit = getLimit(context, 'stateLimit');

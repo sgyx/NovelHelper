@@ -295,7 +295,7 @@ export function compatibilityProblems() {
     const live = context();
     const checks = [
         [typeof worldInfo.createWorldInfoEntry === 'function', '新建世界书条目（新建世界书、定稿、收卷、规划都会用到）'],
-        [typeof worldInfo.assignLorebookToChat === 'function', '「本卷世界书」按钮（可改用输入框旁的世界书按钮）'],
+        [typeof worldInfo.assignLorebookToChat === 'function', '给对话选世界书（状态区「世界书」的「选择」；可改用输入框旁的世界书按钮）'],
         [typeof bookmarks.branchChat === 'function', '回退到第 N 章时建分支对话'],
         [typeof script.doNewChat === 'function', '新开对话（开卷、规划、重写）'],
         [typeof live?.ConnectionManagerRequestService?.sendRequest === 'function', '按连接配置给各步骤单独选模型（只能跟随当前连接）'],

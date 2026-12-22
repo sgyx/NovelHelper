@@ -30,7 +30,7 @@
 ### 启动
 
 ```
-面板第 2 组「自动写本卷」 / 输入框上方进度按钮 → openAutopilot → showAutopilotDialog
+面板「自动写本卷」 / 输入框上方进度按钮 → openAutopilot → showAutopilotDialog
   [开始] → autopilot.start({ until, review, maxErrors })   ← 不 await，弹窗随时可关
      validate：绑了书、assertWritable、不是讨论对话、有章节卡、没有待重排(replanFrom)、
                有下一张卡或有攒着没定稿的章、until >= 下一章、酒馆没在生成(isSendPress)

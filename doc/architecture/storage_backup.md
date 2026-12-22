@@ -65,7 +65,7 @@
 
 ### 清理快照（1.24.0）
 
-面板第 4 组「清理快照」→ `index.js` `openCleanup`（经 `runSide`，书名过 `baseBookName`：在重写对话里绑的是副本，要按主书清）→ `cleanup-dialog.js` `showCleanupDialog`。
+面板底部「备份与导出」→ 选「清理快照」→ `index.js` `openCleanup`（经 `runSide`，书名过 `baseBookName`：在重写对话里绑的是副本，要按主书清）→ `cleanup-dialog.js` `showCleanupDialog`。
 
 - 分类与默认勾选是纯函数 `history.js` 的 `cleanupItems(names, book, { stale, inUse })`：带时间的一次性备份（`oneOff`）、没人用的工作副本（`work`）、作废的卷末快照（`stale`）默认勾；`第N卷末`（`volumeEnd`）、`开书时`（`start`）默认不勾；`inUse` 里的副本 `locked`。
 - 归属：快照按 `snapshotName(book, '')` 前缀认，但同时对得上更长的书名（《剑》与《剑·外传》）时归更长的那本，否则清理《剑》会删掉《剑·外传》的快照。`relatedBookNames`（备份）没做这层，只是多带几本，不危险；删除不行。副本按 `WORK_BOOK_RE` 去掉后缀后和书名比。
@@ -155,6 +155,6 @@
 
 ## 改动时要同步
 
-- 改备份内容或格式：`backup-data.js` + `backup.js` + `tests/backup-data.test.js` + `docs/使用手册.md`「备份与恢复」+ 上手指南 `showGuideDialog` 的「备份」小节；改了已有字段含义要把 `BACKUP_VERSION` 加 1。
+- 改备份内容或格式：`backup-data.js` + `backup.js` + `tests/backup-data.test.js` + `docs/使用手册.md`「备份与恢复」+ 上手指南 `showGuideDialog` 的「备份、导出、看用量」小节；改了已有字段含义要把 `BACKUP_VERSION` 加 1。
 - 新加对话元数据键：确认 `relatedChats` 能把那个对话挑出来（它只认绑了本书 / 快照 / 副本的对话）。
 - 改快照命名：`snapshotName`、`volumeEndNumbers`、`markLaterStale`、`relatedBookNames`、`strayBookLabel` 都按名字认，必须一起改；老用户服务器上已有的快照名不会跟着变。
