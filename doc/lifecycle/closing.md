@@ -112,7 +112,9 @@ openNextVolume → openVolumeChat({ first: false })
   - 世界书里没有总纲条目时整块禁用，只供参考。
 - **截断只伤最后一段**：回复末尾没有【完】（`takeEnd(...).complete === false`）时，用 `lastSection` 找出最后
   出现的那段并取消勾选。最后一段通常是总纲修订，残缺总纲写回去后面每卷排纲都跟着缺。
-- **退役默认全不勾**，且只给摘录：`buildRetireRequest` 把 `isLoreEntry` 的普通条目按「本卷没提到的排前面」
+- **退役默认全勾**（1.29.1 作者要求，原来全不勾；包括原书条目）：名单只列有明确退场依据的，勾错了也能从停用、
+  `FULL_CONTENT_FIELD` 找回。总纲修订仍默认不勾。
+- **退役只给摘录**：`buildRetireRequest` 把 `isLoreEntry` 的普通条目按「本卷没提到的排前面」
   排序，截到 `MAX_RETIRE_CANDIDATES = 200` 条，正文只给前 `EXCERPT = 120` 字（一两百条全文太贵）。
   「本卷提到」按条目名和关键词在本对话非用户消息里做子串匹配，`/` 开头的正则关键词不参与。提示词强调
   「没提到 ≠ 退场」。

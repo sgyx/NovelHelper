@@ -79,7 +79,7 @@ export async function showClosingDialog({ getContext, notice, target }) {
     root.innerHTML = `
         <h3>收卷</h3>
         <p class="novel-workflow-hint">把这一卷整理进世界书：卷回顾（不常驻，提到卷名时调出）、前情提要（常驻，整体重写）、
-        总纲修订（默认不写入）、退役条目（默认不勾选）。全部预览确认后才写回。</p>
+        总纲修订（默认不写入）、退役条目（默认全部勾选，不想退役的取消勾选）。全部预览确认后才写回。</p>
         <div class="novel-workflow-route-row">
             <label>卷号<input data-volume class="text_pole" type="number" min="1" step="1"></label>
         </div>
@@ -190,13 +190,16 @@ export async function showClosingDialog({ getContext, notice, target }) {
         retireRows = [];
         retireList.replaceChildren();
         retireStatus.textContent = items.length
-            ? `模型建议 ${items.length} 条，默认都不勾选；只勾你确认的。${ignored.length ? `忽略了不认识的：${ignored.join('、')}` : ''}`
+            ? `模型建议 ${items.length} 条，默认全部勾选；还要用的取消勾选。${ignored.length ? `忽略了不认识的：${ignored.join('、')}` : ''}`
             : '没有建议退役的条目。';
         for (const item of items) {
             const row = el('div', 'novel-workflow-change');
             const head = el('label', 'novel-workflow-change-head');
             const box = el('input');
             box.type = 'checkbox';
+            // 默认全勾（作者定的）：提示词只让模型列有明确退场依据的，逐条勾太费事。
+            // 勾错了也能找回：停用的条目还在书里，缩成一行的留着原文
+            box.checked = true;
             const action = el('select', 'text_pole');
             action.append(new Option('缩成一行', 'shrink'), new Option('停用', 'disable'));
             action.value = item.action;
