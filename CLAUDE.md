@@ -84,7 +84,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `world-state.js` 的 `splitArchive` + `archive-tail.js` 的 `splitTail` | 共用一组标记，改名要一起改；剧情状态首行「当前剧情状态｜截至…」还被 `history.js` 解析 |
 | `volume-close.js` 的 `applyClose` | 每项带生成时的旧内容，写前重读比对防覆盖手改；`plan.settings` 的 `null` / `''` / 非空 含义不同，传错会删掉各卷记下的设定 |
 | `autopilot-logic.js` 的 `pendingStillOurs` / `looksLikeReview` | 前者放宽会误删已定稿正文（1.9.3 出过）；后者是防「没审就定稿」的唯一检查 |
-| `autopilot.js` 的 `step()` 与 `classifyError` | 每轮重新读对话和卷数据，不许引入内存进度；模型调用必须包 `model()`，fatal 规则要排在 retry 前。运行记录多数用 `stageRun` 只改内存、跟下一次必然发生的保存落盘（发指令前的 `pending` 靠酒馆发用户消息时那次保存，1.27.2）：后面没有保存跟着的地方必须用 `saveRun` |
+| `autopilot.js` 的 `step()` 与 `classifyError` | 每轮重新读对话和卷数据，不许引入内存进度；模型调用必须包 `model()`，fatal 规则要排在 retry 前。运行记录多数用 `stageRun` 只改内存、跟下一次必然发生的保存落盘（发指令前的 `pending` 靠酒馆发用户消息时那次保存，1.27.2）：后面没有保存跟着的地方必须用 `saveRun`。等待都有时限（1.29.0）：`model()` 传进来的 `signal` 必须交给请求；正文收全后卡在保存上只能停，不能接着定稿 |
 | `history.js` 的 `planUndo` | 按 uid + 条目名分组：酒馆会复用删掉的 uid |
 | `rollback.js` / `rewrite.js` | 写入顺序、作废标记、epoch 一错，旧对话就能继续定稿把旧剧情写回新书 |
 | `backup-data.js` 的 `relatedBookNames` | 前缀里的「·」不能省；新持久数据放到 `books` 以外或 IndexedDB，整本备份不带，换电脑静默丢失 |
@@ -97,11 +97,11 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 ## 当前进度
 
-- ✅ 当前版本 1.28.1（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 当前版本 1.29.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
 - ⚠️ 性能：插件以前常让酒馆整份读写大文件（列全部世界书、列全部对话、一次操作多次整对话上传），1.27.1 做了第一批，剩下的按 `doc/conventions/performance_review.md` 分批做；新代码别再「只为拿名字就列全部」
 - ✅ 文风（可选）1.25.0 第一期（文风对话、参照小说、整合进【文风】、写正文注入、审稿次查）、1.26.0 第二期（校准文风、模型通读、模型合并与找重复、逐字比对）、1.27.0 第三期（人物说话行、收卷高频词串、注入深度开关、体检口吻分进文风），见 `doc/craft/book_style_requirement.md`；本地酒馆 + 假模型走过，没接真模型
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份
 - ✅ 续写已有小说、改写原作、查原文、轻量模式、世界书体检
 - ✅ 原作加料：1.22.0 重做成圈一段原文加料（整段返回补丁、逐条勾选、按意见重写、导出），见 `doc/continuation/spice.md`；只用假模型在本地走过，没用真模型
-- ✅ 开发知识库 doc/（2026-12-13 建立，31 篇）；疑点 29 条待作者确认，见 `doc/QA_PENDING.md`
+- ✅ 开发知识库 doc/（2026-12-13 建立，31 篇）；疑点 30 条待作者确认，见 `doc/QA_PENDING.md`
 - ⚠️ 弹窗层和请求层没有单测，只能靠真酒馆手动验证；用户在云酒馆上用真实预设，本地没走过的要说明

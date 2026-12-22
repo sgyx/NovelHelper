@@ -28,7 +28,8 @@ import { buildRoutePicker } from './route-picker.js';
 import { keepAliveState, onKeepAliveChange, startKeepAlive, stopKeepAlive } from './keepalive.js';
 import { notificationSupport, notifyDone, prepareNotify } from './notify.js';
 import {
-    MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, REVIEW_LOG_LIMIT, RUN_KEY, VERDICT_LABELS, appendLog, appendReviewLog, clampMaxErrors, classifyError, dropEchoLines,
+    MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, REVIEW_LOG_LIMIT, RUN_KEY, SAVE_MS, TIMEOUT_STRIKES, VERDICT_LABELS, WAIT_MINUTES, WAIT_MINUTES_RANGE,
+    appendLog, appendReviewLog, clampMaxErrors, clampWaitMinutes, classifyError, createWaitClock, dropEchoLines,
     hasIssues, looksLikeReview, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, textKey,
 } from './autopilot-logic.js';
 
@@ -36,7 +37,8 @@ const STOP_NAME = 'NovelAutopilotStop';
 
 /**
  * 模型那一侧的问题：重试能解决的（请求失败、回空、格式不对、截断、没写章号标题）。
- * kind = quota 是限流，wait 是报错里写的建议等待秒数；label 是分类名，写进运行记录。
+ * kind = quota 是限流，timeout 是等太久没有回复，resend 是作者点了「重发这一步」；
+ * wait 是报错里写的建议等待秒数；label 是分类名，写进运行记录。
  */
 class RetryableError extends Error {
     constructor(message, { kind = 'retry', wait = null, label = '' } = {}) {
@@ -92,6 +94,22 @@ function modelError(message, toasts = []) {
     return new RetryableError(toasts.length ? detail : message || detail, { kind: type.kind, wait: type.kind === 'quota' ? quotaDelay(full) : null, label: type.label });
 }
 
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * 等酒馆存东西、切连接，最多等 ms。到点抛普通错误让自动写作停下，不重试：
+ * 不知道服务器那边写成了没有，重来一遍可能把同一章的变化叠两次。
+ * 连接悄悄断掉时这些请求和模型请求一样会永远没有结果，不设时限就一直停在那里，也不提醒作者。
+ */
+function within(work, message, ms = SAVE_MS) {
+    let timer;
+    const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+    return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
+const SAVE_STUCK = '酒馆保存对话一直没有结果，多半是和酒馆服务器的连接断了。请刷新页面，再点「开始」接着跑（写好的正文会接着用，写到一半的会清掉重来）';
+const SWITCH_STUCK = '切换写正文用的连接一直没有结果。请刷新页面，确认顶部「API 连接」能连上，再点「开始」';
+
 function stopError() {
     const error = new Error('已停止');
     error.name = STOP_NAME;
@@ -131,17 +149,79 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     let finalizeCache = null;
     const listeners = new Set();
 
+    // 正在等的东西（模型回复、出错后的间隔）。作者点「重发这一步」时逐个叫停；空的说明现在没有能重发的
+    const waits = new Set();
+
     const signal = () => controller?.signal;
     const changed = () => listeners.forEach(listener => listener());
+    const waitLimit = () => clampWaitMinutes(getSettings(getContext()).autopilotWaitMinutes) * 60 * 1000;
+
+    let stage = { card: null, text: '', at: 0, minutes: 0 };
 
     function setPhase(card, text) {
-        phase = `第 ${card.number} 章 · ${text}`;
-        setProgress(`自动 第${card.number}/${run.until}章·${text}`);
+        stage = { card, text, at: Date.now(), minutes: 0 };
+        showPhase();
+    }
+
+    /** 等了几分钟写在进度上：不写的话，正常的慢和卡住了看起来一模一样 */
+    function showPhase() {
+        const { card, text, minutes } = stage;
+        phase = `第 ${card.number} 章 · ${text}${minutes ? `（已经 ${minutes} 分钟）` : ''}`;
+        setProgress(`自动 第${card.number}/${run.until}章·${text}${minutes ? ` ${minutes}分` : ''}`);
         changed();
     }
 
+    /** 分钟数变了才重画：弹窗每次重画都会把运行记录整块换掉 */
+    function tickPhase() {
+        if (!stage.card) return;
+        const minutes = Math.floor((Date.now() - stage.at) / 60000);
+        if (minutes === stage.minutes) return;
+        stage.minutes = minutes;
+        showPhase();
+    }
+
+    /**
+     * 等 work 结束，同时看表。返回为什么不等了：'done' 结束了（成功失败都算）/ 'stopped' 自动写作被停止 /
+     * 'resend' 作者点了重发 / 'interrupted' 作者点了酒馆的停止键 / 其余见 createWaitClock。
+     * 用定时看表而不是一个长定时器：页面被冻结时定时器也停着，醒来要按真实过去的时间算。
+     */
+    function watch(work, clock, onWait = () => {}) {
+        return new Promise(resolve => {
+            const finish = why => {
+                clearInterval(timer);
+                waits.delete(skip);
+                signal()?.removeEventListener('abort', onAbort);
+                resolve(why);
+                changed();
+            };
+            // 点「重发」时正文其实已经收全了：不能删掉重写，只跳过没结束的收尾（由表来判断）
+            const skip = () => {
+                const why = clock.skip();
+                if (why) finish(why);
+            };
+            const onAbort = () => finish('stopped');
+            const timer = setInterval(() => {
+                const why = clock.check(Date.now());
+                if (why) finish(why);
+            }, 2000);
+            waits.add(skip);
+            onWait(finish);
+            if (signal()?.aborted) return onAbort();
+            signal()?.addEventListener('abort', onAbort, { once: true });
+            work.then(() => finish('done'), () => finish('done'));
+            changed();
+        });
+    }
+
+    /** 没等到回复：超时的算一次出错，作者点的重发不算 */
+    function waitError(why) {
+        if (why === 'resend') return new RetryableError('按你的要求重发这一步', { kind: 'resend' });
+        const minutes = Math.round(waitLimit() / 60000);
+        return new RetryableError(`等了 ${minutes} 分钟没有收到回复，放弃这次请求重发。接口后台要是显示已经返回了，就是浏览器和酒馆服务器之间的连接断了`, { kind: 'timeout', label: '等太久' });
+    }
+
     async function saveRun(patch = {}) {
-        if (stageRun(patch)) await getContext().saveMetadata();
+        if (stageRun(patch)) await within(getContext().saveMetadata(), SAVE_STUCK);
     }
 
     /**
@@ -171,9 +251,18 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     function sleep(seconds) {
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(resolve, seconds * 1000);
+            const done = () => {
+                clearTimeout(timer);
+                waits.delete(done);
+                resolve();
+                changed();
+            };
+            const timer = setTimeout(done, seconds * 1000);
+            waits.add(done);
+            changed();
             signal()?.addEventListener('abort', () => {
                 clearTimeout(timer);
+                waits.delete(done);
                 reject(stopError());
             }, { once: true });
         });
@@ -194,16 +283,29 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             await context.deleteLastMessage();
             removed++;
         }
-        if (removed) await context.saveChat();
+        if (removed) await within(context.saveChat(), SAVE_STUCK);
         return removed;
     }
 
-    /** 包住一次后台模型调用：被停止就转成停止，其余错误都算模型那一侧的、可以重试。 */
+    /**
+     * 包住一次后台模型调用：被停止就转成停止，其余错误都算模型那一侧的、可以重试。
+     * call 收到的 signal 只管这一次：停止、等太久、点重发都会中止它。必须传给请求，不然放弃了的请求还占着浏览器的连接
+     * （浏览器对同一个网站最多开 6 个，攒满了后面的请求全都发不出去）
+     */
     async function model(call) {
         const release = captureToasts();
+        const own = new AbortController();
         try {
-            return await call();
+            const work = call(own.signal);
+            const why = await watch(work, createWaitClock({ limit: waitLimit(), now: Date.now() }));
+            if (why !== 'done') {
+                own.abort();
+                work.catch(() => {});
+                throw why === 'stopped' ? stopError() : waitError(why);
+            }
+            return await work;
         } catch (error) {
+            if (error?.name === STOP_NAME) throw error;
             if (signal()?.aborted || error?.name === ABORT_NAME) throw stopError();
             if (error instanceof RetryableError) throw error;
             throw modelError(error?.message || String(error), release());
@@ -245,21 +347,55 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         // 生成中途被停下、但不是自动写作自己停的：多半是作者点了酒馆输入框旁的停止键。
         // 这时聊天里留着半截正文，开头有章号、也过了 200 字，不拦的话会被当成完整一章拿去审稿、定稿
         let interrupted = false;
+        let gaveUp = false;
+        let endWait = null;
         const onStopped = () => {
-            if (!signal()?.aborted) interrupted = true;
+            if (signal()?.aborted || gaveUp) return;
+            interrupted = true;
+            endWait?.('interrupted');
         };
         const { eventSource, eventTypes } = context;
-        if (eventTypes?.GENERATION_STOPPED) eventSource.on(eventTypes.GENERATION_STOPPED, onStopped);
+        // generate 要等正文收全、别的扩展处理完、对话存好才返回，哪一段都可能卡住，靠这几个事件知道走到了哪一段。
+        // 收全的那一下要排在最前面听：酒馆逐个等监听器，前面有扩展卡住的话后面的收不到；画完的那一下反过来，排在最后才说明扩展都处理完了
+        const clock = createWaitClock({ limit: waitLimit(), now: Date.now() });
+        const isReply = id => Number(id) >= baseLength && !getContext().chat[id]?.is_user;
+        let streamed = false;
+        const watched = [
+            ['GENERATION_STOPPED', 'on', onStopped],
+            ['GENERATION_STARTED', 'on', (type, _options, dryRun) => { if (!dryRun && type !== 'quiet') clock.restart(Date.now()); }],
+            ['STREAM_TOKEN_RECEIVED', 'on', () => {
+                streamed = true;
+                clock.touch(Date.now());
+            }],
+            ['MESSAGE_RECEIVED', 'makeFirst', id => { if (isReply(id)) clock.receive(Date.now()); }],
+            ['CHARACTER_MESSAGE_RENDERED', 'makeLast', id => { if (isReply(id)) clock.rendered(Date.now()); }],
+        ].filter(([name]) => eventTypes?.[name]);
+        for (const [name, how, listener] of watched) (eventSource[how] ?? eventSource.on).call(eventSource, eventTypes[name], listener);
+        let why = 'done';
         mainBusy = true;
         const release = captureToasts();
         try {
             composer.value = text;
             composer.dispatchEvent(new Event('input', { bubbles: true }));
-            await context.generate('normal');
+            const generation = Promise.resolve(context.generate('normal'));
+            why = await watch(generation, clock, finish => { endWait = finish; });
+            if (why === 'done') {
+                const result = await generation;
+                // 流式写到一半连接断了，酒馆只在控制台记一笔，不抛错，返回值是空的；正常写完返回的是正文
+                if (streamed && result === undefined && !interrupted && !signal()?.aborted) failure = new Error('流式输出中途断了');
+            } else {
+                generation.catch(() => {});
+                if (why === 'timeout' || why === 'resend') {
+                    gaveUp = true;
+                    context.stopGeneration();
+                }
+                // 停下以后酒馆还要收尾（把半截写进聊天、存一次），等它做完再删消息；它自己卡住了就不陪它
+                if (why !== 'settled' && why !== 'save') await Promise.race([generation.catch(() => {}), delay(15000)]);
+            }
         } catch (error) {
             failure = error;
         } finally {
-            if (eventTypes?.GENERATION_STOPPED) eventSource.removeListener(eventTypes.GENERATION_STOPPED, onStopped);
+            for (const [name, , listener] of watched) eventSource.removeListener(eventTypes[name], listener);
             mainBusy = false;
             release();
             // 没发出去的时候指令会留在输入框里；不清掉的话，下次重发或用户手动发消息都会把它带上
@@ -279,6 +415,16 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             stopReason = ST_STOP;
             throw stopError();
         }
+        if (gaveUp) {
+            await waitIdle();
+            await trimTo(baseLength);
+            await saveRun({ pending: null });
+            throw waitError(why);
+        }
+        // 正文已经在聊天里、但对话没存上：接着定稿的话，世界书写了、进度却存不下来，刷新后会把同一章再定稿一遍。
+        // 只能停下；pending 留着不清，刷新后按磁盘上有没有这一章决定接着用还是重写
+        if (why === 'save') throw new Error(SAVE_STUCK);
+        if (why === 'settled') await log('正文已经收全，但别的扩展处理这条消息一直没结束，不等它了，接着往下走', 'warn', card.number);
         const result = checkReply(getContext(), card.number, baseLength);
         // 生成报了错（断网、接口中途出错）：就算聊天里已经有一段带章号的文字，也是半截，删掉重写，不拿去定稿
         if (!result.reply || failure) {
@@ -312,7 +458,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     async function writeStep(volume, card) {
         setPhase(card, '写正文');
-        const text = await prepareMain(buildInstruction(volume, card));
+        const text = await within(prepareMain(buildInstruction(volume, card)), SWITCH_STUCK);
         const before = getContext().chat.length;
         const { count } = await sendAndCheck('write', card, text);
         await log(`写完（约 ${count} 字）`, '', card.number);
@@ -330,7 +476,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             context.updateChatMetadata({ [VOLUME_KEY]: next });
             applyInjection(context, next);
             stageRun({ lengthRewrites: { ...run.lengthRewrites, [key]: true } });
-            if (!await trimTo(before)) await getContext().saveMetadata();
+            if (!await trimTo(before)) await within(getContext().saveMetadata(), SAVE_STUCK);
             await log(`只写了约 ${count} 字，比目标 ${words} 字短：字数比例从 ${Math.round(calibration.factor * 100)}% 调到 ${Math.round(factor * 100)}%，删掉这一版重写`, 'warn', card.number);
         }
     }
@@ -341,7 +487,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         let saved = reviewFits(run.reviews[key], reply.text) ? run.reviews[key] : null;
         if (!saved) {
             setPhase(card, '审稿');
-            const result = await model(() => runReview(getContext(), target, reply.text, formatCard(volume, card), signal()));
+            const result = await model(own => runReview(getContext(), target, reply.text, formatCard(volume, card), own));
             if (!looksLikeReview(result.text)) {
                 const head = result.text.replace(/\s+/g, ' ').slice(0, 40);
                 throw new RetryableError(`审稿回复不像审稿意见（没有总体判断，也没列问题）：「${head}」`);
@@ -362,7 +508,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             return;
         }
         setPhase(card, '按审稿意见修改');
-        const text = await prepareMain(withChatExtra(revisionPrompt(saved.text, cardWords(card), countChars(reply.text)), getPromptExtra(getContext(), 'revise')));
+        const text = await within(prepareMain(withChatExtra(revisionPrompt(saved.text, cardWords(card), countChars(reply.text)), getPromptExtra(getContext(), 'revise'))), SWITCH_STUCK);
         const { count, reply: revisedReply } = await sendAndCheck('revise', card, text);
         await saveRun({ revised: { ...run.revised, [key]: textKey(revisedReply.text) } });
         await log(`已按审稿意见改完（约 ${count} 字）`, '', card.number);
@@ -395,7 +541,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const { candidates, user } = buildLoreRequest(book, manuscript, chapterName);
         const jobs = [];
         if (!cache.state) {
-            jobs.push(model(() => requestState(context, { chapterName, manuscript, oldState, signal: signal(), batch })).then(raw => {
+            jobs.push(model(own => requestState(context, { chapterName, manuscript, oldState, signal: own, batch })).then(raw => {
                 let parsed;
                 try {
                     parsed = parseStateReply(raw, chapterName);
@@ -407,7 +553,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             }));
         }
         if (!cache.lore) {
-            jobs.push(model(() => requestLore(context, user, signal())).then(raw => {
+            jobs.push(model(own => requestLore(context, user, own)).then(raw => {
                 try {
                     cache.lore = parseLoreResponse(raw, candidates, book);
                 } catch (error) {
@@ -423,7 +569,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const changes = cache.lore.changes;
         const doubtful = changes.filter(change => !checkEvidence(change.evidence, manuscript).trusted).map(change => change.title);
         assertSameChat(target, getContext());
-        const result = await writeFinalize(getContext, {
+        setPhase(card, '定稿写回');
+        const result = await within(writeFinalize(getContext, {
             target, original, oldState, chapterName,
             content: cache.state.state,
             summary: cache.state.summary,
@@ -431,7 +578,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             hide: true,
             keepChapters: getLimit(context, 'keepChapters'),
             batchFrom: batch?.from ?? null,
-        });
+        }), `第 ${card.number} 章定稿写回世界书、保存对话一直没有结果，多半是和酒馆服务器的连接断了。请刷新页面看一下：剧情状态已经写到这一章、「本卷大纲」里的「已定稿至」却没到的话，先把它改成第 ${card.number} 章，再点「开始」；两边都没到就直接点「开始」`);
         finalizeCache = null;
         // 世界书写好了、本卷进度没记上：再跑一轮会把同一章重新定稿一遍（变化叠两次），只能停下让作者处理
         if (!result.volumeSaved) {
@@ -475,7 +622,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const current = readVolume(context);
         // 记为写完时就记字数校准：攒章时下一章马上要写，等到定稿才调就晚了几章
         if (card.number > (current.writtenThrough ?? 0)) {
-            await writeVolume(context, withLengthSamples({ ...current, writtenThrough: card.number }, context.chat, card.number, card.number, textReader(context), lengthCalibrationOn(context)));
+            await within(writeVolume(context, withLengthSamples({ ...current, writtenThrough: card.number }, context.chat, card.number, card.number, textReader(context), lengthCalibrationOn(context))), SAVE_STUCK);
         }
         await log(`记为写完，每 ${every} 章一起定稿`, '', card.number);
         onChange();
@@ -525,12 +672,14 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     async function loop() {
         let errors = 0;
         let quota = 0;
+        let timeouts = 0;
         let finished = '';
         while (!signal()?.aborted) {
             try {
                 const done = await step();
                 errors = 0;
                 quota = 0;
+                timeouts = 0;
                 if (done) {
                     finished = done;
                     break;
@@ -541,12 +690,22 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
                     stopReason = `出错停止：${error?.message || error}`;
                     break;
                 }
+                // 作者自己点的重发：不算出错，也不等
+                if (error.kind === 'resend') {
+                    await log(error.message);
+                    continue;
+                }
                 errors++;
+                timeouts = error.kind === 'timeout' ? timeouts + 1 : 0;
                 quota = error.kind === 'quota' ? quota + 1 : 0;
                 const wait = error.kind === 'quota' ? error.wait ?? 60 : retryDelay(errors);
                 await log(`出错（连续第 ${errors} 次${error.label ? `，${error.label}` : ''}）：${error.message}`, 'warn');
                 if (quota >= Math.min(QUOTA_STRIKES, run.maxErrors)) {
                     stopReason = `连续 ${quota} 次限流，每次都按报错里的时间等过了还是不行，多半是今天的额度用完了。等额度重置或者换一个 key / 模型再开始`;
+                    break;
+                }
+                if (timeouts >= Math.min(TIMEOUT_STRIKES, run.maxErrors)) {
+                    stopReason = `连续 ${timeouts} 次等了 ${Math.round(waitLimit() / 60000)} 分钟都没有收到回复，先停下，免得一直重复花钱。接口后台显示要更久才写完的，把弹窗里「最多等几分钟」调大；显示早就返回了的，是浏览器和酒馆服务器之间的连接不稳，写正文可以打开酒馆的流式输出`;
                     break;
                 }
                 if (errors >= run.maxErrors) {
@@ -594,6 +753,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         if (remind) prepareNotify();
         stopReason = '';
         finalizeCache = null;
+        stage = { card: null, text: '', at: 0, minutes: 0 };
+        const ticker = setInterval(tickPhase, 5000);
         controller = new AbortController();
         const every = isLight() ? 1 : finalizeEvery(context);
         await log(`开始：${card ? `从第 ${card.number} 章写到第 ${until} 章` : '把写完还没定稿的几章定稿'}，${review ? '每章先审稿' : '不审稿'}${every > 1 ? `，每 ${every} 章一起定稿` : ''}，连续出错 ${run.maxErrors} 次停`);
@@ -603,6 +764,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         } catch (error) {
             stopReason = `出错停止：${error?.message || error}`;
         } finally {
+            clearInterval(ticker);
             if (keepAlive) stopKeepAlive();
             running = false;
             mainBusy = false;
@@ -613,7 +775,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             try {
                 // 先记日志再存：log 只改内存，这次 saveRun 把整段运行记录一起写下去
                 await log(reason, finished ? '' : 'warn');
-                await saveRun({ lastStop: { reason, at: new Date().toISOString() } });
+                // 只等一会儿：多半就是因为存不上才停的，这里再等几分钟，提醒就迟迟弹不出来
+                await within(saveRun({ lastStop: { reason, at: new Date().toISOString() } }), SAVE_STUCK, 20000);
             } catch (error) {
                 console.warn('[novel-writing-workflow] 保存自动写作记录失败。', error);
             }
@@ -633,6 +796,11 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         changed();
     }
 
+    /** 作者点「重发这一步」：不等现在这次了，马上重来（出错后正在等间隔的话，不等了直接重试） */
+    function resend() {
+        for (const skip of [...waits]) skip();
+    }
+
     const { eventSource, eventTypes } = getContext();
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
         if (running && activeBook(getContext())?.chatId !== target?.chatId) stop(SWITCH_STOP);
@@ -641,6 +809,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     return {
         start,
         stop,
+        resend,
+        canResend: () => running && waits.size > 0,
         isRunning: () => running,
         phase: () => phase,
         stopReason: () => stopReason,
@@ -659,7 +829,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     root.innerHTML = `
         <h3>自动写本卷</h3>
         <p class="novel-workflow-hint">从下一章开始按本卷大纲自动往下写：写正文 →（独立审稿 → 按意见改一轮）→ 定稿（剧情状态和人物条目全部写入，并隐藏旧章节）→ 下一章。写到指定的章或本卷最后一章就停，不自动收卷。</p>
-        <p class="novel-workflow-hint">模型那边的偶发问题（过载、超时、回空、格式不对、被截断）自动重试，连续出错到下面设的次数停止；限流按报错里写的时间等了再试，连续 ${QUOTA_STRIKES} 次限流就停。重试也没用的报错（key 无效、地区不支持、模型名不存在、请求太长、提示词被拦截、每日额度用完）直接停，并说明怎么改。字数不检查。</p>
+        <p class="novel-workflow-hint">模型那边的偶发问题（过载、超时、回空、格式不对、被截断）自动重试，连续出错到下面设的次数停止；接口后台显示已经返回、这里还在等的，点「重发这一步」；限流按报错里写的时间等了再试，连续 ${QUOTA_STRIKES} 次限流就停。重试也没用的报错（key 无效、地区不支持、模型名不存在、请求太长、提示词被拦截、每日额度用完）直接停，并说明怎么改。字数不检查。</p>
         <p class="novel-workflow-hint" data-tone="warn">运行时不要在这个对话里手动发消息、改消息或切换对话。这个弹窗可以关掉，进度显示在输入框上方。每章定稿都有撤销记录，跑完发现哪章不对，用「回退到第 N 章」从那里重来。</p>
         <div class="novel-workflow-limit">
             <span>写到第几章</span><input data-until type="number" class="text_pole" min="1">
@@ -668,6 +838,10 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         <div class="novel-workflow-limit">
             <span>连续出错几次停止</span><input data-max-errors type="number" class="text_pole" min="${MAX_ERRORS_RANGE[0]}" max="${MAX_ERRORS_RANGE[1]}" step="1">
             <span class="novel-workflow-hint">${MAX_ERRORS_RANGE[0]}～${MAX_ERRORS_RANGE[1]}，默认 ${MAX_ERRORS}</span>
+        </div>
+        <div class="novel-workflow-limit">
+            <span>最多等几分钟</span><input data-wait type="number" class="text_pole" min="${WAIT_MINUTES_RANGE[0]}" max="${WAIT_MINUTES_RANGE[1]}" step="1">
+            <span class="novel-workflow-hint">${WAIT_MINUTES_RANGE[0]}～${WAIT_MINUTES_RANGE[1]}，默认 ${WAIT_MINUTES}。这么久没收到回复就放弃重发，连续 ${TIMEOUT_STRIKES} 次就停；流式输出只要还在出字就不算</span>
         </div>
         <label class="novel-workflow-history-row"><input data-review type="checkbox"> <span>每章定稿前先独立审稿，按意见让写作模型改一轮</span></label>
         <label class="novel-workflow-history-row"><input data-keepalive type="checkbox"> <span>后台保活：运行期间播放无声音频，切到别的应用或锁屏时网页不会被冻结</span></label>
@@ -678,6 +852,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         <div class="novel-workflow-actions">
             <button data-start type="button" class="menu_button">开始</button>
             <button data-stop type="button" class="menu_button" hidden>停止</button>
+            <button data-resend type="button" class="menu_button" title="接口后台显示已经返回、这里还在等的时候用：放弃现在这次请求，马上重发" hidden>重发这一步</button>
             <span data-status role="status" aria-live="polite"></span>
         </div>
         <details data-log-box open><summary>运行记录</summary><div data-log class="novel-workflow-evidence"></div></details>
@@ -693,6 +868,8 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
     const keepAliveNote = $('[data-keepalive-note]');
     const startButton = $('[data-start]');
     const stopButton = $('[data-stop]');
+    const resendButton = $('[data-resend]');
+    const waitInput = $('[data-wait]');
     const status = $('[data-status]');
     const logBox = $('[data-log]');
     const reviewsBox = $('[data-reviews]');
@@ -732,6 +909,14 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         const value = clampMaxErrors(maxErrorsInput.value);
         maxErrorsInput.value = String(value);
         getSettings(getContext()).autopilotMaxErrors = value;
+        getContext().saveSettingsDebounced();
+    });
+    // 跑着的时候也能改：正等着的这次还按原来的，从下一次请求起生效
+    waitInput.value = String(clampWaitMinutes(getSettings(context).autopilotWaitMinutes));
+    waitInput.addEventListener('change', () => {
+        const value = clampWaitMinutes(waitInput.value);
+        waitInput.value = String(value);
+        getSettings(getContext()).autopilotWaitMinutes = value;
         getContext().saveSettingsDebounced();
     });
     reviewBox.addEventListener('change', () => {
@@ -797,6 +982,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         const running = autopilot.isRunning();
         startButton.hidden = running;
         stopButton.hidden = !running;
+        resendButton.hidden = !autopilot.canResend();
         untilInput.disabled = reviewBox.disabled = maxErrorsInput.disabled = keepAliveBox.disabled = notifyBox.disabled = running;
         // 保活出了问题（被别的 app 抢了音频、浏览器不让播）才显示，平时不占地方
         const keepAlive = keepAliveState();
@@ -825,6 +1011,7 @@ export async function showAutopilotDialog({ getContext, notice, autopilot }) {
         autopilot.stop();
         status.textContent = '正在停止…';
     });
+    resendButton.addEventListener('click', () => autopilot.resend());
 
     const unsubscribe = autopilot.subscribe(render);
     const unsubscribeKeepAlive = onKeepAliveChange(render);

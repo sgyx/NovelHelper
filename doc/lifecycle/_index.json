@@ -35,13 +35,14 @@
         "retryAfterSeconds", "clampMaxErrors", "RUN_KEY", "readRun", "emptyRun", "textKey", "reviewFits", "revisedFits",
         "pendingStillOurs", "sentKey", "parseVerdict", "hasIssues", "looksLikeReview", "dropEchoLines", "appendReviewLog",
         "MAX_ERRORS", "MAX_ERRORS_RANGE", "QUOTA_STRIKES", "MIN_REPLY_CHARS", "REVIEW_LOG_LIMIT", "autopilotBusy",
-        "GENERATION_STOPPED", "EMPTY_REPLY", "finalizeCache",
+        "GENERATION_STOPPED", "EMPTY_REPLY", "finalizeCache", "createWaitClock", "clampWaitMinutes", "WAIT_MINUTES", "TIMEOUT_STRIKES", "SETTLE_MS", "SAVE_MS", "within", "watch", "resend",
+        "最多等几分钟", "重发这一步", "一直在等", "卡住",
         "自动写本卷", "写到第几章", "连续出错几次停止", "后台保活", "跑完或出错停下时提醒", "运行记录", "审稿记录", "开始", "停止"
       ],
       "sections": [
         { "title": "关键文件", "about": "纯逻辑与驱动的分工，依赖的 review/finalize/keepalive/notify" },
         { "title": "流程 / 调用链", "about": "启动校验、step() 的九步决策顺序、sendAndCheck 的发送与撤回、loop 的重试与停止条件" },
-        { "title": "核心设计（为什么这样做）", "about": "报错三分类与顺序、捕获 toastr 提示、只有模型请求才重试、审稿与正文指纹绑定、回空与不像审稿要重审、失败整步撤回、作者点停止键、pending 只删自己的、日志不立即落盘、运行记录单独键、切对话就停" },
+        { "title": "核心设计（为什么这样做）", "about": "报错三分类与顺序、等待都有时限（等回复 / 等扩展 / 等保存）、重发这一步、流式断线、捕获 toastr 提示、只有模型请求才重试、审稿与正文指纹绑定、回空与不像审稿要重审、失败整步撤回、作者点停止键、pending 只删自己的、日志不立即落盘、运行记录单独键、切对话就停" },
         { "title": "数据格式", "about": "RUN_KEY 运行记录结构、parseVerdict 规则、常量值、设置项、停止原因" },
         { "title": "不变量与易错点", "about": "不要引入步骤状态、新模型调用要包 model()、定稿后清审稿记录、pendingStillOurs 不能放宽、保活必须在首个 await 前" },
         { "title": "相关单测", "about": "autopilot-logic.test.js / llm-empty.test.js 覆盖面；驱动部分无单测" },

@@ -10,6 +10,15 @@ export const MAX_ERRORS = 10;
 export const MAX_ERRORS_RANGE = [1, 50];
 // 连续限流这么多次就停：每次都按报错里写的时间等过了还限流，多半是当天的额度用完了，再等也没用
 export const QUOTA_STRIKES = 3;
+// 一次请求最多等几分钟没有动静就放弃重发。默认值；弹窗里可以改（存在设置里）
+export const WAIT_MINUTES = 10;
+export const WAIT_MINUTES_RANGE = [2, 60];
+// 连续等超时这么多次就停：每次放弃的请求多半已经计费了，模型真要写这么久的话再重发也是白花钱，得让作者把上限调大
+export const TIMEOUT_STRIKES = 3;
+// 正文已经收全、酒馆还在收尾（别的扩展在处理这条消息）最多再等多久。有的扩展会在这时候自己调一次模型，留够它跑完的时间
+export const SETTLE_MS = 3 * 60 * 1000;
+// 酒馆存对话、存世界书、切连接最多等多久：几 MB 的对话在手机网络上也该传完了
+export const SAVE_MS = 5 * 60 * 1000;
 // 正文短于这个字数就当作没写成（被拦截、只回了一句报错、中途断了）。这不是字数控制：
 // 字数偏多偏少都照常往下走，只拦明显不是一章正文的回复。
 export const MIN_REPLY_CHARS = 200;
@@ -155,6 +164,55 @@ export function clampMaxErrors(value) {
     const number = Number.parseInt(value, 10);
     if (!Number.isInteger(number)) return MAX_ERRORS;
     return Math.min(MAX_ERRORS_RANGE[1], Math.max(MAX_ERRORS_RANGE[0], number));
+}
+
+/** 弹窗里填的「最多等几分钟」：认不出就用默认值，超范围夹到范围内 */
+export function clampWaitMinutes(value) {
+    const number = Number.parseInt(value, 10);
+    if (!Number.isInteger(number)) return WAIT_MINUTES;
+    return Math.min(WAIT_MINUTES_RANGE[1], Math.max(WAIT_MINUTES_RANGE[0], number));
+}
+
+// 两次看表隔了这么久，说明页面被浏览器冻结过；醒来后再给这么久，别一睁眼就把正要到的回复判成超时
+const FROZEN_MS = 30 * 1000;
+const WAKE_GRACE_MS = 30 * 1000;
+
+/**
+ * 等一次请求时看的表：什么时候该不等了、为什么。
+ *
+ * 为什么要有：浏览器到酒馆服务器这一段的连接可能悄悄断掉（手机网络、云服务器中间的网关会丢掉几分钟没有数据的连接，
+ * 两头都不通知）。模型那边写完了、接口后台也显示返回了，浏览器却永远收不到，酒馆的 fetch 没有时限，会一直等下去。
+ * 插件看不到接口那一头，只能按「多久没有动静」判断。
+ *
+ * - touch：有动静（流式又来了字），重新计时，所以流式写得再久也不会误判；
+ * - receive：正文收全了，酒馆开始收尾（依次等各个扩展处理完，再保存对话）；
+ * - rendered：扩展都处理完了，剩下保存对话；
+ * - restart：又开始了一次生成（工具调用、自动重新生成），前面的作废。
+ * - skip：作者点了「重发这一步」。还没收到回复才是重发；正文已经收全就只跳过收尾；正在存对话时不理会。
+ * check 返回 null（接着等）/ 'timeout' 没等到回复 / 'settled' 正文已经有了、卡在别的扩展上 / 'save' 卡在保存对话上。
+ */
+export function createWaitClock({ limit, settle = SETTLE_MS, save = SAVE_MS, now }) {
+    let state = 'waiting';
+    let since = now;
+    let seen = now;
+    const enter = (next, at) => {
+        state = next;
+        since = at;
+    };
+    const limits = { waiting: [limit, 'timeout'], received: [settle, 'settled'], rendered: [save, 'save'] };
+    return {
+        touch(at) { if (state === 'waiting') since = at; },
+        receive(at) { if (state === 'waiting') enter('received', at); },
+        rendered(at) { if (state === 'received') enter('rendered', at); },
+        restart(at) { enter('waiting', at); },
+        skip() { return { waiting: 'resend', received: 'settled', rendered: null }[state]; },
+        check(at) {
+            const [max, why] = limits[state];
+            if (at - seen > FROZEN_MS) since = Math.max(since, at - max + WAKE_GRACE_MS);
+            seen = at;
+            return at - since >= max ? why : null;
+        },
+    };
 }
 
 /**

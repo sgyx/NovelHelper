@@ -1,6 +1,6 @@
 # 自动写本卷
 
-> 类别：lifecycle · 更新：2026-12-18 · 状态：已实现
+> 类别：lifecycle · 更新：2026-12-22 · 状态：已实现
 
 按本卷大纲一章接一章地「写正文 →（审稿 → 按意见改一轮）→ 定稿」，写到指定章或本卷最后一章就停，
 **不自动收卷**。给不想每章手动点四五下的作者用，手机上要能后台跑、刷新页面后能接着跑。
@@ -81,10 +81,13 @@ step 返回字符串 = 正常停下的原因；返回 undefined = 继续下一�
 onlineStatus === 'no_connection' → 可重试错误（generate 会静默什么都不发）
 baseLength = chat.length ; saveRun({ pending: { kind, chapter, baseLength, sent: sentKey(text) } })
 监听 GENERATION_STOPPED（不是自己 abort 的 → interrupted）
-把指令填进 #send_textarea → context.generate('normal')
+把指令填进 #send_textarea → watch(context.generate('normal'), clock)   ← 不直接 await，见「等待都有时限」
 finally：清空输入框（没发出去时指令会残留）
 自己停的            → waitIdle → trimTo(baseLength) → pending=null → 抛停止
 作者点了酒馆停止键  → 同上，stopReason = ST_STOP
+等太久 / 点了重发    → stopGeneration → 最多等 15 秒收尾 → trimTo → 抛 timeout / resend
+卡在保存对话上       → 抛普通错误停下，pending 留着
+流式中途断了         → generate 不抛错、返回 undefined（正常返回正文）→ 当作报过错
 checkReply 不合格或 generate 报过错 → 删掉这一步的消息 → modelError(原因, 期间的报错提示)
 合格 → pending=null，返回 { reply, count }
 ```
@@ -101,9 +104,11 @@ while !aborted:
   catch:
     停止（aborted 或 STOP_NAME）→ break
     不是 RetryableError → stopReason = 「出错停止：…」→ break
-    errors++ ; quota = kind==='quota' ? quota+1 : 0
+    kind==='resend' → 记一条日志，不算出错，马上下一轮
+    errors++ ; quota = kind==='quota' ? quota+1 : 0 ; timeouts = kind==='timeout' ? timeouts+1 : 0
     wait = quota ? (error.wait ?? 60) : retryDelay(errors)
     quota >= min(QUOTA_STRIKES, maxErrors) → 停（多半是当天额度用完）
+    timeouts >= min(TIMEOUT_STRIKES, maxErrors) → 停（放弃的请求多半已计费）
     errors >= maxErrors → 停
     sleep(wait)（可被 abort 打断）
 ```
@@ -124,6 +129,23 @@ while !aborted:
   `sendAndCheck` 自己抛可重试错误。世界书读写失败、切了对话、剧情状态被别处改过、`writeFinalize` 报的错等
   都是普通 Error → 停。其中「定稿已写进世界书、本卷进度没保存上」（`!result.volumeSaved`）必须停：
   再跑一轮会把同一章重新定稿一遍，变化叠两次。
+- **等待都有时限**（1.29.0）：浏览器和酒馆服务器之间的连接可能悄悄断掉，模型写完了、接口后台也显示返回了，
+  酒馆的 `fetch` 却永远没有结果。插件看不到接口那一头，只能按多久没动静判断（`createWaitClock`，每 2 秒看一次表）：
+  - 等回复：`autopilotWaitMinutes`（默认 10 分钟）→ `timeout`。流式每来一次字重新计时；非流式按总时长算。
+  - 正文收全（`MESSAGE_RECEIVED`）后等别的扩展：`SETTLE_MS` 3 分钟 → `settled`，当作写完接着走。
+  - 扩展都处理完（`CHARACTER_MESSAGE_RENDERED` 排最后的监听器）、只剩保存：`SAVE_MS` 5 分钟 → `save`，**停下不继续**：
+    酒馆的 `isChatSaving` 没放开时，后面的保存会被它静默跳过，接着定稿就成了世界书写了、进度没存，刷新后同一章定稿两遍。
+  - 看表间隔超过 30 秒说明页面被冻结过，醒来再宽限 30 秒，免得把正要到的回复判成超时。
+  - `GENERATION_STARTED`（非 quiet）会重置：工具调用、自动重新生成时前一条不算写完。
+- **放弃的请求必须真的中止**：`model(call)` 每次给 `call` 一个自己的 `signal`。不中止的话死连接一直占着名额，
+  浏览器对同一网站最多开 6 个，攒满后面全发不出去。跟随当前连接的请求靠发 `GENERATION_STOPPED` 中止，会连带停掉
+  并行的另一项，它按出错重试，已拿到的那半留在 `finalizeCache`。
+- **「重发这一步」不算出错**：`resend()` 逐个调用 `waits` 里的叫停函数，由表决定是重发（没收到回复）、跳过收尾（正文已收全）
+  还是不理会（正在存对话）。出错后的间隔也登记在 `waits`，点它就立刻重试。
+- **酒馆自己的保存、写世界书、切连接用 `within()` 限 5 分钟**，到点抛普通错误停下，不重试（不知道服务器写成了没有）。
+  停下时最后那次 `saveRun` 只等 20 秒，不然提醒要再过几分钟才弹。
+- **流式断线酒馆不抛错**：`StreamingProcessor.generate` 把网络错误吞掉，只在控制台打印，`generate` 返回 `undefined`。
+  1.29.0 前半截正文只要过了 200 字、开头有章号就会被定稿（1.10.1 只处理了会抛错的情况）。
 - **审稿结果和正文绑定**（`textKey`，FNV-1a，格式 `长度:hash36`）：回退、手动重新生成、swipe 之后正文换了，
   旧意见不能拿去改新正文。`reviewFits` / `revisedFits` 对没记指纹的旧数据（`hash` 缺失 / 记的是 `true`）照旧认。
 - **回空与「不像审稿」**：所有后台任务回空由 `llm.js` 自动重发一次，仍空则抛 `EMPTY_REPLY`，在这里被分类为
@@ -188,13 +210,16 @@ while !aborted:
 | `MAX_ERRORS` | 10 | 默认连续出错次数上限 |
 | `MAX_ERRORS_RANGE` | `[1, 50]` | 弹窗可填范围，`clampMaxErrors` 夹取，认不出用默认 |
 | `QUOTA_STRIKES` | 3 | 连续限流几次停 |
+| `WAIT_MINUTES` / `WAIT_MINUTES_RANGE` | 10 / `[2, 60]` | 一次请求最多等几分钟没有动静，`clampWaitMinutes` 夹取 |
+| `TIMEOUT_STRIKES` | 3 | 连续等太久几次停 |
+| `SETTLE_MS` / `SAVE_MS` | 3 分钟 / 5 分钟 | 正文收全后等别的扩展 / 等酒馆保存、写世界书、切连接 |
 | `MIN_REPLY_CHARS` | 200 | 短于此不算一章正文（不是字数控制） |
 | `LOG_LIMIT` / `REVIEW_LOG_LIMIT` / `REVIEW_RAW_LIMIT` | 300 / 10 / 30000 | 记录上限 |
 | `waitIdle` | 最多 75 × 200ms | 停止生成后等酒馆解锁再删消息 |
 
 ### 设置项（`getSettings(context)`，跨对话记住）
 
-`autoReview`（审稿开关）、`autopilotKeepAlive`、`autopilotNotify`、`autopilotMaxErrors`。前三项缺省视为开（`!== false`）。
+`autoReview`（审稿开关）、`autopilotKeepAlive`、`autopilotNotify`、`autopilotMaxErrors`、`autopilotWaitMinutes`。前三项缺省视为开（`!== false`）。
 
 ### 停止原因
 
@@ -205,7 +230,7 @@ while !aborted:
 
 - **「能不能接着跑」全靠 step() 每轮重新读对话和卷数据**。不要加「当前步骤」之类的内存状态来决定下一步，
   否则刷新页面/手动补写后会走错。
-- 新增一种模型调用时，必须包在 `model()` 里，否则它的报错不会被分类，一律变成「出错停止」。反过来，
+- 新增一种模型调用时，必须包在 `model(own => …)` 里、把 `own` 当 `signal` 传给请求，否则它的报错不会被分类，一律变成「出错停止」。反过来，
   非模型错误不要包进 `model()`，否则世界书读写失败会被无限重试。
 - 新增要审稿/改稿判定的地方都要和 `textKey(正文)` 绑定；定稿后必须清掉这几章的 `reviews` / `revised`
   （以后回退到这章重写，新写的那版要重新审）。
@@ -223,10 +248,11 @@ while !aborted:
 
 - `tests/autopilot-logic.test.js`：`readRun`（默认值、类型回退、日志截断）、`appendLog`、`parseVerdict`、
   `dropEchoLines`、`hasIssues`、`retryDelay`、`classifyError`（fatal / 包装后的真实原因 / quota 与 `quotaDelay` /
-  retry）、`clampMaxErrors`、`textKey` / `reviewFits` / `revisedFits`、`pendingStillOurs`、`appendReviewLog`（上限与截断）。
+  retry）、`clampMaxErrors`、`clampWaitMinutes`、`createWaitClock`（超时、流式续时、卡在扩展 / 保存、冻结后醒来、点重发）、`textKey` / `reviewFits` / `revisedFits`、`pendingStillOurs`、`appendReviewLog`（上限与截断）。
 - `tests/llm-empty.test.js`：回空分类为可重试、`looksLikeReview`。
 - `tests/finalize-batch.test.js`：攒章定稿与撤销记录（自动写作的 `finalizeWaiting` 依赖同一套）。
 - `autopilot.js` 的驱动部分（`createAutopilot`、`sendAndCheck`、`step`）**没有单测**，改动后只能在酒馆里实跑验证。
+  测「接口返回了、浏览器收不到」：在浏览器和酒馆之间放一个转发代理，对生成请求读完上游但不回给浏览器；测试副本里把几个时限改成十几秒。
 
 ## 改动时要同步
 

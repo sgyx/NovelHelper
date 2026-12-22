@@ -128,7 +128,7 @@
 
 ### 超时与中止
 
-插件**不设请求超时**（`llm.js` 里没有任何计时器）；能停下的只有作者点暂停 / 停止：
+`llm.js` **不设请求超时**（没有任何计时器），手动弹窗里能停下的只有作者点暂停 / 停止；自动写本卷在外面自己看表（1.29.0，`autopilot.js` 的 `model()` + `createWaitClock`），到点中止传进来的 `signal`，见 `doc/lifecycle/autopilot.md`「等待都有时限」：
 
 - `signal` 已中止时直接抛 `name === ABORT_NAME`（`'NovelWorkflowAbort'`）的错误，调用方据此区分「中止」和「失败」。
 - 跟随当前连接时 `generateRaw` 不收 signal，中止时 emit 酒馆的 `GENERATION_STOPPED`（和输入框旁停止按钮同一个事件，会顺带停掉此刻别的后台生成）。

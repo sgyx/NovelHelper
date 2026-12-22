@@ -215,3 +215,70 @@ describe('审稿记录：定稿后也能看审稿原文', () => {
         assert.ok(entry.raw.endsWith('……（后面还有 5 字，没存）'));
     });
 });
+
+describe('等回复的表 createWaitClock', async () => {
+    const { createWaitClock, clampWaitMinutes, WAIT_MINUTES, WAIT_MINUTES_RANGE } = await import('../autopilot-logic.js');
+    const minute = 60 * 1000;
+    /** 每 2 秒看一次表，走到 to 为止；返回第一次不为 null 的结果和那时的时间 */
+    const run = (clock, from, to) => {
+        for (let at = from; at <= to; at += 2000) {
+            const why = clock.check(at);
+            if (why) return [why, at];
+        }
+        return null;
+    };
+    const make = () => createWaitClock({ limit: 10 * minute, settle: 3 * minute, save: 5 * minute, now: 0 });
+
+    test('一直没动静：到上限才算超时', () => {
+        assert.deepEqual(run(make(), 0, 20 * minute), ['timeout', 10 * minute]);
+    });
+
+    test('流式还在出字就重新计时，写得再久也不算超时', () => {
+        const clock = make();
+        for (let at = 0; at < 60 * minute; at += 2000) {
+            clock.touch(at);
+            assert.equal(clock.check(at), null);
+        }
+    });
+
+    test('正文收全后卡在别的扩展上：settled；扩展处理完、卡在保存上：save', () => {
+        const stuck = make();
+        stuck.receive(minute);
+        assert.deepEqual(run(stuck, 0, 20 * minute), ['settled', 4 * minute]);
+        const saving = make();
+        saving.receive(minute);
+        saving.rendered(2 * minute);
+        assert.deepEqual(run(saving, 0, 20 * minute), ['save', 7 * minute]);
+    });
+
+    test('收全之后又开始一次生成（工具调用）：重新等回复，不能当成已经写完', () => {
+        const clock = make();
+        clock.receive(minute);
+        clock.restart(2 * minute);
+        assert.deepEqual(run(clock, 0, 20 * minute), ['timeout', 12 * minute]);
+    });
+
+    test('页面被冻结很久后醒来：先给一点时间，不当场判超时', () => {
+        const clock = make();
+        assert.equal(clock.check(2000), null);
+        assert.equal(clock.check(40 * minute), null);
+        assert.equal(run(clock, 40 * minute, 60 * minute)[0], 'timeout');
+        assert.ok(run(clock, 40 * minute, 60 * minute)[1] <= 41 * minute);
+    });
+
+    test('点重发：没收到回复是重发，正文收全了只跳过收尾，正在存对话不理会', () => {
+        const clock = make();
+        assert.equal(clock.skip(), 'resend');
+        clock.receive(1000);
+        assert.equal(clock.skip(), 'settled');
+        clock.rendered(2000);
+        assert.equal(clock.skip(), null);
+    });
+
+    test('分钟数：认不出用默认值，超范围夹到范围内', () => {
+        assert.equal(clampWaitMinutes(undefined), WAIT_MINUTES);
+        assert.equal(clampWaitMinutes('15'), 15);
+        assert.equal(clampWaitMinutes(0), WAIT_MINUTES_RANGE[0]);
+        assert.equal(clampWaitMinutes(999), WAIT_MINUTES_RANGE[1]);
+    });
+});

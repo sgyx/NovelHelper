@@ -52,6 +52,7 @@
 | `CHAT_COMPLETION_SETTINGS_READY` + `MESSAGE_RECEIVED` | `usage.js` 记正文请求的发送字数、回复字数 |
 | `CHARACTER_MESSAGE_RENDERED`（`blank-reply.js`，1.28.1） | 最后一条回复画到页面上后，页面上是空的就按消息原文、思考块（`extra.reasoning` / `reasoning_type`）、「仅显示」正则（`textfilter.js` 的 `hiddenByDisplayRegex`）判断原因弹提示。用这个事件而不是 `MESSAGE_RECEIVED`：酒馆按标签拆思考块挂在 `MESSAGE_RECEIVED` 上，拆完、画完才发这个，流式和非流式都一样。同文件另听 `GENERATION_STARTED` / `GENERATION_STOPPED`：作者点了停止的不提示 |
 | `GENERATION_STOPPED`（`autopilot.js`） | 自动写作期间作者点了酒馆停止键 → 判为被打断 |
+| `MESSAGE_RECEIVED`（`makeFirst`）、`CHARACTER_MESSAGE_RENDERED`（`makeLast`）、`STREAM_TOKEN_RECEIVED`、`GENERATION_STARTED`（`autopilot.js`，1.29.0） | 只在自动写作发一条指令期间监听，判断 `generate` 走到了哪一段：等回复 / 正文收全、别的扩展在处理 / 只剩保存对话。酒馆的 `emit` 会逐个 await 监听器，前一个卡住后面的就收不到，所以「收全」排最前、「处理完」排最后 |
 | `CHAT_CHANGED`（`autopilot.js`） | 自动写作运行中切到了别的对话 → 停止（`SWITCH_STOP`） |
 
 每个事件名都先判 `if (type)` 再注册：老酒馆没有这个事件类型时直接跳过，不报错。

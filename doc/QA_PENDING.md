@@ -67,3 +67,7 @@
 ## 2026-12-18 性能评估时发现（详见 doc/conventions/performance_review.md）
 
 42. 总览能不能只看插件登记过的卷对话（会漏掉用酒馆界面自己建的对话，需要「全量重扫」兜底）？
+
+## 1.29.0（自动写本卷等待时限）验证时发现
+
+43. 酒馆 1.14.0 的 `ConnectionManagerRequestService` 没有 `constructPrompt`，`llm.js` 的 `runTask` 走连接配置时报「service.constructPrompt is not a function」：在 1.14.0 上，审稿、定稿等步骤只要指定了连接配置就跑不了（跟随当前连接正常）。README 写的最低版本是 1.13.2。要不要兼容（没有这个函数就直接传消息数组），还是把最低版本提上去？
