@@ -151,6 +151,10 @@ const DEFAULTS = {
     // 文风（本书设置的【文风】栏）注入在深度 1（和章节卡、正文要求一起）还是深度 2（单独一条，挨着通用的正文写法提醒）。
     // 默认 1；哪个效果好要作者实测，所以给开关（见 doc/craft/book_style_requirement.md「写正文时」）
     voiceDepth: 1,
+    // 后台请求（审稿、定稿、收卷等）用流式接收，默认开（1.30.0）。非流式要等模型全部写完才有数据，
+    // 中间几分钟连接上什么都没有，手机网络和云服务器的网关会把它悄悄断掉，插件就永远等不到回复。
+    // 留着非流式给流式有毛病的中转站用
+    backgroundStream: true,
     // 自动写本卷时每章先独立审稿、按意见改一轮再定稿（自动写作弹窗里的勾选框）
     autoReview: true,
     // 续写补档：按模型记「单次最多发多少字」{ 模型名: { cap, ok, learned } }，做法同 AI 大纲。
@@ -174,6 +178,11 @@ export function getSettings(context) {
     delete settings.calibration;
     delete settings.autoCalibrate;
     return settings;
+}
+
+/** 后台请求用不用流式。所有步骤共用一个开关：十几个步骤各设一遍太麻烦，个别接口流式不通时 llm.js 会自动改用非流式重发 */
+export function backgroundStream(context) {
+    return getSettings(context).backgroundStream !== false;
 }
 
 /** 字数自动校准开没开。关着时写正文按卡上字数原样提示，不记录、不调整、不重写（各卷存的比例留着，再打开接着用） */

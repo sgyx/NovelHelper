@@ -5,7 +5,7 @@
 // 第一次用的人根本找不到。设置照旧按任务存（settings.js 的 routes），同一个任务出现在几个弹窗里时改的是同一份。
 // 选的是酒馆的「连接配置」，后台任务单独发请求，不切换酒馆当前的连接，正在写正文的连接不受影响。
 import { describeProfile, findProfile, listProfiles, presetEntriesFor } from './llm.js';
-import { TASKS, getRoute, saveRoute } from './settings.js';
+import { TASKS, backgroundStream, getRoute, getSettings, saveRoute } from './settings.js';
 
 // 弹窗里位置窄，用短名
 const SHORT_LABELS = {
@@ -108,6 +108,28 @@ function describeSending(context, route) {
         : entries.filter(entry => entry.enabledInPreset).length;
     return route.presetMode === 'custom' ? `只带勾选的 ${count} 条预设条目` : `带预设里启用的 ${count} 条`;
 }
+
+/**
+ * 后台请求流式 / 非流式的选择。所有步骤共用一个设置，每个弹窗的「模型」一行和面板底部「设置」里都放一份：
+ * 流式不通是接口的问题，不是某一步的问题；而作者发现不通时，人就在那个弹窗里。
+ */
+export function buildStreamSelect(getContext) {
+    const label = el('label');
+    const select = el('select', 'text_pole');
+    select.append(new Option('流式（默认）', 'on'), new Option('非流式', 'off'));
+    select.title = '所有后台步骤共用这一个设置。写正文在聊天里生成，流不流式看酒馆自己的预设。';
+    const render = () => { select.value = backgroundStream(getContext()) ? 'on' : 'off'; };
+    select.addEventListener('change', () => {
+        const live = getContext();
+        getSettings(live).backgroundStream = select.value === 'on';
+        live.saveSettingsDebounced();
+    });
+    render();
+    label.append(el('span', '', '接收方式'), select);
+    return { label, select, render };
+}
+
+export const STREAM_HINT = '流式：模型边写边传，连接上一直有数据，不容易断。非流式：等全部写完再一次收回，写得久时手机网络或云服务器可能把连接悄悄断掉，接口后台显示已经返回、这里却收不到。流式不通时插件会自动改用非流式重发一次；总是这样（接口的流式有毛病）再选非流式。所有后台步骤共用。';
 
 /** 一个后台任务的「预设条目 + 最大长度」。正文不在这里：它在聊天里生成，本来就走完整预设和酒馆自己的回复长度。 */
 function buildAdvanced(getContext, taskId, { showName, onSaved }) {
@@ -261,7 +283,16 @@ export function buildRoutePicker(getContext, taskIds, { busy = () => false, onCh
         },
     }));
     for (const item of advanced) more.append(item.box);
-    if (sideTasks.length) root.append(more);
+    const streaming = buildStreamSelect(getContext);
+    if (sideTasks.length) {
+        const box = el('div', 'novel-workflow-route-advanced');
+        const streamRow = el('div', 'novel-workflow-route-row');
+        streamRow.append(streaming.label);
+        box.append(streamRow, el('span', 'novel-workflow-hint', STREAM_HINT));
+        more.append(box);
+        root.append(more);
+        streaming.select.addEventListener('change', renderSummary);
+    }
 
     function renderSummary() {
         const live = getContext();
@@ -270,7 +301,7 @@ export function buildRoutePicker(getContext, taskIds, { busy = () => false, onCh
             const text = `${describeSending(live, route)}，最长 ${route.maxTokens}`;
             return sideTasks.length > 1 ? `${SHORT_LABELS[task.id] ?? task.label}：${text}` : text;
         });
-        moreSummary.textContent = `预设条目与回复长度（${parts.join('；')}）`;
+        moreSummary.textContent = `预设条目与回复长度（${parts.join('；')}${backgroundStream(live) ? '' : '；非流式'}）`;
     }
     renderSummary();
 
@@ -280,6 +311,7 @@ export function buildRoutePicker(getContext, taskIds, { busy = () => false, onCh
             const disabled = busy();
             for (const select of selects) select.disabled = disabled;
             for (const item of advanced) item.setDisabled(disabled);
+            streaming.select.disabled = disabled;
         },
     };
 }

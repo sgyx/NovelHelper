@@ -289,15 +289,24 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
 
     /**
      * 包住一次后台模型调用：被停止就转成停止，其余错误都算模型那一侧的、可以重试。
-     * call 收到的 signal 只管这一次：停止、等太久、点重发都会中止它。必须传给请求，不然放弃了的请求还占着浏览器的连接
-     * （浏览器对同一个网站最多开 6 个，攒满了后面的请求全都发不出去）
+     * call 收到的三样都要传给请求（runTask 的同名参数）：
+     * - signal 只管这一次：停止、等太久、点重发都会中止它。不传的话，放弃了的请求还占着浏览器的连接
+     *   （浏览器对同一个网站最多开 6 个，攒满了后面的请求全都发不出去）；
+     * - onProgress：流式又来了一段，重新计时。不传的话，写得久的回复会被当成等太久；
+     * - onResend：runTask 自己重发了一次。写进记录，不然作者只看到接口后台多了一次请求。
      */
-    async function model(call) {
+    async function model(name, call) {
         const release = captureToasts();
         const own = new AbortController();
         try {
-            const work = call(own.signal);
-            const why = await watch(work, createWaitClock({ limit: waitLimit(), now: Date.now() }));
+            const clock = createWaitClock({ limit: waitLimit(), now: Date.now() });
+            const chapter = stage.card?.number ?? null;
+            const work = call({
+                signal: own.signal,
+                onProgress: () => clock.touch(Date.now()),
+                onResend: text => void log(`${name}：${text}`, 'warn', chapter),
+            });
+            const why = await watch(work, clock);
             if (why !== 'done') {
                 own.abort();
                 work.catch(() => {});
@@ -487,7 +496,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         let saved = reviewFits(run.reviews[key], reply.text) ? run.reviews[key] : null;
         if (!saved) {
             setPhase(card, '审稿');
-            const result = await model(own => runReview(getContext(), target, reply.text, formatCard(volume, card), own));
+            const result = await model('审稿', hooks => runReview(getContext(), target, reply.text, formatCard(volume, card), hooks));
             if (!looksLikeReview(result.text)) {
                 const head = result.text.replace(/\s+/g, ' ').slice(0, 40);
                 throw new RetryableError(`审稿回复不像审稿意见（没有总体判断，也没列问题）：「${head}」`);
@@ -541,7 +550,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const { candidates, user } = buildLoreRequest(book, manuscript, chapterName);
         const jobs = [];
         if (!cache.state) {
-            jobs.push(model(own => requestState(context, { chapterName, manuscript, oldState, signal: own, batch })).then(raw => {
+            jobs.push(model('剧情状态', hooks => requestState(context, { chapterName, manuscript, oldState, batch, ...hooks })).then(raw => {
                 let parsed;
                 try {
                     parsed = parseStateReply(raw, chapterName);
@@ -553,7 +562,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             }));
         }
         if (!cache.lore) {
-            jobs.push(model(own => requestLore(context, user, own)).then(raw => {
+            jobs.push(model('人物条目', hooks => requestLore(context, user, hooks)).then(raw => {
                 try {
                     cache.lore = parseLoreResponse(raw, candidates, book);
                 } catch (error) {

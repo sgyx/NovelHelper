@@ -1,6 +1,6 @@
 # 与酒馆（SillyTavern）的集成
 
-> 类别：architecture · 更新：2026-12-20 · 状态：已实现
+> 类别：architecture · 更新：2026-12-22 · 状态：已实现
 
 扩展完全跑在酒馆前端里，没有自己的后端：世界书、对话、设置都存在酒馆服务器上，模型请求也走酒馆。
 它用到的酒馆能力分三层：稳定的 `getContext()`、酒馆内部模块里的函数、酒馆后端的 HTTP 接口。
@@ -26,7 +26,7 @@
 
 ```
 酒馆加载 manifest.json → index.js
-  import 链 → st-api.js 顶层 await：并行动态 import 5 个内部文件（失败返回 {}）
+  import 链 → st-api.js 顶层 await：并行动态 import 6 个内部文件（失败返回 {}）
   installWheelPassThrough()
   DOMContentLoaded 后 mount()（只执行一次，按元素 id 防重复）
     ├─ #extensions_settings2 里挂面板（buildPanel）
@@ -50,6 +50,7 @@
 | `GENERATION_STARTED`（非 dryRun）→ `CHAT_COMPLETION_PROMPT_READY` | 正式生成的那一次请求组好后，用 `ensureInjections` 补回被丢掉的底稿 / 原书设定 |
 | `GENERATION_ENDED`、`GENERATION_STOPPED` | 清掉上面的「正式生成中」标记 |
 | `CHAT_COMPLETION_SETTINGS_READY` + `MESSAGE_RECEIVED` | `usage.js` 记正文请求的发送字数、回复字数 |
+| `CHAT_COMPLETION_SETTINGS_READY`（`makeFirst` + `makeLast`，`st-api.js` 的 `streamCurrentConnection`，1.30.0） | 只在跟随当前连接发一次后台请求期间监听，抄下酒馆拼好的参数改成流式发，发完摘掉 |
 | `CHARACTER_MESSAGE_RENDERED`（`blank-reply.js`，1.28.1） | 最后一条回复画到页面上后，页面上是空的就按消息原文、思考块（`extra.reasoning` / `reasoning_type`）、「仅显示」正则（`textfilter.js` 的 `hiddenByDisplayRegex`）判断原因弹提示。用这个事件而不是 `MESSAGE_RECEIVED`：酒馆按标签拆思考块挂在 `MESSAGE_RECEIVED` 上，拆完、画完才发这个，流式和非流式都一样。同文件另听 `GENERATION_STARTED` / `GENERATION_STOPPED`：作者点了停止的不提示 |
 | `GENERATION_STOPPED`（`autopilot.js`） | 自动写作期间作者点了酒馆停止键 → 判为被打断 |
 | `MESSAGE_RECEIVED`（`makeFirst`）、`CHARACTER_MESSAGE_RENDERED`（`makeLast`）、`STREAM_TOKEN_RECEIVED`、`GENERATION_STARTED`（`autopilot.js`，1.29.0） | 只在自动写作发一条指令期间监听，判断 `generate` 走到了哪一段：等回复 / 正文收全、别的扩展在处理 / 只剩保存对话。酒馆的 `emit` 会逐个 await 监听器，前一个卡住后面的就收不到，所以「收全」排最前、「处理完」排最后 |
@@ -85,6 +86,7 @@
 | `hideChatMessageRange` | chats.js | 执行 `/hide a-b` / `/unhide a-b` 斜杠命令 |
 | `refreshSwipeButtons`（`markMessagesHidden` 用） | script.js | 不刷新滑动按钮（只影响最后一条被藏时按钮的显示） |
 | `getWorldInfoNames` / `world_names`（`worldNames()`） | getContext / world-info.js | 返回 null，调用方问服务器 |
+| `streamCurrentConnection`（1.30.0） | openai.js 的 `sendOpenAIRequest` + `getContext()` 的 `ChatCompletionService` | 返回 null，后台请求改用非流式的 `generateRaw` |
 | `branchChat` | bookmarks.js | 抛 `missing` |
 | `getSanitizedFilename` | utils.js（走服务器） | 本地去掉 `\/:*?"<>|` 和控制字符、首尾点和空白，截 200 字 |
 | `hostName` | 看 `window.__TAURITAVERN__` | 原版返回空串；只用于面板版本号旁的标注，兼容处理不按它分支 |
@@ -186,7 +188,7 @@ POST `/api/settings/get`，取 `world_names` 拼成和 `/list` 一样的形状 `
 - 为什么不把本卷注入的 `scan` 直接改成真：那一份里有后两章预告、故事线、本书正文要求。后两样每章都一样，参与扫描等于把里面提到的条目变成常驻。
 - **扫描文本拼给每一条条目，不看条目自己的 `scanDepth`**：总纲靠 `scanDepth: 1` 只在排纲指令里被调出，这道闸对参与扫描的注入不起作用，
   所以 `scanText` 要去掉 `OUTLINE_KEY`；也不带章号行里的「第N卷」（卷回顾的关键词）。
-- 后台任务走 `generateRaw` / 连接配置，不扫世界书，不受这一份影响。
+- 后台任务走 `runTask`（当前连接 / 连接配置），不扫世界书，不受这一份影响。
 
 文本为空即撤掉注入。底稿和原书设定放 IN_PROMPT 而不是 IN_CHAT：它们是背景资料；IN_CHAT 会变成聊天记录的一条，讨论长了按预算从最早的消息裁，最先被裁的就是它。
 

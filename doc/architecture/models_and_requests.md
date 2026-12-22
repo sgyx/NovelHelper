@@ -1,6 +1,6 @@
 # 模型选择与后台请求
 
-> 类别：architecture · 更新：2026-12-20 · 状态：已实现
+> 类别：architecture · 更新：2026-12-22 · 状态：已实现
 
 插件的模型请求分两类：**正文**（开卷排纲、写本章、按审稿意见修改、压缩扩写）在聊天里生成，走酒馆自己的
 生成流程，插件只负责把指令插进输入框、必要时先切连接；**后台任务**（整理定案、生成条目、定稿、审稿、收卷……）
@@ -11,8 +11,9 @@
 
 | 文件 | 职责 |
 |------|------|
-| `llm.js` | 后台任务唯一入口 `runTask`；`presetEntriesFor` / `selectedEntries`；回空重发 `EMPTY_RETRIES`；中止 `ABORT_NAME`；正文切连接 `switchMainProfile` |
-| `settings.js` | 任务表 `TASKS`、路由 `getRoute` / `saveRoute`、篇幅 `LIMITS` / `getLimit` |
+| `llm.js` | 后台任务唯一入口 `runTask`；`presetEntriesFor` / `selectedEntries`；流式接收 `readStream`；重发 `request`（`EMPTY_RETRIES`）；中止 `ABORT_NAME`；正文切连接 `switchMainProfile` |
+| `st-api.js` | `streamCurrentConnection`：跟随当前连接时怎么发流式 |
+| `settings.js` | 任务表 `TASKS`、流式开关 `backgroundStream`、路由 `getRoute` / `saveRoute`、篇幅 `LIMITS` / `getLimit` |
 | `route-picker.js` | 弹窗里的「模型」一行 `buildRoutePicker`；状态区「正文模型」`describeMainModel` |
 | `prompt-extras.js` | 附加要求：`PROMPT_GROUPS`、`getPromptExtra`、`withSystemExtra`、`withChatExtra` |
 | `prompt-dialog.js` | 设置弹窗「提示词」页，`defaultText` 给每条提示词渲染默认全文 |
@@ -30,7 +31,7 @@
 
 ```
 弹窗点「生成」
-  → runTask(context, taskId, { system, user, format, json, markers, signal, promptId, lead, reminder, onRaw })
+  → runTask(context, taskId, { system, user, format, json, markers, signal, promptId, lead, reminder, onRaw, onProgress, onResend })
       route = getRoute(context, taskId)
       entries = selectedEntries(context, route)        ← 预设条目
       messages = [
@@ -40,10 +41,13 @@
         聊天记录之后的预设条目…（破限、后置指令）,
         { user: reminder ?? '【任务提醒】不要续写小说正文，不要扮演角色，不要输出思考过程。……严格按这个格式输出：' + format },
       ]
-      route.profileId 为空 → context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false })
-      否则             → service.constructPrompt(messages, id) → service.sendRequest(id, prompt, maxTokens, { includePreset: true, includeInstruct: true, signal })
-      每次请求后 recordTask（成功 / 失败都记，中止不记）
-      untilNotEmpty：回空重发 EMPTY_RETRIES 次
+      request(...)：backgroundStream 开着先走流式，不成改用非流式（见「流式接收」）
+        route.profileId 为空 → 流式 streamCurrentConnection（st-api.js）
+                             → 非流式 context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false })
+        否则             → service.constructPrompt(messages, id) → service.sendRequest(id, prompt, maxTokens, { includePreset: true, includeInstruct: true, signal, stream })
+        流式结果由 readStream 收完，每段回调 onProgress
+        每次请求后 recordTask（成功 / 失败都记，中止不记）
+        回空重发 EMPTY_RETRIES 次；自动重发都回调 onResend(说明)
       onRaw?.(raw)
       finish → filterOutput(context, raw, { json, markers })
 ```
@@ -105,6 +109,38 @@
 写作预设的后置条目多是「输出正文」一类指令，模型最听最后一条；资料里又是大段小说正文，不加提醒模型很容易接着写小说。
 所以提醒排在**所有预设条目之后**。要写正文的后台任务得通过 `lead` / `reminder` 换掉默认的两句，否则模型在「写」和「不要写」之间摇摆。目前没有调用方传这两个参数（用过的原作加料 1.21.0 删掉了），接口留着给重做的加料用。
 
+### 流式接收（1.30.0）
+
+`settings.backgroundStream`（缺省视为开），所有后台任务共用；`route-picker.js` 的 `buildStreamSelect` 在各弹窗「模型」一行和设置弹窗里各放一份。
+
+**为什么默认流式**：非流式要等模型全部写完才有数据，中间几分钟连接上一个字节都没有，手机网络和云服务器的网关会悄悄断掉它，酒馆的 `fetch` 就永远不返回。
+**为什么共用一个开关**：流式不通是接口的问题，十几个步骤各设一遍太麻烦；个别接口不通时会自动退回非流式。
+
+两条路：
+
+- 指定连接配置：`sendRequest` 传 `stream: true`，返回「产出数据的函数」，每段的 `text` 是到目前为止的全文。
+- 跟随当前连接：`generateRaw` 把类型写死成 `quiet`，酒馆对 quiet 一律非流式，没有参数能改。`st-api.js` 的 `streamCurrentConnection` 让酒馆的 `sendOpenAIRequest` 照常拼参数，
+  在 `CHAT_COMPLETION_SETTINGS_READY` 里抄一份、同时中止它手里的信号（它自己那次发不出去），再改成流式交给 `ChatCompletionService.sendRequest`。
+  - 一头一尾两个监听器：排最前的按消息对象认出是哪一次请求（定稿同时发两个），排最后的才抄，好带上别的扩展的改动。
+  - 回复长度只改抄下来的那份（`max_tokens` 或 `max_completion_tokens`），不动酒馆的全局设置。
+  - 不经过 `generateRaw` 的 `cleanUpMessage`，和指定连接配置那条路一样，清理全靠 `finish`。
+  - 文本补全接口、缺内部函数时返回 `null`，`request` 直接改用 `generateRaw`，不算重发。
+
+`request` 什么时候自动改用非流式再发一次（只退一次，之后一直用非流式）：
+
+| 情况 | 为什么 |
+|------|--------|
+| 流式回空 | 数据流里夹带的报错会被酒馆吞掉，表现就是回空；接口不理会 `stream`、直接回整段 JSON 时也是空的。非流式才看得到内容或原因 |
+| `Got response status N`（502、504、52x 除外） | 可能就是接口不支持流式；流式时原因被酒馆丢了，非流式的报错更具体 |
+| `SyntaxError` | 中转站的流式格式不对 |
+
+连接中断（`network error`）和网关状态码不重发：模型多半已经在写，再发一次是白付钱。
+
+**写到一半停住**（`STALL_MS` 3 分钟，`STALLED`）：接口写到一半断开时，酒馆服务器的 `forwardFetchResponse` 不通知浏览器（1.14.0、1.19.0 实测），流式会一直挂着，非流式则马上报错。所以正文开始后 3 分钟没有新内容就中止并报错；
+还没出正文时不拦（模型可能在想）。报错措辞同样避开「超时」「过长」。
+
+**认不出的情况**：连接正常收尾但内容缺了后半截（拿不到 finish_reason），和以前一样靠【完】和 JSON 截断识别。
+
 ### 回空自动重发一次（1.12.2）
 
 `EMPTY_RETRIES = 1`。回空（含只有空白）就重发，还是空由 `finish` 抛 `EMPTY_REPLY`。
@@ -123,15 +159,15 @@
 | `regex` | 内置清理后有字，过完酒馆正则就空了 | 被酒馆正则清空，查正则或在设置里关掉 |
 
 抛出的 Error 带 `emptyReason`，调用方据此决定重不重试：补档对 `cut` / `regex` / `html` 不重试（原样重发结果一样），见 `doc/continuation/continuation.md`。
-只能看文字推断：`generateRaw` 和 `sendRequest` 都只回文字，拿不到 finish_reason。
+只能看文字推断：几条路都只回文字，拿不到 finish_reason。
 四句措辞避开 `chunking.js` 的 `TOO_LONG_RE`（「太长」「过长」「超出…长度」等）和 `classifyError` 的规则词：被认成「请求太长」补档会白白切小段重发；单测 `tests/llm-empty.test.js` 有对照。
 
 ### 超时与中止
 
-`llm.js` **不设请求超时**（没有任何计时器），手动弹窗里能停下的只有作者点暂停 / 停止；自动写本卷在外面自己看表（1.29.0，`autopilot.js` 的 `model()` + `createWaitClock`），到点中止传进来的 `signal`，见 `doc/lifecycle/autopilot.md`「等待都有时限」：
+`llm.js` **不限制等回复开头的时间**（唯一的计时是流式写到一半停住，见「流式接收」），手动弹窗里能停下的只有作者点暂停 / 停止；自动写本卷在外面自己看表（1.29.0，`autopilot.js` 的 `model()` + `createWaitClock`），到点中止传进来的 `signal`，见 `doc/lifecycle/autopilot.md`「等待都有时限」：
 
 - `signal` 已中止时直接抛 `name === ABORT_NAME`（`'NovelWorkflowAbort'`）的错误，调用方据此区分「中止」和「失败」。
-- 跟随当前连接时 `generateRaw` 不收 signal，中止时 emit 酒馆的 `GENERATION_STOPPED`（和输入框旁停止按钮同一个事件，会顺带停掉此刻别的后台生成）。
+- 流式两条路都收 signal，直接断开请求。跟随当前连接的非流式：`generateRaw` 不收 signal，中止时 emit 酒馆的 `GENERATION_STOPPED`（和输入框旁停止按钮同一个事件，会顺带停掉此刻别的后台生成）。
 - `untilAborted` 让界面立刻返回、不等请求真断开：老酒馆的 `sendRequest` 不认 signal，请求会在后台跑完（照样计费），但界面不陪它等。
 
 ### 附加要求只能追加（`prompt-extras.js`）
@@ -228,6 +264,7 @@
 ## 相关单测
 
 - `tests/llm-empty.test.js`：回空重发一次、只有空白算回空、重发后还空报错、有内容不重发、`onRaw` 拿有内容的那次、`EMPTY_REPLY` 在 `classifyError` 里算可重试、指定连接配置时也重发。
+- `tests/llm-stream.test.js`：默认流式与选非流式、`onProgress` / `onResend`、三种退回非流式、中断和网关错误不重发、中止、写到一半停住、`streamCurrentConnection` 抄参数（并发、扩展换掉消息、`max_completion_tokens`、做不到时返回 null）。
 - `tests/json-repair.test.js`：代码块、状态栏花括号、字符串里的括号和转义、原样换行、尾逗号、取数组；截断抛 `truncated`、不拿里面的小对象、报错措辞不触发「请求太长」；`readPartialJson` 取回已写完的字段；`jsonFailure`。
 - `tests/clean.test.js`：`cleanModelOutput`、`stripHtml`、无正则引擎时的 `messageText` / `tailText` / `filterOutput` / `latestChapterReply`。
 - `tests/prompt-extras.test.js`：id 唯一、两种拼接位置、读写与清空、旧设置兼容。

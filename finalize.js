@@ -124,13 +124,13 @@ function renderDiff(target, before, after) {
 /**
  * 剧情状态 + 本章摘要的请求。定稿弹窗和自动写作共用，提示词只在这里一份。
  */
-export function requestState(context, { chapterName, manuscript, oldState, signal = null, batch = null }) {
+export function requestState(context, { chapterName, manuscript, oldState, batch = null, signal = null, onProgress = null, onResend = null }) {
     return runTask(context, 'archive', {
         system: batch ? `${archiveInstructions(getLimit(context, 'stateLimit'))}\n${batchNote(batch)}` : archiveInstructions(getLimit(context, 'stateLimit')),
         user: JSON.stringify({ 定稿章节: batch ? `第${batch.from}～${batch.to}章` : chapterName, 旧状态: oldState, 定稿正文: manuscript }),
         format: `先写一行「【剧情状态】」，下面是简短条目；再写一行「【本章摘要】」，下面是 100 字左右的摘要；最后写一行「【变化依据】」，下面每行「变化｜定稿正文原句」。${END_RULE}`,
         markers: ['【剧情状态】', '【本章摘要】'],
-        signal,
+        signal, onProgress, onResend,
     });
 }
 
@@ -143,8 +143,8 @@ export function batchNote({ from, to }) {
 }
 
 /** 人物与设定条目的请求。user 由 buildLoreRequest 生成（只带本章提到的条目）。 */
-export function requestLore(context, user, signal = null) {
-    return runTask(context, 'lore', { system: LORE_INSTRUCTIONS, user, json: true, signal, format: '只输出一个 JSON 对象：{"updates":[…],"created":[…]}，每项带 evidence（定稿正文原句数组），不要任何其他文字。' });
+export function requestLore(context, user, { signal = null, onProgress = null, onResend = null } = {}) {
+    return runTask(context, 'lore', { system: LORE_INSTRUCTIONS, user, json: true, signal, onProgress, onResend, format: '只输出一个 JSON 对象：{"updates":[…],"created":[…]}，每项带 evidence（定稿正文原句数组），不要任何其他文字。' });
 }
 
 /**

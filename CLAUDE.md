@@ -58,7 +58,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 1. **注释用中文，写「为什么」不写「做了什么」。** 反直觉的实现必须写清为什么不用直觉写法。
 2. **改功能 / 流程 / 按钮名 = 四样一起改**：`dialogs.js` 的 `showGuideDialog`（上手指南）、`docs/使用手册.md`、`CHANGELOG.md`（写清为什么）、`manifest.json` 版本号。再加对应的 doc/ 文档。
 3. **酒馆内部函数只从 `st-api.js` 拿**，不要直接 import 酒馆的文件：酒馆一改名，整个扩展就加载失败、面板消失，没有任何提示。
-4. **所有模型调用走 `llm.js` 的 `runTask`**：绕开它会丢掉正文清理、附加要求、任务提醒、回空重发和用量记录。选模型只用酒馆的「连接配置」，不在插件里加自填接口地址或密钥的字段。后台任务默认带预设条目（用户需要），不要改回不带。
+4. **所有模型调用走 `llm.js` 的 `runTask`**：绕开它会丢掉正文清理、附加要求、任务提醒、流式接收、回空重发和用量记录。选模型只用酒馆的「连接配置」，不在插件里加自填接口地址或密钥的字段。后台任务默认带预设条目（用户需要），不要改回不带。
 5. **跨 await 之后先确认对话没换**（`assertSameChat`），再基于最新数据写。否则会整份覆盖另一个对话的卷数据。
 6. **条目名就是主键**：插件靠 `comment` 精确匹配常量找条目。新增插件条目要同步四份排除名单，见 `doc/book/worldbook_entries.md`。
 7. **写作模型看不到未来**：全书总纲平时不发给写作模型；核心设定每章都发，后面才发生的剧情不能放进核心设定。
@@ -72,6 +72,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `index.js` 的 `refreshStatus` | 每次按当前对话重设全部注入；防竞态变量（`statusToken`、`fullPending`、`planInjectChat`）错一个，章节卡或总纲就串到别的对话 |
 | 世界书整本写回（`saveBookData` 等） | 两个流程同时读改写会丢一方的改动，靠 `autopilotBusy()` 拦手动入口；写完必须塞缓存、刷编辑器，否则酒馆拿旧缓存发给模型或把旧版本存回去 |
 | `llm.js` 的 `EMPTY_REPLY` 措辞 | 自动写本卷按报错文字分类，改出「过滤」「超时」这类词，分类就变了 |
+| `st-api.js` 的 `streamCurrentConnection` | 靠中止酒馆自己那次请求来「只拼参数不发送」：没中止成就同一个请求发两遍、付两次钱；一头一尾两个监听器少一个，同时发的剧情状态和人物条目会串，或丢掉别的扩展的改动 |
 | `book-workflow.js` 的 `createNovelBook` 给总纲设的字段 | `scanDepth: 1`、非常驻。改掉任何一项，写正文就会带上后续计划，模型提前写剧情 |
 | `outline-patch.js` 的 `headingNumber` / `HEAD_RE` / `META_RE` / `volumeLevel` | 认错一行卷标题，就切出假卷，之后按卷替换会把不该换的一起换掉，不报错。和卷标题同级、卷号后带空格的小节仍会被当成卷标题。改规则先拿真实总纲前后对比切分结果 |
 | `outline-patch.js` 的 `mergeOutline` / `mergePlanOutline` | 「已写完的卷一律不动」的唯一保证；末卷尾段（【暗线】【结局】，连同「第N卷之后：待定」）靠 `trailingBlockStart` 识别，漏认就静默丢 |
@@ -84,7 +85,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 | `world-state.js` 的 `splitArchive` + `archive-tail.js` 的 `splitTail` | 共用一组标记，改名要一起改；剧情状态首行「当前剧情状态｜截至…」还被 `history.js` 解析 |
 | `volume-close.js` 的 `applyClose` | 每项带生成时的旧内容，写前重读比对防覆盖手改；`plan.settings` 的 `null` / `''` / 非空 含义不同，传错会删掉各卷记下的设定 |
 | `autopilot-logic.js` 的 `pendingStillOurs` / `looksLikeReview` | 前者放宽会误删已定稿正文（1.9.3 出过）；后者是防「没审就定稿」的唯一检查 |
-| `autopilot.js` 的 `step()` 与 `classifyError` | 每轮重新读对话和卷数据，不许引入内存进度；模型调用必须包 `model()`，fatal 规则要排在 retry 前。运行记录多数用 `stageRun` 只改内存、跟下一次必然发生的保存落盘（发指令前的 `pending` 靠酒馆发用户消息时那次保存，1.27.2）：后面没有保存跟着的地方必须用 `saveRun`。等待都有时限（1.29.0）：`model()` 传进来的 `signal` 必须交给请求；正文收全后卡在保存上只能停，不能接着定稿 |
+| `autopilot.js` 的 `step()` 与 `classifyError` | 每轮重新读对话和卷数据，不许引入内存进度；模型调用必须包 `model()`，fatal 规则要排在 retry 前。运行记录多数用 `stageRun` 只改内存、跟下一次必然发生的保存落盘（发指令前的 `pending` 靠酒馆发用户消息时那次保存，1.27.2）：后面没有保存跟着的地方必须用 `saveRun`。等待都有时限（1.29.0）：`model()` 传进来的 `signal`、`onProgress`、`onResend` 必须交给请求（漏了 `onProgress`，流式写得久会被当成等太久）；正文收全后卡在保存上只能停，不能接着定稿 |
 | `history.js` 的 `planUndo` | 按 uid + 条目名分组：酒馆会复用删掉的 uid |
 | `rollback.js` / `rewrite.js` | 写入顺序、作废标记、epoch 一错，旧对话就能继续定稿把旧剧情写回新书 |
 | `backup-data.js` 的 `relatedBookNames` | 前缀里的「·」不能省；新持久数据放到 `books` 以外或 IndexedDB，整本备份不带，换电脑静默丢失 |
@@ -97,7 +98,7 @@ GitHub 上每次推送都跑 `.github/workflows/check.yml`（静态检查 + 单�
 
 ## 当前进度
 
-- ✅ 当前版本 1.29.1（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
+- ✅ 当前版本 1.30.0（以 `manifest.json` 为准），每版内容见 `CHANGELOG.md`
 - ⚠️ 性能：插件以前常让酒馆整份读写大文件（列全部世界书、列全部对话、一次操作多次整对话上传），1.27.1 做了第一批，剩下的按 `doc/conventions/performance_review.md` 分批做；新代码别再「只为拿名字就列全部」
 - ✅ 文风（可选）1.25.0 第一期（文风对话、参照小说、整合进【文风】、写正文注入、审稿次查）、1.26.0 第二期（校准文风、模型通读、模型合并与找重复、逐字比对）、1.27.0 第三期（人物说话行、收卷高频词串、注入深度开关、体检口吻分进文风），见 `doc/craft/book_style_requirement.md`；本地酒馆 + 假模型走过，没接真模型
 - ✅ 剧情模式全流程：开书（讨论 / 导入大纲 / 借设定 / 现成世界书）→ 排纲 → 写章 → 审稿 → 定稿 → 收卷 → 规划后续卷；自动写本卷、回退、重写、总览、导出、整本备份

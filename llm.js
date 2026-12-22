@@ -1,7 +1,9 @@
 // 插件后台调 AI 的唯一入口：按任务查设置，决定走哪个连接配置、带哪些预设条目。
-import { getRoute } from './settings.js';
+import { backgroundStream, getRoute } from './settings.js';
 import { getPromptExtra, withSystemExtra } from './prompt-extras.js';
 import { emptyReasonOf, filterOutput } from './textfilter.js';
+import { createWaitClock } from './autopilot-logic.js';
+import { streamCurrentConnection } from './st-api.js';
 import { currentModel, recordTask } from './usage.js';
 
 // 回空不报错的话，下游会把空串当成「没意见 / 没变化」：自动写本卷就因此把空审稿当成通过直接定稿了。
@@ -130,7 +132,9 @@ export function selectedEntries(context, route) {
  */
 // onRaw：拿到模型返回的原文（去思考过程、过正则之前）时回调一次。审稿要把原文给作者看，
 // 对照处理后的意见查有没有被正则或清理吃掉内容；改返回值会牵动所有调用方，所以用回调。
-export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null, promptId = taskId, lead = null, reminder = null, onRaw = null }) {
+// onProgress：流式时每收到一段回调一次，自动写本卷靠它知道模型还在写、不算等太久。非流式不会调。
+// onResend：没等调用方要求就自动重发时回调一次，参数是一句说明。自动写本卷写进运行记录，不然多花的一次请求没人知道。
+export async function runTask(context, taskId, { system, user, format, json = false, markers = null, signal = null, promptId = taskId, lead = null, reminder = null, onRaw = null, onProgress = null, onResend = null }) {
     if (signal?.aborted) throw abortError();
     const route = getRoute(context, taskId);
     const entries = selectedEntries(context, route);
@@ -146,63 +150,149 @@ export async function runTask(context, taskId, { system, user, format, json = fa
         },
     ];
 
+    const shared = { context, taskId, messages, signal, onResend };
     if (!route.profileId) {
-        // 跟随当前连接：用酒馆自己的 generateRaw，生成参数取当前设置。
-        // generateRaw 不收 signal，只认酒馆的「停止生成」事件（和点输入框旁的停止按钮发的是同一个）。
-        // 发这个事件会顺带停掉此刻别的后台生成；只在用户点了暂停时才发，代价可以接受。
-        const onAbort = () => context.eventSource?.emit?.(context.eventTypes?.GENERATION_STOPPED ?? 'generation_stopped');
-        signal?.addEventListener('abort', onAbort, { once: true });
-        const model = currentModel(context);
-        try {
-            const raw = await untilNotEmpty(async () => {
-                let reply;
+        // 跟随当前连接：生成参数取当前设置。流式见 streamCurrentConnection；非流式用酒馆自己的 generateRaw，
+        // 它不收 signal，只认酒馆的「停止生成」事件（和点输入框旁的停止按钮发的是同一个）。
+        // 发这个事件会顺带停掉此刻别的后台生成；只在用户点了暂停时才发，代价可以接受。流式收 signal，不用发。
+        const raw = await request({
+            ...shared,
+            model: currentModel(context),
+            stream: () => readStream(own => streamCurrentConnection(context, { messages, maxTokens: route.maxTokens, signal: own }), signal, onProgress),
+            plain: async () => {
+                const onAbort = () => context.eventSource?.emit?.(context.eventTypes?.GENERATION_STOPPED ?? 'generation_stopped');
+                signal?.addEventListener('abort', onAbort, { once: true });
                 try {
-                    reply = await untilAborted(context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false }), signal);
-                } catch (error) {
-                    // 中止的不记：多半是用户点了暂停，请求有没有发到接口都说不准
-                    if (signal?.aborted) throw abortError();
-                    recordTask(context, { task: taskId, model, messages, failed: true });
-                    throw error;
+                    return await untilAborted(context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false }), signal);
+                } finally {
+                    signal?.removeEventListener('abort', onAbort);
                 }
-                recordTask(context, { task: taskId, model, messages, reply });
-                return String(reply ?? '');
-            }, signal);
-            onRaw?.(raw);
-            return finish(context, raw, taskId, { json, markers });
-        } finally {
-            signal?.removeEventListener('abort', onAbort);
-        }
+            },
+        });
+        onRaw?.(raw);
+        return finish(context, raw, taskId, { json, markers });
     }
 
     const profile = findProfile(context, route.profileId);
     if (!profile) throw new Error('这一步指定的连接配置已被删除，请在弹窗的「模型」一行里重选。');
     const service = context.ConnectionManagerRequestService;
-    const raw = await untilNotEmpty(async () => {
-        let reply;
-        try {
-            const prompt = service.constructPrompt(messages, profile.id);
-            const result = await untilAborted(service.sendRequest(profile.id, prompt, route.maxTokens, { includePreset: true, includeInstruct: true, signal }), signal);
-            reply = String(result?.content ?? '');
-        } catch (error) {
-            if (signal?.aborted) throw abortError();
-            recordTask(context, { task: taskId, model: profile.model || profile.name, messages, failed: true });
-            // 酒馆把真正的原因包在 cause 里，外层只有一句 API request failed。
-            const reason = error?.cause?.message || error?.message || '未知错误';
-            throw new Error(`用「${profile.name}」请求失败：${reason}`);
-        }
-        recordTask(context, { task: taskId, model: profile.model || profile.name, messages, reply });
-        return reply;
-    }, signal);
+    const send = async (stream, own) => {
+        const prompt = service.constructPrompt(messages, profile.id);
+        return service.sendRequest(profile.id, prompt, route.maxTokens, { includePreset: true, includeInstruct: true, signal: own, stream });
+    };
+    const raw = await request({
+        ...shared,
+        model: profile.model || profile.name,
+        stream: () => readStream(own => send(true, own), signal, onProgress),
+        plain: async () => (await untilAborted(send(false, signal), signal))?.content,
+        explain: error => new Error(`用「${profile.name}」请求失败：${reasonOf(error)}`),
+    });
     onRaw?.(raw);
     return finish(context, raw, taskId, { json, markers });
 }
 
-/** 回空就重发，最多 EMPTY_RETRIES 次；还是空的原样返回，由 finish 报错。报错（非空的失败）不在这里重试 */
-async function untilNotEmpty(send, signal) {
-    for (let attempt = 0; ; attempt++) {
-        const raw = await send();
-        if (raw.trim() || attempt >= EMPTY_RETRIES) return raw;
+/** 酒馆把真正的原因包在 cause 里，外层只有一句 API request failed。 */
+function reasonOf(error) {
+    return error?.cause?.message || error?.message || '未知错误';
+}
+
+/**
+ * 发请求，必要时重发。两种情况自动重发，其余报错原样抛，由调用方决定：
+ * - 回空：最多 EMPTY_RETRIES 次；还是空的原样返回，由 finish 报错。
+ * - 流式没走通（见 streamFailed）：改用非流式再发一次。
+ * 流式发过一次不成，后面一律用非流式：流式时接口在数据流里夹带的报错会被酒馆吞掉，表现就是回空，
+ * 只有非流式才看得到真正的原因；中转站的流式格式不对时也是这样，再流式重发还是空的。
+ */
+async function request({ context, taskId, model, messages, signal, onResend, stream, plain, explain = error => error }) {
+    let streaming = backgroundStream(context);
+    let empties = 0;
+    for (;;) {
+        let reply;
+        try {
+            reply = await (streaming ? stream() : plain());
+        } catch (error) {
+            // 中止的不记：多半是用户点了暂停，请求有没有发到接口都说不准
+            if (signal?.aborted) throw abortError();
+            recordTask(context, { task: taskId, model, messages, failed: true });
+            if (!streaming || !streamFailed(error)) throw explain(error);
+            streaming = false;
+            onResend?.(`流式请求没走通（${reasonOf(error)}），改用非流式重发了一次`);
+            continue;
+        }
         if (signal?.aborted) throw abortError();
+        // 这个连接做不到流式（文本补全接口、太旧的酒馆），请求还没发出去，直接改用非流式
+        if (streaming && reply === null) {
+            streaming = false;
+            continue;
+        }
+        reply = String(reply ?? '');
+        recordTask(context, { task: taskId, model, messages, reply });
+        if (reply.trim() || empties >= EMPTY_RETRIES) return reply;
+        empties++;
+        onResend?.(`模型返回了空内容，${streaming ? '改用非流式' : ''}自动重发了一次`);
+        streaming = false;
+    }
+}
+
+/**
+ * 流式报的错值不值得改用非流式再试：
+ * - 接口直接拒绝（酒馆只给一句「Got response status 400」，原因被它丢了）：非流式能拿到原因，也可能就是接口不支持流式；
+ * - 数据格式解析不了：中转站的流式有毛病。
+ * 网关一类的状态码不算：模型多半已经在写了，再发一次是白付一次钱，还得从头等。连接中断同理。
+ */
+function streamFailed(error) {
+    const cause = error?.cause ?? error;
+    if (cause?.name === 'SyntaxError') return true;
+    const status = Number(String(cause?.message ?? '').match(/response status (\d{3})/)?.[1]);
+    return Boolean(status) && ![502, 504].includes(status) && !(status >= 520 && status < 530);
+}
+
+// 正文已经开始写了、却这么久没有新内容，就当断了。接口写到一半断开时，酒馆服务器不会告诉浏览器（1.14、1.19 都是），
+// 非流式会马上报错，流式却会一直挂着；手动点的弹窗没有别的时限，不拦的话只能刷新页面。
+// 还没出正文时不拦：有的模型先想好几分钟，那段时间本来就没有数据
+const STALL_MS = 3 * 60 * 1000;
+export const STALLED = '回复写到一半停住了，3 分钟没有新内容，多半是接口那边断开了，请重试';
+
+/**
+ * 把流式回复收完，返回全文；open(signal) 给出 null 表示这个连接做不到流式。
+ * 每等一段都看着中止信号：老版本酒馆不一定把信号传到底。
+ */
+async function readStream(open, signal, onProgress) {
+    const own = new AbortController();
+    const onAbort = () => own.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let timer = null;
+    try {
+        const result = await untilAborted(open(own.signal), signal);
+        if (result === null) return null;
+        // 不认 stream 参数的老版本会直接给出完整回复
+        if (typeof result !== 'function') return result?.content ?? '';
+        onProgress?.();
+        const chunks = result();
+        let text = '';
+        // 借自动写本卷的表：页面被浏览器冻结过的话，醒来会多等一会儿，不会一睁眼就判成断了
+        const clock = createWaitClock({ limit: STALL_MS, now: Date.now() });
+        const stalled = new Promise((_, reject) => {
+            timer = setInterval(() => {
+                if (!text) clock.touch(Date.now());
+                if (!clock.check(Date.now())) return;
+                reject(new Error(STALLED));
+                // 不断开的话，放弃了的请求还占着浏览器的连接
+                own.abort();
+            }, 5000);
+        });
+        stalled.catch(() => {});
+        for (;;) {
+            const { done, value } = await untilAborted(Promise.race([chunks.next(), stalled]), signal);
+            if (done) return text;
+            // 每段给的是到目前为止的全文，不是增量。只在思考时 text 是空的，也算有动静
+            text = value?.text ?? text;
+            clock.touch(Date.now());
+            onProgress?.();
+        }
+    } finally {
+        clearInterval(timer);
+        signal?.removeEventListener('abort', onAbort);
     }
 }
 

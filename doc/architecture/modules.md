@@ -169,7 +169,7 @@ index.js（唯一装配点，谁都不 import 它）
 
 规则（都从代码里核实过）：
 
-1. **只有 `st-api.js` 直接 import 酒馆内部文件**（酒馆的 script.js、world-info.js、chats.js、bookmarks.js、utils.js，按相对路径动态 import）。唯一例外是 `textfilter.js` 的 `loadRegexEngine` 动态加载酒馆正则扩展的 regex/engine.js，同样是动态 import、失败只少一步清理。
+1. **只有 `st-api.js` 直接 import 酒馆内部文件**（酒馆的 script.js、world-info.js、chats.js、bookmarks.js、utils.js、openai.js，按相对路径动态 import）。唯一例外是 `textfilter.js` 的 `loadRegexEngine` 动态加载酒馆正则扩展的 regex/engine.js，同样是动态 import、失败只少一步清理。
 2. **`index.js` 是唯一装配点**：其他文件都不 import 它；弹窗需要的回调（插入输入框、刷新面板）由 index.js 当参数传进去（`notice`、`onInsert`、`insertRevision`、`onSaved`……）。
 3. **`panel.js`、`constants.js` 不引用任何模块**：前者为了能脱离酒馆调样式，后者为了让纯逻辑文件能在 Node 里测。
 4. **纯逻辑文件不 import 弹窗文件**。目前全仓没有循环依赖（逐个 DFS 检查过）。

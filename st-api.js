@@ -20,12 +20,13 @@ async function load(path) {
     }
 }
 
-const [script, worldInfo, chats, bookmarks, utils] = await Promise.all([
+const [script, worldInfo, chats, bookmarks, utils, openai] = await Promise.all([
     load('../../../../script.js'),
     load('../../../world-info.js'),
     load('../../../chats.js'),
     load('../../../bookmarks.js'),
     load('../../../utils.js'),
+    load('../../../openai.js'),
 ]);
 
 function context() {
@@ -202,6 +203,63 @@ export async function hideChatMessageRange(start, end, unhide) {
 export async function branchChat(mesId) {
     if (typeof bookmarks.branchChat !== 'function') throw missing('回退时建分支对话');
     return bookmarks.branchChat(mesId);
+}
+
+/* ───────────── 后台请求 ───────────── */
+
+/**
+ * 用酒馆当前的连接发一次流式请求，返回「产出数据的函数」（和 ChatCompletionService.sendRequest 流式时一样）；
+ * 这个连接或这版酒馆做不到时返回 null，调用方改用 generateRaw。
+ *
+ * 为什么绕一圈：generateRaw 把请求类型写死成 quiet，酒馆对 quiet 一律不走流式，也没有参数能改。
+ * 自己拼请求参数又会漏掉各家接口的特殊处理（1.14 里这段还没有单独的函数可调）。
+ * 所以让酒馆照常拼：sendOpenAIRequest 发请求之前会把拼好的参数交给 CHAT_COMPLETION_SETTINGS_READY 的监听器，
+ * 在那里抄一份，同时中止它手里的信号，它自己那次请求就发不出去；再把抄下来的参数改成流式发出去。
+ */
+// sendOpenAIRequest 能从参数传进来只为单测：Node 里加载不到酒馆的文件
+export async function streamCurrentConnection(live, { messages, maxTokens, signal = null }, sendOpenAIRequest = openai.sendOpenAIRequest) {
+    const { eventSource, eventTypes, ChatCompletionService: service } = live;
+    const ready = eventTypes?.CHAT_COMPLETION_SETTINGS_READY;
+    if (live.mainApi !== 'openai' || !ready || typeof sendOpenAIRequest !== 'function' || typeof service?.sendRequest !== 'function'
+        || typeof eventSource?.makeFirst !== 'function' || typeof eventSource.makeLast !== 'function') return null;
+
+    // 下面两步和 generateRaw 一样：替换宏，再让别的扩展有机会改提示词
+    const prompt = { chat: messages.map(item => ({ ...item, content: live.substituteParams(item.content) })), dryRun: false };
+    if (eventTypes.CHAT_COMPLETION_PROMPT_READY) await eventSource.emit(eventTypes.CHAT_COMPLETION_PROMPT_READY, prompt);
+    if (signal?.aborted) return null;
+
+    // 定稿会同时发两个请求，酒馆自己也可能正在发，得认出哪一份参数是这一次的。
+    // 分成一头一尾两个监听器：有的扩展会在这个事件里把消息整个换掉（合并消息的那类），排在它们后面就认不出来了；
+    // 抄参数又必须排在最后，才带得上它们的改动
+    let ours = null;
+    let captured = null;
+    const stop = new AbortController();
+    const recognize = data => {
+        if (!ours && Array.isArray(data?.messages) && data.messages.some(item => prompt.chat.includes(item))) ours = data;
+    };
+    const capture = data => {
+        if (captured || !ours || data !== ours) return;
+        captured = { ...data, stream: true };
+        stop.abort();
+    };
+    eventSource.makeFirst(ready, recognize);
+    eventSource.makeLast(ready, capture);
+    try {
+        await sendOpenAIRequest('quiet', prompt.chat, stop.signal);
+    } catch (error) {
+        // 抄到了才是我们自己中止的；没抄到就是真出错（比如反向代理没配好），原样抛
+        if (!captured) throw error;
+    } finally {
+        eventSource.removeListener(ready, recognize);
+        eventSource.removeListener(ready, capture);
+    }
+    if (!captured) {
+        console.warn('[novel-writing-workflow] 没拿到酒馆拼好的请求参数，这次改用非流式。');
+        return null;
+    }
+    // 回复长度只改这一份参数，不动酒馆的全局设置：generateRaw 是临时改全局再还原，两个请求同时发会互相盖掉
+    captured['max_completion_tokens' in captured ? 'max_completion_tokens' : 'max_tokens'] = maxTokens;
+    return service.sendRequest(captured, true, signal);
 }
 
 /* ───────────── 工具 ───────────── */

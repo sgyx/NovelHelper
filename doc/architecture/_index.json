@@ -32,15 +32,15 @@
     },
     {
       "file": "models_and_requests.md",
-      "summary": "后台任务 runTask 的消息结构和两条发送路径（generateRaw / 连接配置 sendRequest）、TASKS 任务表与每个任务单独选模型、预设条目三种模式、末尾任务提醒、回空重发一次、不设超时与中止、附加要求只能追加、textfilter + clean 清理管线、readJson 修复与 JSON 截断识别（readPartialJson）、弹窗里的「查看模型原始输出」、【完】截断判断、用量记录。",
-      "keywords": ["runTask", "llm.js", "TASKS", "getRoute", "saveRoute", "presetEntriesFor", "selectedEntries", "presetMode", "EMPTY_REPLY", "EMPTY_RETRIES", "ABORT_NAME", "untilAborted", "switchMainProfile", "buildRoutePicker", "describeMainModel", "whyNoProfiles", "PROMPT_GROUPS", "withSystemExtra", "withChatExtra", "promptId", "adaptDraft", "filterOutput", "messageText", "cleanModelOutput", "THINK_TAGS", "stripHtml", "regexStatus", "readJson", "repairJson", "readPartialJson", "jsonFailure", "TRUNCATED_JSON", "rawOutputBox", "查看模型原始输出", "END_MARK", "takeEnd", "recordTask", "watchMainUsage", "KEEP_DAYS", "连接配置", "预设条目与回复长度", "提示词附加要求", "用量", "blank-reply.js", "watchBlankReplies", "blankReplyReason", "hiddenByDisplayRegex", "空回复", "CHARACTER_MESSAGE_RENDERED"],
+      "summary": "后台任务 runTask 的消息结构和两条发送路径（跟随当前连接 / 连接配置 sendRequest）、流式接收与自动退回非流式、TASKS 任务表与每个任务单独选模型、预设条目三种模式、末尾任务提醒、回空重发一次、写到一半停住与中止、附加要求只能追加、textfilter + clean 清理管线、readJson 修复与 JSON 截断识别（readPartialJson）、弹窗里的「查看模型原始输出」、【完】截断判断、用量记录。",
+      "keywords": ["runTask", "llm.js", "TASKS", "getRoute", "saveRoute", "presetEntriesFor", "selectedEntries", "presetMode", "EMPTY_REPLY", "EMPTY_RETRIES", "backgroundStream", "streamCurrentConnection", "readStream", "buildStreamSelect", "STALLED", "流式", "非流式", "接收方式", "ABORT_NAME", "untilAborted", "switchMainProfile", "buildRoutePicker", "describeMainModel", "whyNoProfiles", "PROMPT_GROUPS", "withSystemExtra", "withChatExtra", "promptId", "adaptDraft", "filterOutput", "messageText", "cleanModelOutput", "THINK_TAGS", "stripHtml", "regexStatus", "readJson", "repairJson", "readPartialJson", "jsonFailure", "TRUNCATED_JSON", "rawOutputBox", "查看模型原始输出", "END_MARK", "takeEnd", "recordTask", "watchMainUsage", "KEEP_DAYS", "连接配置", "预设条目与回复长度", "提示词附加要求", "用量", "blank-reply.js", "watchBlankReplies", "blankReplyReason", "hiddenByDisplayRegex", "空回复", "CHARACTER_MESSAGE_RENDERED"],
       "sections": [
         { "title": "关键文件", "about": "模型请求相关的文件分工" },
         { "title": "流程 / 调用链", "about": "后台任务和正文指令分别怎么走到模型" },
-        { "title": "核心设计（为什么这样做）", "about": "按任务选连接配置、预设条目怎么取、任务提醒、回空重发、超时与中止、附加要求、清理管线顺序、JSON 解析与截断、查看模型原始输出、截断标记" },
+        { "title": "核心设计（为什么这样做）", "about": "按任务选连接配置、预设条目怎么取、任务提醒、流式接收、回空重发、超时与中止、附加要求、清理管线顺序、JSON 解析与截断、查看模型原始输出、截断标记" },
         { "title": "数据格式", "about": "用量记录的存储格式" },
         { "title": "不变量与易错点", "about": "必须走 runTask、新任务要放模型一行、用量只记哪些请求" },
-        { "title": "相关单测", "about": "llm-empty、json-repair、clean、prompt-extras、markers、usage-data 测试覆盖了什么" },
+        { "title": "相关单测", "about": "llm-empty、llm-stream、json-repair、clean、prompt-extras、markers、usage-data 测试覆盖了什么" },
         { "title": "改动时要同步", "about": "加任务、改输出格式、改模型一行时要改哪些地方" }
       ]
     },

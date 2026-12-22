@@ -1,6 +1,6 @@
 // 「本卷大纲」和「设置」两个弹窗。只依赖 getContext()，不碰世界书。
 import { FINALIZE_EVERY, LIMITS, finalizeEvery, getLimit, getSettings, lengthCalibrationOn, saveLimit } from './settings.js';
-import { buildRoutePicker, describeMainModel } from './route-picker.js';
+import { STREAM_HINT, buildRoutePicker, buildStreamSelect, describeMainModel } from './route-picker.js';
 import { buildPromptPage } from './prompt-dialog.js';
 import {
     applyInjection, mergeCards, nextCard, outlineText, parseOutline, progressThrough, readVolume, volumeNumberIn, writeVolume,
@@ -336,6 +336,14 @@ export async function showSettingsDialog(getContext) {
     tail.append(calibRow, el('span', 'novel-workflow-hint', '打开后，写正文时告诉模型的字数（章节卡的字数和重场字数、【篇幅】、写本章指令的上下限）会按最近几章的实际字数打折扣：最近 3 章平均超出目标四成以内不动，超了每次最多调低 10 个百分点；某章写得比目标短就调高 10 个百分点并重写这一章（自动写本卷直接重写，手动时面板给按钮）。章节卡上、审稿、面板、定稿比对的仍是卡上的字数。现在的比例和最近几章的字数在「本卷大纲」里看、改。关掉后按卡上字数原样提示，各卷记下的比例留着，再打开接着用。'));
     list.append(tail);
 
+    // 后台请求流式还是非流式：和各弹窗「模型」一行里的是同一个设置
+    const sending = el('div', 'novel-workflow-route');
+    const streamSelect = buildStreamSelect(getContext).label;
+    streamSelect.className = 'novel-workflow-limit';
+    streamSelect.append(el('span', 'novel-workflow-hint', STREAM_HINT));
+    sending.append(el('b', '', '后台请求（审稿、定稿、收卷、整理等）'), streamSelect);
+    list.append(sending);
+
     // 文风放在哪：深度 1 还是 2 哪个好要作者实测（见 doc/craft/book_style_requirement.md），给个开关方便对比
     const voiceBox = el('div', 'novel-workflow-route');
     voiceBox.append(el('b', '', '文风'));
@@ -477,7 +485,7 @@ export async function showGuideDialog(getContext) {
             <p>已经在写的书也能点第 1 组的<b>「世界书体检」</b>查一遍，改之前会自动存一份快照。用现成世界书开的书，原书作者出了新版本时，在体检弹窗里点「对比原书新版本」，把新加的条目和改过的设定合并过来。</p>
         </details>
         <h4>自动写本卷</h4>
-        <p>一章接一章地写（可选审稿并改一轮）：剧情模式按设置里的定稿频率定稿，写到指定章停；轻量模式写完这一批就停。偶发的报错（包括模型回空、审稿回复不像意见）自动重试，连续出错几次停止可以在弹窗里设；超过「最多等几分钟」没收到回复会放弃重发，接口后台显示已经返回、这里还在等时，也可以自己点<b>「重发这一步」</b>；key 无效、提示词被拦截、额度用完这类重试也没用的直接停，并说明怎么改。默认开着后台保活（运行期间播放无声音频），切到别的应用或锁屏也不会断；跑完或出错停下时会响一声提示音（手机上还会震动，https 的酒馆还会弹系统通知）。每章的审稿意见在弹窗的「审稿记录」里，模型原文和交给写作模型的意见并排放，定稿后也留着最近 10 次。</p>
+        <p>一章接一章地写（可选审稿并改一轮）：剧情模式按设置里的定稿频率定稿，写到指定章停；轻量模式写完这一批就停。偶发的报错（包括模型回空、审稿回复不像意见）自动重试，连续出错几次停止可以在弹窗里设；超过「最多等几分钟」没有动静会放弃重发，接口后台显示已经返回、这里还在等时，也可以自己点<b>「重发这一步」</b>；key 无效、提示词被拦截、额度用完这类重试也没用的直接停，并说明怎么改。默认开着后台保活（运行期间播放无声音频），切到别的应用或锁屏也不会断；跑完或出错停下时会响一声提示音（手机上还会震动，https 的酒馆还会弹系统通知）。每章的审稿意见在弹窗的「审稿记录」里，模型原文和交给写作模型的意见并排放，定稿后也留着最近 10 次。</p>
         <h4>备份</h4>
         <p>写了一段时间之后，在这本书的任意对话里点面板底部<b>「备份」→「导出整本书」</b>，存一个备份文件：换电脑、换酒馆、误删世界书时，用「从备份恢复」整本找回来。</p>
         <h4>用量</h4>
@@ -489,6 +497,7 @@ export async function showGuideDialog(getContext) {
                 <li><b>其他每一步</b>（整理定案、生成条目、定稿、审稿、收卷……）：在那一步弹窗里的<b>「模型」一行</b>选，选过会记住；不选就跟随当前连接。</li>
                 <li>想让不同步骤用不同模型（比如整理用便宜的、写正文用强的）：先把模型存成酒馆的「API 连接配置」（在「API 连接」面板最上面那一行新建），之后下拉框里就能选。</li>
                 <li>某一步老是不按格式输出、或者提示被截断：点开「模型」一行下面的<b>「预设条目与回复长度」</b>，把预设条目改成「只带勾选的」只留破限，或者调大最大长度。</li>
+                <li>同一处还有<b>「接收方式」</b>：流式（默认）/ 非流式，所有后台步骤共用。流式边写边传，连接不容易断；不通时插件会自动改用非流式重发一次。总是不通再选非流式。</li>
                 <li>报错或结果缺了一块、看不出为什么：展开按钮下面的<b>「查看模型原始输出」</b>（整理进总纲、收卷、生成条目、倒推、故事线等弹窗都有），看模型实际回了什么：末尾断在半句话上就是撞上了最大长度，格式不对就是模型没照做。</li>
                 <li>写正文、审稿这类在对话里生成的回复，页面上空着时插件会弹提示，说明是被正则藏了、被当成思考过程了、还是接口真没回，以及该怎么办（只在绑了书的对话里检查）。</li>
             </ul>

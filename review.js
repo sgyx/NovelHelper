@@ -70,7 +70,7 @@ function routeLabel(context, taskId) {
  * 发一次独立审稿请求。审稿弹窗和自动写作共用：请求内容（写作规范、后续安排、相关条目）只在这里拼一份。
  * 返回审稿意见，以及查「照抄后续章节卡」用的原句来源和给状态栏的附带说明。
  */
-export async function runReview(context, target, chapterText, cardText, signal = null) {
+export async function runReview(context, target, chapterText, cardText, { signal = null, onProgress = null, onResend = null } = {}) {
     assertSameChat(target, context);
     const book = await readBook(context, target.name);
     const guide = await writingGuide(context, target.name);
@@ -87,7 +87,7 @@ export async function runReview(context, target, chapterText, cardText, signal =
     });
     let raw = '';
     const text = String(await runTask(context, 'review', {
-        system: settings.light ? LIGHT_REVIEW_INSTRUCTIONS : REVIEW_INSTRUCTIONS, user: request.user, signal, onRaw: value => { raw = value; },
+        system: settings.light ? LIGHT_REVIEW_INSTRUCTIONS : REVIEW_INSTRUCTIONS, user: request.user, signal, onProgress, onResend, onRaw: value => { raw = value; },
         format: '逐条列出问题，必查项在前、同类按严重程度（位置：「正文原句」、问题、影响、修改建议），最后一行写总体判断。',
     })).trim();
     const extras = [`${request.related} 个相关条目`];
