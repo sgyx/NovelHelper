@@ -2,7 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     parseNumber, chapterNumberIn, volumeNumberIn, leadingChapter, withChapterHeading, chapterReplyText, parseOutline, emptyVolume, readVolume, nextCard,
-    chapterLabel, formatCard, outlineText, injectionText, scanText, applyInjection, mergeCards, replanPrompt, VOLUME_KEY, INJECT_KEY, SCAN_INJECT_KEY,
+    chapterLabel, formatCard, outlineText, injectionText, scanText, applyInjection, mergeCards, replanPrompt, VOLUME_KEY, INJECT_KEY, SCAN_INJECT_KEY, VOICE_INJECT_KEY,
 } from '../volume.js';
 
 // 照「开卷排纲」模板、带常见走样（Markdown 标题、加粗、全角冒号、加长字段名、旧模板的「重场与目标字数」）的排纲回复
@@ -402,6 +402,23 @@ describe('applyInjection：本卷注入和扫描用的那一份同进同退', ()
         assert.equal(scanned, scanText(volume));
         assert.equal(scanPosition, -1);
         assert.equal(scanFlag, true);
+    });
+
+    test('总开关关着：有章节卡也全部撤掉，打开后照常带上', () => {
+        const context = fakeContext();
+        context.extensionSettings = { novelWritingWorkflow: { enabled: false } };
+        applyInjection(context, volume);
+        for (const key of [INJECT_KEY, SCAN_INJECT_KEY, VOICE_INJECT_KEY]) assert.equal(context.calls[key][0], '');
+        context.extensionSettings.novelWritingWorkflow.enabled = true;
+        applyInjection(context, volume);
+        assert.ok(context.calls[INJECT_KEY][0].includes('拜入青云宗'));
+    });
+
+    test('老用户的设置里没有总开关这一项：算打开', () => {
+        const context = fakeContext();
+        context.extensionSettings = { novelWritingWorkflow: { routes: {} } };
+        applyInjection(context, volume);
+        assert.ok(context.calls[INJECT_KEY][0].includes('拜入青云宗'));
     });
 
     test('大纲写完了：扫描那份清空', () => {

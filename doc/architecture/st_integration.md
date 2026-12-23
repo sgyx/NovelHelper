@@ -1,6 +1,6 @@
 # 与酒馆（SillyTavern）的集成
 
-> 类别：architecture · 更新：2026-12-22 · 状态：已实现
+> 类别：architecture · 更新：2026-12-23 · 状态：已实现
 
 扩展完全跑在酒馆前端里，没有自己的后端：世界书、对话、设置都存在酒馆服务器上，模型请求也走酒馆。
 它用到的酒馆能力分三层：稳定的 `getContext()`、酒馆内部模块里的函数、酒馆后端的 HTTP 接口。
@@ -46,6 +46,7 @@
 | `CHAT_CHANGED`、`WORLDINFO_UPDATED`、`WORLDINFO_SETTINGS_UPDATED` | 全量 `refreshStatus()`（重读世界书、重设注入） |
 | `CHATCOMPLETION_MODEL_CHANGED`、`ONLINE_STATUS_CHANGED`、`CONNECTION_PROFILE_LOADED`、`MAIN_API_CHANGED` | 轻刷新，只为更新「正文模型」那一行 |
 | `MESSAGE_RECEIVED` / `EDITED` / `DELETED` / `SWIPED` / `UPDATED` | 轻刷新（`readState: false`，不读世界书） |
+| `CHAT_CHANGED`（`remindOff`，1.32.0） | 总开关关着时打开了小说对话 → 提醒一次 |
 | `MESSAGE_SENT`、`GENERATION_STARTED` | 按最新讨论重算「原书设定」注入（`applyFromBookInjection`） |
 | `GENERATION_STARTED`（非 dryRun）→ `CHAT_COMPLETION_PROMPT_READY` | 正式生成的那一次请求组好后，用 `ensureInjections` 补回被丢掉的底稿 / 原书设定 |
 | `GENERATION_ENDED`、`GENERATION_STOPPED` | 清掉上面的「正式生成中」标记 |
@@ -222,6 +223,7 @@ Chat Completion 把 IN_PROMPT 注入挂在 Main Prompt 旁边；预设的提示�
 - **世界书是整本写回的**：两个流程同时「读 → 改 → 写回」会丢掉其中一方的改动。自动写作运行时，index.js 用 `autopilotBusy()` 拦住故事线、本书设置、体检、回退、重写、收卷、定稿、备份恢复等手动入口。
 - `refreshStatus` 每次都按当前对话**重设全部注入**：换到别的对话时上一卷的章节卡、上一本书的正文要求不能跟过去。规划注入额外记 `planInjectChat`，只有确认还是这个对话、读到这本书之后才补上（1.10.1 修过「规划讨论的总纲串到别的书」）。
 - 刷新有 `statusToken` 竞态保护：切对话连发几次刷新，只有最后一次的结果落到界面；读世界书期间来了轻刷新时，`fullPending` 让它升级成全量刷新，否则注入会停在旧值。
+- 总开关（`settings.js` 的 `pluginOn`，1.32.0）关着时监听器照样挂着，由各处自己判断后返回；不做成摘监听器，是因为要随时能开回来，见 `doc/architecture/panel_ui.md`「总开关」。
 - 事件名要先判存在再注册（老酒馆没有的事件类型是 `undefined`）。
 
 ## 相关单测

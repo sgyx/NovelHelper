@@ -132,6 +132,8 @@ export const LIMITS = [
 export const PRESET_MODES = ['preset', 'custom', 'none'];
 
 const DEFAULTS = {
+    // 总开关（1.32.0），默认开。酒馆是一个人什么卡都玩，关掉后插件在所有对话里都不插手，见 pluginOn
+    enabled: true,
     // taskId → { profileId: '' 表示跟随当前连接 / 不切换, presetMode, presetEntries: [identifier], maxTokens }
     // presetMode：preset = 预设里启用的条目全带（默认，破限才生效）；custom = 只带勾选的；none = 都不带。
     routes: {},
@@ -178,6 +180,15 @@ export function getSettings(context) {
     delete settings.calibration;
     delete settings.autoCalibrate;
     return settings;
+}
+
+/**
+ * 总开关开没开。关着时：不往请求里加任何内容、不弹提示、不记用量、快捷按钮和定稿图标都收起来，面板只剩开关这一行。
+ * 只认明确的 false：老用户的设置里没有这一项，升级后必须还是开着的。
+ * 全局一个、不按角色或对话记：要的就是「这阵子不写书，别出现」，按对话记反而每个新对话都要关一次。
+ */
+export function pluginOn(context) {
+    return getSettings(context).enabled !== false;
 }
 
 /** 后台请求用不用流式。所有步骤共用一个开关：十几个步骤各设一遍太麻烦，个别接口流式不通时 llm.js 会自动改用非流式重发 */

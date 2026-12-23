@@ -207,6 +207,24 @@
     flex: 1 1 14rem;
 }
 
+/* 总开关：平时是不起眼的一行；关掉后面板里只留它 */
+.novel-workflow-power {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.4rem;
+    margin: 0 0 0.45rem;
+    cursor: pointer;
+}
+
+.novel-workflow-power > input {
+    margin: 0;
+}
+
+.novel-workflow-off > :not(.novel-workflow-power) {
+    display: none !important;
+}
+
 /* ---------- 弹窗 ---------- */
 
 /* 同面板里的问题：.menu_button 是 min-content，两个按钮并排就被压成竖条。 */
@@ -310,6 +328,11 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 0.4rem;
+}
+
+/* 图标自己没有 novel-workflow 类名，上面按类名兜底的 [hidden] 管不到它 */
+#novel-workflow-archive-button[hidden] {
+    display: none;
 }
 
 #novel-workflow-archive-button {

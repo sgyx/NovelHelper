@@ -8,7 +8,7 @@
 //   跟随当前连接时发的），跳过，免得和 recordTask 记重；别的扩展的后台请求也是 quiet，不算进来。
 //   只记绑了作品世界书的对话：用户平时角色扮演的请求和小说无关。
 import { METADATA_KEY } from './st-api.js';
-import { getSettings, TASKS } from './settings.js';
+import { getSettings, pluginOn, TASKS } from './settings.js';
 import { addReply, addUsage, dayOf, formatChars, messageChars, pruneUsage, rangeStart, readUsage, summarize } from './usage-data.js';
 
 const MAIN_TYPES = new Set(['normal', 'regenerate', 'swipe', 'continue', 'impersonate']);
@@ -68,7 +68,7 @@ export function watchMainUsage(getContext) {
         eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, data => {
             try {
                 const context = getContext();
-                if (!data || !MAIN_TYPES.has(data.type) || !bookOf(context)) return;
+                if (!data || !pluginOn(context) || !MAIN_TYPES.has(data.type) || !bookOf(context)) return;
                 const usage = store(context);
                 pendingMain = { day: dayOf(), book: bookOf(context), task: 'main', model: data.model || currentModel(context), chatId: context.getCurrentChatId?.() };
                 addUsage(usage, { ...pendingMain, inChars: messageChars(data.messages) });

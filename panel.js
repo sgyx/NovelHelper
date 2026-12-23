@@ -224,6 +224,24 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
     const after = () => onAction?.();
     const content = el('div', `novel-workflow-panel${compact ? ' novel-workflow-compact' : ''}`);
 
+    // 总开关放在最上面：关掉后整个面板只剩这一行，在哪里关的就在哪里能打开
+    const power = el('label', 'novel-workflow-power');
+    const powerBox = el('input');
+    powerBox.type = 'checkbox';
+    powerBox.checked = true;
+    const powerNote = el('span', 'novel-workflow-hint');
+    power.append(powerBox, el('span', '', '启用写作助手'), powerNote);
+    powerBox.addEventListener('change', () => handlers.enable?.(powerBox.checked));
+    content.append(power);
+
+    /** 总开关。藏起来靠 CSS 类，不逐个设 hidden：各组按钮的 hidden 归 setBookMode 管，两边都改会互相盖掉 */
+    function setEnabled(on) {
+        powerBox.checked = on;
+        content.classList.toggle('novel-workflow-off', !on);
+        powerNote.textContent = on ? '玩别的卡时可以关掉' : '已关闭：不往任何对话里加内容。书和写作进度都留着，打开就能接着写';
+    }
+    setEnabled(true);
+
     const status = el('dl', 'novel-workflow-status');
     // 换世界书是偶尔做一次的事，放在「世界书」这一行就地选，不占一个大按钮：
     // 开新书时插件会自动建好并绑上，第一次用的人用不到，单独摆个按钮反而像是必须先做的一步
@@ -446,7 +464,7 @@ export function buildContent(handlers, { compact = false, onAction = null } = {}
 
     setStatus({ book: '读取中…', bookTone: 'muted', state: '—', stateTone: 'muted' });
     setNext({ label: '读取中…' });
-    return { content, setStatus, setNext, setBookMode };
+    return { content, setStatus, setNext, setBookMode, setEnabled };
 }
 
 /**
@@ -491,7 +509,7 @@ export function buildPanel(handlers) {
         compat.append(list, el('span', 'novel-workflow-hint', '请把酒馆更新到 1.19 或更新的版本；已经是新版的话，请到扩展的 GitHub 仓库报告。'));
     }
 
-    return { root, setStatus: inner.setStatus, setNext: inner.setNext, setBookMode: inner.setBookMode, setVersion, setCompat };
+    return { root, setStatus: inner.setStatus, setNext: inner.setNext, setBookMode: inner.setBookMode, setEnabled: inner.setEnabled, setVersion, setCompat };
 }
 
 export const CHIPS_ID = 'novel-workflow-chips';
@@ -552,6 +570,8 @@ export function buildChipBar(handlers) {
     let promptSet = null;
 
     let enabled = true;
+    // 总开关，和 enabled（设置里「显示快捷按钮」）分开记：关了再开，不能把作者藏起来的这排按钮放出来
+    let powered = true;
     let relevant = false;
     let nextAction = null;
     let lengthAction = null;
@@ -669,8 +689,8 @@ export function buildChipBar(handlers) {
     window.addEventListener('resize', close);
 
     function render() {
-        root.hidden = !enabled;
-        if (!enabled) close();
+        root.hidden = !enabled || !powered;
+        if (root.hidden) close();
         next.button.hidden = !relevant || !nextAction;
         overview.button.hidden = !relevant;
         length.button.hidden = !relevant || !hasLength;
@@ -710,6 +730,12 @@ export function buildChipBar(handlers) {
         render();
     }
 
+    function setEnabled(on) {
+        powered = on;
+        inner.setEnabled(on);
+        render();
+    }
+
     /** set：plan-prompts.js 里的一套（{ title, hint, items }），null 表示这个对话不显示规划提示词。 */
     function setPromptSet(set) {
         if (promptSet !== set) closePrompts();
@@ -724,5 +750,5 @@ export function buildChipBar(handlers) {
     }
 
     render();
-    return { root, popover, promptMenu, setStatus, setNext, setMode, setAuto, setPromptSet, setBookMode: inner.setBookMode, close };
+    return { root, popover, promptMenu, setStatus, setNext, setMode, setAuto, setPromptSet, setBookMode: inner.setBookMode, setEnabled, close };
 }

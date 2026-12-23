@@ -4,7 +4,7 @@
 import { cardWords, countChars, lengthRule, parseWords } from './wordcount.js';
 import { activeFactor, readCalibration, recordSamples, toldWords, writerCard } from './length-calibration.js';
 import { OUTLINE_KEY } from './constants.js';
-import { getLimit, getSettings, lengthCalibrationOn } from './settings.js';
+import { getLimit, getSettings, lengthCalibrationOn, pluginOn } from './settings.js';
 import { isChapterRequest, tailRule } from './archive-tail.js';
 import { voiceBlock, writeRulesBlock } from './book-rules.js';
 import { writeThreadsBlock } from './threads.js';
@@ -622,6 +622,13 @@ export function scanText(volume) {
 }
 
 export function applyInjection(context, volume) {
+    // 总开关关着：三份注入一起撤掉。挡在这里而不只挡在 index.js 的刷新里：设注入的地方不止一处，都走这个函数
+    if (!pluginOn(context)) {
+        context.setExtensionPrompt(INJECT_KEY, '', 1, 1);
+        context.setExtensionPrompt(SCAN_INJECT_KEY, '', -1, 0);
+        context.setExtensionPrompt(VOICE_INJECT_KEY, '', 1, 2);
+        return;
+    }
     // getContext() 没有暴露这两个枚举，只能写数值：IN_CHAT = 1，SYSTEM = 0（见酒馆 script.js）。
     // 放在聊天记录倒数第 1 条之前（深度 1），离生成点近、模型最看得见；文本为空时等于撤掉注入。
     // 定稿资料的规则要放最后：它管的是回复末尾怎么写

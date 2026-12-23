@@ -1,6 +1,6 @@
 # 面板、「下一步」、弹窗约定与提醒
 
-> 类别：architecture · 更新：2026-12-22 · 状态：已实现
+> 类别：architecture · 更新：2026-12-23 · 状态：已实现
 
 插件的界面入口有三处：酒馆扩展抽屉里的**面板**、输入框上方的**快捷按钮栏**（含一个装着完整面板的弹出菜单）、
 输入框左侧的**定稿归档图标**。日常写作只点「下一步」一个按钮：它按当前对话的进度算出该做什么。
@@ -28,6 +28,7 @@
 #novel-writing-workflow（inline-drawer，默认展开）
   标题「小说写作助手 v1.13.4」          ← 版本号读自己的 manifest.json（no-store）；TauriTavern 里后面加「 · TauriTavern」
   .novel-workflow-compat                ← compatibilityProblems() 非空才显示
+  .novel-workflow-power                 ← 总开关「启用写作助手」（1.32.0），关着时只剩这一行
   状态区 dl：世界书（+「选择」）/ 注意（有才显示）/ 剧情状态 / 本卷进度 / 本章字数（+压缩或扩写按钮）/ 正文模型（+「换」）
   「下一步：xxx」大按钮
   没绑书：开始一本书（开新书 / 从别人的小说开始）
@@ -43,6 +44,16 @@
   - 组上的 `wide: true`：弹出菜单里也显示说明、一行一个（只有「开始一本书」用：按钮少放得下，手机上又没有悬停提示）；`step` 可以不给（没绑书那组不编号）。
 - 没绑书时，值为「—」的状态行收起来（`syncRows`）：新用户看到「剧情状态 —」不知道是什么。
 - 按钮点击统一走 `handlers[action.id]?.()`；`handlers` 在 `index.js` 的 `mount` 里定义，键就是 `GROUPS` 里的 `id`（有几个是中文 id：`'开卷排纲'`、`'写本章'`、`'独立审稿'`）。
+
+### 总开关（1.32.0）
+
+`settings.enabled`，默认开，判断一律用 `settings.js` 的 `pluginOn`（只认明确的 `false`，老设置里没有这一项算开）。全局一个，不按角色或对话记。
+
+- `togglePlugin` 改设置后跑一次 `refreshStatus()`。`refreshStatusOnce` 在 `statusToken` 加一**之后**检查：关着就 `clearInjections` 并返回，关之前没跑完的刷新也因此作废，不会把注入设回来。
+- 另外几处各自要过 `pluginOn`：`applyInjection`（弹窗里也会调）、`applyFromBookInjection`、`CHAT_COMPLETION_PROMPT_READY` 的兜底、空回复提示、`usage.js` 的正文用量。**新加注入、事件监听或提示时也要过它**。
+- 界面：`showEnabled` 同时管面板、快捷按钮栏、定稿图标。面板靠 CSS 类 `novel-workflow-off` 藏内容，不逐个设 `hidden`（那归 `setBookMode` 管）；按钮栏的 `powered` 和「显示快捷按钮」的 `enabled` 分开记。
+- 自动写本卷运行时不让关。
+- 关着时切到小说对话，`remindOff` 每个对话提醒一次。只认插件的卷数据，不认「绑了世界书」：别的卡也会给对话绑世界书。
 
 ### 合并的入口与选择窗（1.31.0）
 
@@ -67,7 +78,7 @@
 - 「写作助手」任何对话都显示；其余只在**小说相关的对话**显示（`setMode({ relevant })`：绑了作品书、是讨论或卷对话、有底稿 / 借设定 / 原书体检结果、或有章节卡）。普通角色扮演聊天不打扰。
 - 「规划提示词」不跟 `relevant` 走，跟 `promptSetFor(volume)` 走：开书讨论在建世界书之前，那时还不算「小说相关」，却正是要用的时候。
 - 自动写作运行时藏起「下一步」和「规划提示词」（会随进度跳、点了也被拦）。
-- 设置里 `showChips` 关掉后整栏隐藏。
+- 设置里 `showChips` 关掉、或总开关关着时整栏隐藏。
 - 弹出菜单挂在 `body` 上、`position: fixed`，用 `top` 定位并按实际位置校正一次（手机版酒馆会改变 fixed 的参照，用 `bottom` 时整个跑出屏幕）；上沿不钻进 `#top-settings-holder` / `#top-bar` 下面。
 
 ## 状态区每一行从哪来

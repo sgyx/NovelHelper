@@ -61,11 +61,11 @@
     },
     {
       "file": "panel_ui.md",
-      "summary": "面板与快捷按钮栏的结构、按钮按 scope / mode 显隐、状态区每行的数据来源、computeNext 决定「下一步」的完整顺序、弹窗统一写法（Popup、忙时不让关、防重复打开、autopilotBusy）、上手指南 showGuideDialog、自动写作的提醒 notify 与后台保活 keepalive，以及改功能必须同步的四样东西。",
-      "keywords": ["GROUPS", "askChoice", "startChoices", "sourceChoices", "redoChoices", "keepChoices", "CHOICE_ACTIONS", "开新书", "从别人的小说开始", "备份与导出", "buildPanel", "buildChipBar", "buildContent", "setBookMode", "handlers", "computeNext", "lightNext", "describeVolume", "describeLength", "strayWarning", "showStatus", "showNext", "insertMain", "insertTemplate", "autopilotBusy", "notice", "Popup", "showGuideDialog", "showSettingsDialog", "showOutlineDialog", "showMainModelDialog", "notifyDone", "prepareNotify", "notificationSupport", "chimeWav", "startKeepAlive", "stopKeepAlive", "silentWav", "installWheelPassThrough", "style.css", "下一步", "上手指南", "写作助手", "正文模型", "规划提示词", "CHANGELOG.md", "manifest.json", "fillIn", "parseFillForm", "buildFilled", "FILL_SLOTS", "showFillDialog", "fillForm", "分栏填写"],
+      "summary": "面板与快捷按钮栏的结构、总开关（1.32.0）、按钮按 scope / mode 显隐、状态区每行的数据来源、computeNext 决定「下一步」的完整顺序、弹窗统一写法（Popup、忙时不让关、防重复打开、autopilotBusy）、上手指南 showGuideDialog、自动写作的提醒 notify 与后台保活 keepalive，以及改功能必须同步的四样东西。",
+      "keywords": ["总开关", "pluginOn", "togglePlugin", "启用写作助手", "GROUPS", "askChoice", "startChoices", "sourceChoices", "redoChoices", "keepChoices", "CHOICE_ACTIONS", "开新书", "从别人的小说开始", "备份与导出", "buildPanel", "buildChipBar", "buildContent", "setBookMode", "handlers", "computeNext", "lightNext", "describeVolume", "describeLength", "strayWarning", "showStatus", "showNext", "insertMain", "insertTemplate", "autopilotBusy", "notice", "Popup", "showGuideDialog", "showSettingsDialog", "showOutlineDialog", "showMainModelDialog", "notifyDone", "prepareNotify", "notificationSupport", "chimeWav", "startKeepAlive", "stopKeepAlive", "silentWav", "installWheelPassThrough", "style.css", "下一步", "上手指南", "写作助手", "正文模型", "规划提示词", "CHANGELOG.md", "manifest.json", "fillIn", "parseFillForm", "buildFilled", "FILL_SLOTS", "showFillDialog", "fillForm", "分栏填写"],
       "sections": [
         { "title": "关键文件", "about": "界面相关文件分工" },
-        { "title": "面板结构", "about": "面板由哪几块组成、按钮怎么按书的模式显隐、快捷按钮栏何时显示" },
+        { "title": "面板结构", "about": "面板由哪几块组成、总开关关着时哪些地方停下、按钮怎么按书的模式显隐、快捷按钮栏何时显示" },
         { "title": "状态区每一行从哪来", "about": "世界书 / 注意 / 剧情状态 / 本卷进度 / 本章字数 / 正文模型各自的来源和提示色" },
         { "title": "「下一步」怎么决定（`computeNext`）", "about": "按什么顺序判断该提示哪一步" },
         { "title": "弹窗约定", "about": "新写弹窗要遵守的统一写法；分栏填写弹窗怎么拆栏、拼回、存草稿" },

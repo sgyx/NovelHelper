@@ -24,7 +24,7 @@ import { createAutopilot, showAutopilotDialog } from './autopilot.js';
 import { showExportDialog } from './export-dialog.js';
 import { showContinuationDialog, showPlanDialog } from './continuation.js';
 import { constantChars } from './lore.js';
-import { bookRegistry, finalizeEvery, getLimit, getSettings, lengthCalibrationOn, saveVoiceRecord } from './settings.js';
+import { bookRegistry, finalizeEvery, getLimit, getSettings, lengthCalibrationOn, pluginOn, saveVoiceRecord } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { applyRules, isLight, mergeMigrated, positionText, readRules, withPlanRules } from './book-rules.js';
 import { loreNames, showBookRulesDialog } from './book-rules-dialog.js';
@@ -91,7 +91,7 @@ function draftPrompt(context, volume = readVolume(context)) {
 /** 设定资料只在建书之前带：建好之后条目都进了作品世界书，酒馆自己会按关键词调出 */
 function applyFromBookInjection(context, volume) {
     const state = readFromBook(volume.fromBook);
-    const live = state && !context.chatMetadata?.[METADATA_KEY] && volume.role !== 'discussion' && fromBookCache.name === state.source && fromBookCache.data;
+    const live = pluginOn(context) && state && !context.chatMetadata?.[METADATA_KEY] && volume.role !== 'discussion' && fromBookCache.name === state.source && fromBookCache.data;
     context.setExtensionPrompt(WB_INJECT_KEY, live ? discussionContext(fromBookCache.data, state, recentDiscussion(context)) : '', 0, 0, false, 0);
 }
 
@@ -181,6 +181,8 @@ let panel = null;
 // 输入框上方的快捷按钮（panel.js 的 buildChipBar），和面板共用同一套 handlers
 let chips = null;
 let panelHandlers = null;
+// 输入框左边的定稿图标
+const ARCHIVE_BUTTON_ID = 'novel-workflow-archive-button';
 let statusToken = 0;
 // 注入里的本书正文要求属于哪本书（主书名）；换书时先撤掉，读到新书的再补上
 let writeRulesBook = '';
@@ -631,6 +633,75 @@ function refreshLightSoon() {
     }, 150);
 }
 
+/** 把插件的注入全部撤掉，连同跟着对话走的缓存（没打开单人对话、总开关关着时） */
+function clearInjections(context) {
+    setWriteRules('');
+    writeRulesBook = '';
+    setThreads([]);
+    threadsBook = '';
+    lightBook = '';
+    context.setExtensionPrompt(INJECT_KEY, '', 1, 1);
+    context.setExtensionPrompt(SCAN_INJECT_KEY, '', -1, 0);
+    context.setExtensionPrompt(VOICE_INJECT_KEY, '', 1, 2);
+    context.setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
+    planInjectChat = '';
+    context.setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);
+    context.setExtensionPrompt(WB_INJECT_KEY, '', 0, 0);
+}
+
+/** 按总开关显示或收起界面：面板只剩开关一行，快捷按钮栏和输入框左边的定稿图标整个收起来 */
+function showEnabled(on) {
+    panel?.setEnabled(on);
+    chips?.setEnabled(on);
+    const button = document.getElementById(ARCHIVE_BUTTON_ID);
+    if (button) button.hidden = !on;
+}
+
+function togglePlugin(on) {
+    const context = getContext();
+    // 自动写本卷正靠这些注入写正文，中途撤掉会写出没有章节卡的章节：先让作者停下来
+    if (!on && autopilotBusy()) {
+        showEnabled(true);
+        return;
+    }
+    clearOffToast();
+    getSettings(context).enabled = on;
+    context.saveSettingsDebounced();
+    void refreshStatus();
+    // 在输入框上方的菜单里关掉后，那排按钮跟着消失，要说清楚去哪里打开
+    notice(on ? '写作助手已打开。' : '写作助手已关闭，不会再往对话里加任何内容。要用时到酒馆的扩展面板「小说写作助手」里打开。');
+}
+
+// 每个对话只提醒一次：同一个对话重新加载时也会触发 CHAT_CHANGED
+const offReminded = new Set();
+// 挂在屏幕上的那条提醒：切到别的对话、打开开关后要收掉，不然在别的卡的对话里看着像是在说这个对话
+let offToast = null;
+let offToastChat = '';
+function clearOffToast() {
+    if (offToast) globalThis.toastr?.clear?.(offToast, { force: true });
+    offToast = null;
+}
+
+/**
+ * 总开关关着、却打开了写小说的对话：提醒一次。忘了打开就直接发送的话，写出来的一章没有章节卡，外表看不出哪里不对。
+ * 只认插件自己的卷数据，不认「绑了世界书」：别的卡也常给对话绑世界书，那正是作者关掉插件不想被打扰的时候。
+ */
+function remindOff() {
+    try {
+        const context = getContext();
+        // 同一个对话重复加载时不收：提醒每个对话只弹一次，收了就再也看不到
+        if (context.chatId !== offToastChat) clearOffToast();
+        if (pluginOn(context) || !context.chatId || offReminded.has(context.chatId)) return;
+        const volume = readVolume(context);
+        if (!volume.cards.length && !volume.role && !volume.draft && !volume.fromBook && !volume.borrowed) return;
+        offReminded.add(context.chatId);
+        offToastChat = context.chatId;
+        offToast = globalThis.toastr?.warning?.('写作助手关着，这个对话是写小说用的：现在发送不会带上章节卡和本书设置。点这里打开。', '小说写作助手', { escapeHtml: true, timeOut: 15000, extendedTimeOut: 10000, onclick: () => togglePlugin(true) });
+    } catch {
+        // 没打开单人对话（群聊、欢迎页）：没什么要提醒的
+    }
+}
+
 async function refreshStatusOnce({ readState, hint = null }) {
     // 切对话时会连发几次刷新，只让最后一次的结果落到界面上。
     const token = ++statusToken;
@@ -638,25 +709,21 @@ async function refreshStatusOnce({ readState, hint = null }) {
     const wholeBook = data => Boolean(data?.entries && typeof data.entries === 'object' && !Array.isArray(data.entries) && Object.keys(data.entries).length > 0);
     // 插件几秒内刚写回的这本（recentlyWritten）也算：存完书后事件刷新一次、弹窗 onSaved 又刷新一次，第二次不用再下载
     const fresh = name => (hint && hint.name === name && wholeBook(hint.data) ? hint.data : wholeBook(recentlyWritten(name)) ? recentlyWritten(name) : null);
+    // 总开关关着：撤掉注入就结束，不读世界书。要放在 token 加一之后，关之前还没跑完的那次刷新才会作废，不会把注入又设回来
+    const on = pluginOn(getContext());
+    showEnabled(on);
+    if (!on) {
+        clearInjections(getContext());
+        return;
+    }
     let context;
     let book;
     try {
         context = getContext();
         book = activeBook(context);
     } catch {
-        setWriteRules('');
-        writeRulesBook = '';
-        setThreads([]);
-        threadsBook = '';
-        lightBook = '';
+        clearInjections(getContext());
         setBookMode();
-        getContext().setExtensionPrompt(INJECT_KEY, '', 1, 1);
-        getContext().setExtensionPrompt(SCAN_INJECT_KEY, '', -1, 0);
-        getContext().setExtensionPrompt(VOICE_INJECT_KEY, '', 1, 2);
-        getContext().setExtensionPrompt(PLAN_INJECT_KEY, '', 1, 1);
-        planInjectChat = '';
-        getContext().setExtensionPrompt(DRAFT_INJECT_KEY, '', 0, 0);
-        getContext().setExtensionPrompt(WB_INJECT_KEY, '', 0, 0);
         chips?.setMode({ relevant: false });
         chips?.setPromptSet(null);
         showStatus({ book: '未打开单人写作对话', bookTone: 'muted', state: '—', stateTone: 'muted' });
@@ -2072,6 +2139,7 @@ function mount() {
             outline: openOutline,
             closeVolume: openCloseVolume,
             settings: openSettings,
+            enable: togglePlugin,
             guide: () => void showGuideDialog(getContext).catch(error => notice(error.message || '无法打开上手指南。', 'error')),
             keep: openKeep,
             usage: () => void showUsageDialog({ getContext, notice }).catch(error => notice(error.message || '无法打开用量统计。', 'error')),
@@ -2116,6 +2184,7 @@ function mount() {
         for (const type of [eventTypes.CHAT_CHANGED, eventTypes.WORLDINFO_SETTINGS_UPDATED]) {
             if (type) eventSource.on(type, () => void refreshStatus());
         }
+        if (eventTypes.CHAT_CHANGED) eventSource.on(eventTypes.CHAT_CHANGED, remindOff);
         if (eventTypes.WORLDINFO_UPDATED) eventSource.on(eventTypes.WORLDINFO_UPDATED, (name, data) => void refreshStatus(worldInfoRefresh(name, data)));
         // 换了连接、模型：面板「正文模型」那一行跟着变（这些事件不会触发对话刷新）。切连接时会连着来好几个，合成一次
         const connectionEvents = [eventTypes.CHATCOMPLETION_MODEL_CHANGED, eventTypes.ONLINE_STATUS_CHANGED, eventTypes.CONNECTION_PROFILE_LOADED, eventTypes.MAIN_API_CHANGED];
@@ -2148,7 +2217,7 @@ function mount() {
                 generationPending = false;
                 try {
                     const live = getContext();
-                    if (!live.chat) return;
+                    if (!live.chat || !pluginOn(live)) return;
                     const added = ensureInjections(data?.chat, [draftPrompt(live), live.extensionPrompts?.[WB_INJECT_KEY]?.value]);
                     if (added) console.info(`[novel-writing-workflow] 预设里没有 Main Prompt，酒馆没带上插件的 ${added} 段资料（底稿 / 原书设定），已补进请求`);
                 } catch (error) {
@@ -2159,7 +2228,7 @@ function mount() {
         watchMainUsage(getContext);
         // 对话里的回复显示为空时说明原因。只管插件的对话（绑了书，或有卷数据的讨论 / 开书对话），别的角色扮演对话不打扰
         watchBlankReplies(getContext, {
-            shouldCheck: context => !!(context.chatMetadata?.[METADATA_KEY] || context.chatMetadata?.[VOLUME_KEY]),
+            shouldCheck: context => pluginOn(context) && !!(context.chatMetadata?.[METADATA_KEY] || context.chatMetadata?.[VOLUME_KEY]),
             hiddenByRegex: hiddenByDisplayRegex,
             notify: message => globalThis.toastr?.warning?.(message, '小说写作助手', { escapeHtml: true, timeOut: 20000, extendedTimeOut: 10000 }),
         });
@@ -2184,9 +2253,11 @@ function mount() {
     }
 
     const composerActions = document.getElementById('leftSendForm');
-    if (composerActions && !document.getElementById('novel-workflow-archive-button')) {
+    if (composerActions && !document.getElementById(ARCHIVE_BUTTON_ID)) {
         const button = makeButton('', openArchive);
-        button.id = 'novel-workflow-archive-button';
+        button.id = ARCHIVE_BUTTON_ID;
+        // 上面那次刷新跑的时候这个图标还没挂上，这里自己看一眼总开关
+        button.hidden = !pluginOn(getContext());
         button.title = '定稿归档：用本章定稿更新「当前剧情状态」';
         button.setAttribute('aria-label', button.title);
         const icon = document.createElement('i');
