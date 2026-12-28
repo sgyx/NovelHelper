@@ -2,7 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     emptyRun, readRun, appendLog, parseVerdict, dropEchoLines, hasIssues, retryDelay, VERDICT_LABELS,
-    textKey, reviewFits, revisedFits, pendingStillOurs, sentKey, streamBreakReason, classifyError,
+    textKey, reviewFits, revisedFits, pendingStillOurs, sentKey, streamBreakReason, classifyError, describeReply,
 } from '../autopilot-logic.js';
 
 describe('readRun', () => {
@@ -26,6 +26,20 @@ describe('readRun', () => {
         assert.equal(run.log.length, 300);
         assert.deepEqual(run.log[0], { i: 50 });
         assert.deepEqual(run.lastStop, { reason: '出错' });
+    });
+});
+
+describe('describeReply', () => {
+    test('空回复、只有思考、清理后变空分开说', () => {
+        assert.match(describeReply({ raw: '...' }), /是空的，接口没给正文/);
+        assert.match(describeReply({ raw: '', reasoning: '想一想' }), /只收到思考（约 3 字）/);
+        assert.match(describeReply({ raw: '<think>想', visible: '' }), /清理之后是空的，原文开头「<think>想」/);
+    });
+
+    test('只有几个字的说明是中途断开；够长的给开头', () => {
+        assert.match(describeReply({ raw: '第', visible: '第' }), /只收到约 1 字就结束了.*「第」/);
+        const long = '好的，'.repeat(100);
+        assert.equal(describeReply({ raw: long, visible: long }), `收到约 300 字，开头「${long.slice(0, 60)}」`);
     });
 });
 

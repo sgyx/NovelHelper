@@ -241,6 +241,25 @@ const ERROR_RULES = [
 ];
 
 /**
+ * 认不出是一章正文时，说清实际收到了什么：半截回复马上就要删掉，不记下来作者没有别处可看。
+ * 接口刚出几个字就正常收尾的话，酒馆当成写完了，不报任何错，只有从字数和开头才看得出是断了。
+ * raw 是酒馆存下的原文，visible 是清理（正则、思考标签）之后的，reasoning 是消息上的思考块。
+ */
+export function describeReply({ raw = '', visible = '', reasoning = '' } = {}) {
+    const flat = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+    const source = flat(raw);
+    const thought = flat(reasoning);
+    // 「...」是酒馆流式开始前的占位，不是模型的回复
+    if (!source || source === '...') {
+        return thought ? `只收到思考（约 ${thought.length} 字），没有正文：接口中途断开，或者思考把最大回复长度用完了` : '收到的回复是空的，接口没给正文就结束了';
+    }
+    const shown = flat(visible);
+    if (!shown) return `收到约 ${source.length} 字，但按正则和思考标签清理之后是空的，原文开头「${source.slice(0, 60)}」`;
+    if (shown.length < MIN_REPLY_CHARS) return `只收到约 ${shown.length} 字就结束了，多半是接口中途断开或拒绝，内容「${shown.slice(0, 80)}」`;
+    return `收到约 ${shown.length} 字，开头「${shown.slice(0, 60)}」`;
+}
+
+/**
  * 流式写到一半断了，为什么断：酒馆把这个错误吞掉，只打印到控制台，手机上根本看不到，所以由插件写进运行记录。
  * 只翻译认得准的几种，原文一律附上：接口在数据流里夹带的报错会出现在原文里，classifyError 靠它认出 key 无效、限流。
  */

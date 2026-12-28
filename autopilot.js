@@ -29,7 +29,7 @@ import { keepAliveState, onKeepAliveChange, startKeepAlive, stopKeepAlive } from
 import { notificationSupport, notifyDone, prepareNotify } from './notify.js';
 import {
     MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, REVIEW_LOG_LIMIT, RUN_KEY, SAVE_MS, TIMEOUT_STRIKES, VERDICT_LABELS, WAIT_MINUTES, WAIT_MINUTES_RANGE,
-    appendLog, appendReviewLog, clampMaxErrors, clampWaitMinutes, classifyError, createWaitClock, dropEchoLines,
+    appendLog, appendReviewLog, clampMaxErrors, clampWaitMinutes, classifyError, createWaitClock, describeReply, dropEchoLines,
     hasIssues, looksLikeReview, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, streamBreakReason, textKey,
 } from './autopilot-logic.js';
 
@@ -102,15 +102,16 @@ function captureConsoleError() {
     };
 }
 
-/** 把报错原文（加上同时弹出的提示）分类：重试没用的直接抛普通错误让循环停下，其余抛可重试的 */
-function modelError(message, toasts = []) {
+/** 把报错原文（加上同时弹出的提示）分类：重试没用的直接抛普通错误让循环停下，其余抛可重试的。
+ * received（实际收到的内容）只附在后面、不参与分类：小说正文里写到「令牌已过期」会被当成接口报错直接停下 */
+function modelError(message, toasts = [], received = '') {
     const full = [message, ...toasts].filter(Boolean).join('\n');
     const type = classifyError(full);
     // 提示里的原文可能很长（带着文档链接），记录里留前面一段就够看出是什么错
     const detail = full.replace(/\s+/g, ' ').trim().slice(0, 200).replace(/[。.！!？?\s]+$/, '');
     if (type.kind === 'fatal') return new Error(`${type.label}，重试也没用：${detail}。${type.advice}`);
     // 有报错提示时记提示原文：只写「Got response status 429」看不出是什么错
-    return new RetryableError(toasts.length ? detail : message || detail, { kind: type.kind, wait: type.kind === 'quota' ? quotaDelay(full) : null, label: type.label });
+    return new RetryableError(`${toasts.length ? detail : message || detail}${received ? `。${received}` : ''}`, { kind: type.kind, wait: type.kind === 'quota' ? quotaDelay(full) : null, label: type.label });
 }
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -345,15 +346,16 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
     function checkReply(context, number, baseLength) {
         const reply = latestChapterReply(context, number);
         if (!reply || reply.index < baseLength) {
-            const answered = context.chat.slice(baseLength).some(message => !message.is_user && !message.is_system);
-            if (!answered) return { reason: '模型没有回复' };
+            const last = context.chat.slice(baseLength).findLast(message => !message.is_user && !message.is_system);
+            if (!last) return { reason: '模型没有回复' };
+            const received = describeReply({ raw: last.mes, visible: messageText(context, last), reasoning: last.extra?.reasoning });
             // 写错了章号和根本认不出章号是两回事：前者是模型跑偏了章，后者多半是回的不是正文（拒绝、报错、只写了说明）
             const other = latestChapterReply(context);
             if (other && other.index >= baseLength) return { reason: `回复写成了第 ${other.number} 章，不是第 ${number} 章` };
-            return { reason: `回复开头认不出第 ${number} 章的章号标题，看起来不是一章正文（可能是拒绝、报错或说明文字）` };
+            return { reason: `回复开头认不出第 ${number} 章的章号标题，看起来不是一章正文（可能是拒绝、报错或说明文字）`, received };
         }
         const count = countChars(reply.text);
-        if (count < MIN_REPLY_CHARS) return { reason: `回复只有 ${count} 字，不像一章正文（可能被拦截或中途断了）` };
+        if (count < MIN_REPLY_CHARS) return { reason: `回复只有 ${count} 字，不像一章正文（可能被拦截或中途断了）`, received: describeReply({ raw: reply.text, visible: reply.text }) };
         return { reply, count };
     }
 
@@ -468,7 +470,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             await trimTo(baseLength);
             await saveRun({ pending: null });
             const reason = failure ? `生成失败${result.reply ? '（已经写出来的半截删掉了）' : ''}：${failure?.message || failure?.error?.message || '酒馆报错'}` : result.reason;
-            throw modelError(reason, release());
+            throw modelError(reason, release(), failure ? '' : result.received);
         }
         // 成功了只在内存里清掉，下一次保存（审稿记录、定稿）一起落盘。刷新页面落在这中间时磁盘上还留着 pending：
         // recoverPending 先 checkReply，回复合格就只清记录、不删消息，结果一样

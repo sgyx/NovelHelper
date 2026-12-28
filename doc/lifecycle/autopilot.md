@@ -152,6 +152,10 @@ while !aborted:
   （酒馆打印完紧接着就发它，晚了会被别的扩展的报错盖掉），`streamBreakReason` 翻译成人话并附原文，原文还会参与 `classifyError`。
 - **接口那头异常断开时浏览器不知道**：酒馆服务器转发流式时，上游没正常收尾就断开，它不结束给浏览器的响应（1.14.0、1.19.0 用假接口实测，
   首字前后断开都一样），页面一直不出字，也没有错误可记，只能等到 `autopilotWaitMinutes` 或作者点重发。没有把首字前的时限调短：有的模型先想好几分钟。
+  根源是酒馆服务端（src 目录下的 util.js）的 `forwardFetchResponse` 只接了 `end` 没接 `error`；在 `from.body.pipe(to)` 后面加
+  `from.body.on('error', () => to.destroy())`，浏览器会马上收到网络错误（两个版本都用原函数对比过）。这是酒馆服务端的事，插件改不了。
+- **接口刚出几个字就正常收尾，酒馆当成写完**：没有任何错误，只会落到「认不出章号」或「只有 N 字」。`describeReply` 把实际收到的内容写进记录；
+  它附在 `modelError` 的分类之后，不能并进参与 `classifyError` 的文字，正文里的「令牌过期」会被判成 fatal。
 - **审稿结果和正文绑定**（`textKey`，FNV-1a，格式 `长度:hash36`）：回退、手动重新生成、swipe 之后正文换了，
   旧意见不能拿去改新正文。`reviewFits` / `revisedFits` 对没记指纹的旧数据（`hash` 缺失 / 记的是 `true`）照旧认。
 - **回空与「不像审稿」**：所有后台任务回空由 `llm.js` 自动重发一次，仍空则抛 `EMPTY_REPLY`，在这里被分类为
