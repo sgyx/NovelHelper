@@ -8,6 +8,7 @@ import { activeChat, assertSameChat, readBook, worldRequest } from './world-stat
 import { ABORT_NAME, findProfile, runTask } from './llm.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
+import { createKeeper, savedTime, sourceKey } from './dialog-results.js';
 import { END_RULE, takeEnd } from './endmark.js';
 import { getLimit, getRoute, getSettings } from './settings.js';
 import { VOLUME_KEY, readVolume, writeVolume } from './volume.js';
@@ -1267,12 +1268,25 @@ export async function showPlanDialog({ getContext, notice, target }) {
     status.textContent = transcript.count ? `本对话 ${transcript.count} 条讨论。${attachmentNote(attached)}` : '本对话还没有讨论内容：先和 AI 聊聊想怎么续写。';
     runButton.disabled = !transcript.count;
     let before = null;
+    let busy = false;
+    // 这次整理时讨论有几条、总纲的指纹，和框里的文字一起存，关掉弹窗再打开接着用
+    let generated = null;
+    const keeper = createKeeper({
+        getContext, kind: 'continuePlan', busy: () => busy,
+        collect: () => generated && plan.value.trim() ? { ...generated, text: plan.value } : null,
+    });
+    const lock = value => {
+        busy = value;
+        runButton.disabled = busy || !transcript.count;
+        plan.disabled = busy;
+        saveButton.disabled = busy || !plan.value.trim();
+    };
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
     plan.addEventListener('input', () => { saveButton.disabled = !plan.value.trim(); });
 
-    runButton.addEventListener('click', async () => {
-        runButton.disabled = true;
+    runButton.addEventListener('click', () => void keeper.run(async () => {
+        lock(true);
         status.textContent = '正在整理续写方向…';
         try {
             const live = getContext();
@@ -1284,14 +1298,28 @@ export async function showPlanDialog({ getContext, notice, target }) {
                 user: JSON.stringify({ 讨论记录: transcript.text, 现有总纲: before.startsWith(OUTLINE_PREFIX) ? before.slice(OUTLINE_PREFIX.length) : before }),
                 format: '只输出按卷整理的续写总纲正文。',
             });
-            saveButton.disabled = !plan.value.trim();
+            generated = { count: transcript.count, outlineKey: sourceKey(before) };
             status.textContent = '核对后写入。';
+            await keeper.save();
+            return '';
         } catch (error) {
-            status.textContent = error.message || '整理失败。';
+            return status.textContent = error.message || '整理失败。';
         } finally {
-            runButton.disabled = false;
+            lock(false);
         }
-    });
+    }));
+
+    async function restore(saved) {
+        const book = await readBook(getContext(), target.name);
+        before = findOutlineEntry(book)?.content ?? '';
+        plan.value = String(saved.text ?? '');
+        generated = { count: saved.count, outlineKey: saved.outlineKey };
+        const notes = [`已恢复上次关闭前的结果（${savedTime(saved)}），没有重新请求`];
+        if (saved.count !== transcript.count) notes.push('之后讨论又有变化，新定下的内容要重新点「整理」才会算进来');
+        if (saved.outlineKey !== sourceKey(before)) notes.push('全书总纲在整理之后被改过，写入会用下面的内容整份换掉它，先核对');
+        status.textContent = `${notes.join('；')}。核对后写入。`;
+        status.dataset.tone = notes.length > 1 ? 'warn' : '';
+    }
 
     saveButton.addEventListener('click', async () => {
         saveButton.disabled = true;
@@ -1314,8 +1342,12 @@ export async function showPlanDialog({ getContext, notice, target }) {
                 live.reloadWorldInfoEditor(target.name);
                 await live.eventSource.emit(live.eventTypes.WORLDINFO_UPDATED, target.name, book);
             } catch { /* 界面刷新失败不影响已保存的内容 */ }
+            // 写回了就清掉存着的结果：写卷数据会一起保存，不写卷数据的单独存一次
             const volume = readVolume(getContext());
-            if (volume.continuation) await writeVolume(getContext(), { ...volume, continuation: { ...volume.continuation, planned: true } });
+            if (volume.continuation) {
+                keeper.drop();
+                await writeVolume(getContext(), { ...volume, continuation: { ...volume.continuation, planned: true } });
+            } else await keeper.clear();
             notice('续写方向已写进全书总纲。下一步点「开续写卷」。', 'success');
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         } catch (error) {
@@ -1324,5 +1356,7 @@ export async function showPlanDialog({ getContext, notice, target }) {
         }
     });
 
+    void keeper.open({ lock, note: text => { status.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
 }

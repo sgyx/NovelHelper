@@ -16,6 +16,7 @@ import { findProfile, runTask } from './llm.js';
 import { bookRegistry, getLimit, getRoute, recordMerge } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
+import { createKeeper, savedTime, sourceKey } from './dialog-results.js';
 import { VOLUME_KEY, emptyVolume, readVolume, writeVolume } from './volume.js';
 import { pruneSamples, readCalibration } from './length-calibration.js';
 import { latestChapterReply } from './textfilter.js';
@@ -239,6 +240,8 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
     let rewindRows = [];
     let stateField = null;
     let recapField = null;
+    // 倒推的模型回复和当时的请求指纹：世界书没变就能接着用
+    let generated = null;
 
     // 目标结局：本卷卷末快照里的剧情状态最准；没有快照就用本卷回顾
     const endState = end ? findState(end.data)?.content : '';
@@ -271,7 +274,73 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
         await popup.complete(POPUP_RESULT.CANCELLED);
     });
 
-    rewindButton.addEventListener('click', async () => {
+    /** 倒推请求。恢复上次结果时也拼一遍、比指纹：请求一样，说明世界书和各卷回顾都没变 */
+    function rewindRequest(data) {
+        const reviews = volumeReviews(data);
+        const state = findState(data)?.content ?? '';
+        const stateHead = state.split('\n', 1)[0];
+        return buildRewindRequest(data, {
+            target: k - 1 > 0 ? `第${k - 1}卷结束时` : '开书时（第一卷还没开写）',
+            before: reviewsText(reviews.filter(item => item.volume < k)),
+            ending: source.previousEnding,
+            discarded: `${reviewsText(reviews.filter(item => item.volume >= k))}\n\n（另：当前剧情状态是「${stateHead}」，可能比上面的回顾更新；凡是晚于目标时间点的事实都要去掉。）`,
+            state,
+            recap: findByTitle(data, RECAP_TITLE)?.content ?? '',
+        });
+    }
+
+    function showRewind(response, candidates, data) {
+        const state = findState(data)?.content ?? '';
+        const reviews = volumeReviews(data);
+        rewind = parseRewind(response, candidates, data);
+        if (!rewind.state) throw new Error('模型没有给出起点的剧情状态，请重新倒推。');
+        rewindRowsBox.replaceChildren();
+        stateField = changeRow(rewindRowsBox, { title: STATE_TITLE, badge: '倒推', before: state, after: `${STATE_TITLE}｜截至${volumeEndLabel(k - 1)}\n${rewind.state}`, checked: true }).field;
+        recapField = changeRow(rewindRowsBox, { title: RECAP_TITLE, badge: '倒推', before: findByTitle(data, RECAP_TITLE)?.content ?? '', after: rewind.recap, checked: true }).field;
+        rewindRows = rewind.changes.map(change => ({ change, ...changeRow(rewindRowsBox, { title: change.title, badge: change.type === 'remove' ? '删除' : '修改', before: change.before, after: change.content, checked: true, note: change.reason, editable: change.type === 'update' }) }));
+        const later = reviews.filter(item => item.volume >= k).map(item => titleOf(item.entry));
+        rewindStatus.textContent = `倒推完成：${rewind.changes.length} 处条目改动${later.length ? `；存快照时会去掉${later.join('、')}` : ''}。逐条核对后存为起点快照。`;
+        saveStartButton.hidden = false;
+    }
+
+    const edited = (name, row) => [name, { checked: row.toggle.checked, ...(row.field && row.field.value !== row.filled ? { text: row.field.value } : {}) }];
+    const keeper = createKeeper({
+        // 起点是哪一卷的就存哪一卷的：换个卷号打开，不会把这一份当成那一卷的
+        getContext, kind: `rewriteStart${k}`, busy: () => busy,
+        collect: () => generated && rewind ? {
+            ...generated, state: stateField.value, recap: recapField.value,
+            edits: Object.fromEntries(rewindRows.map(row => edited(row.change.title, { ...row, filled: row.change.content }))),
+        } : null,
+    });
+
+    async function restore(saved) {
+        // 起点快照已经有了，用不着倒推
+        if (start) return;
+        const data = await readBook(getContext(), book);
+        const request = rewindRequest(data);
+        if (sourceKey(request.user) !== saved.key) {
+            rewindStatus.textContent = '上次倒推之后世界书又变了，那份结果不能用了，要重新倒推。';
+            return;
+        }
+        showRewind(saved.response, request.candidates, data);
+        generated = { key: saved.key, response: saved.response };
+        const put = (field, text) => {
+            if (!field || typeof text !== 'string' || field.value === text) return;
+            field.value = text;
+            field.dispatchEvent(new Event('input'));
+        };
+        put(stateField, saved.state);
+        put(recapField, saved.recap);
+        for (const row of rewindRows) {
+            const edit = saved.edits?.[row.change.title];
+            if (!edit) continue;
+            row.toggle.checked = Boolean(edit.checked);
+            put(row.field, edit.text);
+        }
+        rewindStatus.textContent = `已恢复上次倒推的结果（${savedTime(saved)}），没有重新请求。${rewindStatus.textContent}`;
+    }
+
+    rewindButton.addEventListener('click', () => void keeper.run(async () => {
         busy = true;
         refresh();
         const live = getContext();
@@ -280,34 +349,21 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
         try {
             assertSameChat(target, live);
             const data = await readBook(live, book);
-            const reviews = volumeReviews(data);
-            const state = findState(data)?.content ?? '';
-            const stateHead = state.split('\n', 1)[0];
-            const request = buildRewindRequest(data, {
-                target: k - 1 > 0 ? `第${k - 1}卷结束时` : '开书时（第一卷还没开写）',
-                before: reviewsText(reviews.filter(item => item.volume < k)),
-                ending: source.previousEnding,
-                discarded: `${reviewsText(reviews.filter(item => item.volume >= k))}\n\n（另：当前剧情状态是「${stateHead}」，可能比上面的回顾更新；凡是晚于目标时间点的事实都要去掉。）`,
-                state,
-                recap: findByTitle(data, RECAP_TITLE)?.content ?? '',
-            });
-            const response = await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, recapLimit, true), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。', onRaw: raw.capture() });
-            rewind = parseRewind(response, request.candidates, data);
-            if (!rewind.state) throw new Error('模型没有给出起点的剧情状态，请重新倒推。');
-            rewindRowsBox.replaceChildren();
-            stateField = changeRow(rewindRowsBox, { title: STATE_TITLE, badge: '倒推', before: state, after: `${STATE_TITLE}｜截至${volumeEndLabel(k - 1)}\n${rewind.state}`, checked: true }).field;
-            recapField = changeRow(rewindRowsBox, { title: RECAP_TITLE, badge: '倒推', before: findByTitle(data, RECAP_TITLE)?.content ?? '', after: rewind.recap, checked: true }).field;
-            rewindRows = rewind.changes.map(change => ({ change, ...changeRow(rewindRowsBox, { title: change.title, badge: change.type === 'remove' ? '删除' : '修改', before: change.before, after: change.content, checked: true, note: change.reason, editable: change.type === 'update' }) }));
-            const later = reviews.filter(item => item.volume >= k).map(item => titleOf(item.entry));
-            rewindStatus.textContent = `倒推完成：${rewind.changes.length} 处条目改动${later.length ? `；存快照时会去掉${later.join('、')}` : ''}。逐条核对后存为起点快照。`;
-            saveStartButton.hidden = false;
+            const request = rewindRequest(data);
+            const response = String(await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, recapLimit, true), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。', onRaw: raw.capture() }));
+            showRewind(response, request.candidates, data);
+            generated = { key: sourceKey(request.user), response };
+            await keeper.save();
+            return '';
         } catch (error) {
-            rewindStatus.textContent = raw.hint(error.message || '倒推失败，请重试。');
+            const message = error.message || '倒推失败，请重试。';
+            rewindStatus.textContent = raw.hint(message);
+            return message;
         } finally {
             busy = false;
             refresh();
         }
-    });
+    }));
 
     saveStartButton.addEventListener('click', async () => {
         if (!rewind) return;
@@ -328,6 +384,7 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
             for (const item of volumeReviews(data)) if (item.volume >= k) delete data.entries[item.entry.uid];
             const name = await saveSnapshot(live, book, volumeEndLabel(k - 1), { kind: 'volumeEnd', rebuilt: true, volume: k - 1, ending: source.previousEnding }, data);
             start = await readSnapshot(live, name);
+            await keeper.clear();
             notice(`起点快照「${name}」已存好。`, 'success');
         } catch (error) {
             rewindStatus.textContent = error.message || '保存失败。';
@@ -404,7 +461,9 @@ async function rewriteDialogFor({ getContext, notice, target }, pick) {
 
     if (blocked) status.textContent = blocked;
     refresh();
+    void keeper.open({ lock: value => { busy = value; refresh(); }, note: text => { rewindStatus.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
     return switchTo;
 }
 
@@ -502,7 +561,35 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
         $('[data-gen-recap]').disabled = busy;
     }
 
-    $('[data-gen-recap]').addEventListener('click', async () => {
+    /** 重新生成前情提要用到的旧内容的指纹：主书后来又变了，上次写的就不算数 */
+    const recapKey = () => sourceKey([RECAP_TITLE, reviewTitle(k)].map(title => findByTitle(main, title)?.content ?? '').concat(
+        findState(main)?.content ?? '', volumeReviews(main).map(item => item.entry.content), findByTitle(work, reviewTitle(k))?.content ?? '',
+    ).join('\n'));
+    function showRecap(recap) {
+        $('[data-recap-row]').replaceChildren();
+        recapRow = changeRow($('[data-recap-row]'), { title: RECAP_TITLE, badge: '重写', before: findByTitle(main, RECAP_TITLE)?.content ?? '', after: recap, checked: true });
+    }
+    const keeper = createKeeper({
+        getContext, kind: 'rewriteRecap', busy: () => busy,
+        // 卷回顾是生成前情提要的底稿，改过的一起存
+        collect: () => recapRow ? { key: recapKey(), recap: recapRow.field.value, checked: recapRow.toggle.checked, review: reviewRow?.field.value ?? null } : null,
+    });
+    function restore(saved) {
+        if (!main || !work) return;
+        if (saved.key !== recapKey()) {
+            recapStatus.textContent = '上次重新生成前情提要之后世界书又变了，那一份不能用了，需要的话重新生成。';
+            return;
+        }
+        showRecap(String(saved.recap ?? ''));
+        recapRow.toggle.checked = Boolean(saved.checked);
+        if (reviewRow && typeof saved.review === 'string' && saved.review !== reviewRow.field.value) {
+            reviewRow.field.value = saved.review;
+            reviewRow.field.dispatchEvent(new Event('input'));
+        }
+        recapStatus.textContent = `已恢复上次重新生成的前情提要（${savedTime(saved)}），没有重新请求。核对后合并。`;
+    }
+
+    $('[data-gen-recap]').addEventListener('click', () => void keeper.run(async () => {
         busy = true;
         refresh();
         const live = getContext();
@@ -516,16 +603,17 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
                 user: JSON.stringify({ 各卷回顾: reviews.map(item => item.text).join('\n\n'), 当前剧情状态: findState(main)?.content ?? '', 旧的前情提要: findByTitle(main, RECAP_TITLE)?.content ?? '' }),
                 format: '只输出前情提要正文。',
             })).trim();
-            $('[data-recap-row]').replaceChildren();
-            recapRow = changeRow($('[data-recap-row]'), { title: RECAP_TITLE, badge: '重写', before: findByTitle(main, RECAP_TITLE)?.content ?? '', after: recap, checked: true });
+            showRecap(recap);
             recapStatus.textContent = '核对后合并。';
+            await keeper.save();
+            return '';
         } catch (error) {
-            recapStatus.textContent = error.message || '生成失败。';
+            return recapStatus.textContent = error.message || '生成失败。';
         } finally {
             busy = false;
             refresh();
         }
-    });
+    }));
 
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭', onClosing: () => !saving });
@@ -539,6 +627,7 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
         try {
             const live = getContext();
             assertSameChat(target, live);
+            keeper.drop();
             await writeVolume(live, { ...readVolume(live), rewrite: { ...rewrite, abandoned: true } });
             const names = await bookNames(live);
             if (names.includes(rewrite.work)) await deleteBook(live, rewrite.work);
@@ -612,6 +701,8 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
             }, rewrite.mode === 'change' ? merged : working);
             const epoch = recordMerge(live, source, k, rewrite.mode === 'change' ? null : k);
             const chat = activeChat(live);
+            // 换绑之前清：换绑之后认不出这份结果是这本书的
+            keeper.drop();
             await bindBook(getContext, chat, source);
             live = getContext();
             await writeVolume(live, { ...readVolume(live), epoch, rewrite: { ...rewrite, merged: true, mergedAt: new Date().toISOString() } });
@@ -637,6 +728,8 @@ export async function showRewriteMergeDialog({ getContext, notice, target }) {
     });
 
     refresh();
+    void keeper.open({ lock: value => { busy = value; refresh(); }, note: text => { recapStatus.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
 }
 

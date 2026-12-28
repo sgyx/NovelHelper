@@ -9,6 +9,7 @@ import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
+import { createKeeper, savedTime, sourceKey } from './dialog-results.js';
 import { DISCARDED_FLAG, VOLUME_KEY, isDiscarded, readVolume, writeVolume } from './volume.js';
 import { pruneSamples, readCalibration } from './length-calibration.js';
 import { latestChapterReply, messageText, textReader } from './textfilter.js';
@@ -149,6 +150,8 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
     let legacy = null;
     let historyState = null;
     let rewindResult = null;
+    // 倒推的模型回复和当时的请求指纹：同一个起点、世界书没变就能接着用
+    let generated = null;
     let simulated = null;
     let stateRow = null;
     let undoRows = [];
@@ -243,6 +246,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
         legacy = legacyRange(volume, n);
         historyState = legacy ? stateFromHistory(volume.stateHistory, n - 1) : null;
         rewindResult = null;
+        generated = null;
         simulated = null;
         const count = volume.archivedThrough - n + 1;
         // 第 n 章是和前面几章一起定稿的：世界书只能整批退回去，那几章回退后变成「写完了还没定稿」，之后和新写的章一起再定稿
@@ -270,9 +274,82 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
         runButton.textContent = `回退到第 ${from()} 章`;
     }
 
-    fromSelect.addEventListener('change', recompute);
+    fromSelect.addEventListener('change', () => {
+        // 换起点会清掉这一版的预览，手改过的先存下（存的是换之前那个起点的）
+        void keeper.save();
+        recompute();
+        const saved = keeper.read();
+        if (saved?.from === from()) void resume();
+    });
 
-    rewindButton.addEventListener('click', async () => {
+    /** 倒推请求。恢复上次结果时也拼一遍、比指纹：请求一样，说明世界书、摘要和起点都没变 */
+    function rewindRequest(live) {
+        simulated = simulate();
+        const n = from();
+        const previous = n - 1 > volume.startedThrough ? latestChapterReply(live, n - 1)?.text : null;
+        return buildRewindRequest(simulated, {
+            target: n - 1 > volume.startedThrough ? `第${volume.volume ?? ''}卷第${n - 1}章结束时` : `第${volume.volume ?? ''}卷开头（还没写任何章节）`,
+            before: range(volume.startedThrough + 1, n - 1).map(number => chapterDigest(live, volume, number)).join('\n'),
+            ending: previous ? endingOf(previous) : volume.previousEnding,
+            discarded: range(legacy.from, legacy.to).map(number => chapterDigest(live, volume, number)).join('\n'),
+            state: findState(simulated)?.content ?? '',
+        });
+    }
+
+    function applyResponse(response, candidates) {
+        const n = from();
+        const parsed = parseRewind(response, candidates, simulated);
+        if (!historyState && !parsed.state) throw new Error('模型没有给出退回后的剧情状态，请重新倒推。');
+        if (!historyState) parsed.state = `${STATE_TITLE}｜截至${n - 1 > volume.startedThrough ? `第${volume.volume ? `${volume.volume}卷第` : ''}${n - 1}章` : '本卷开头'}\n${parsed.state.replace(new RegExp(`^${STATE_TITLE}[^\\n]*\\n`), '')}`;
+        rewindResult = parsed;
+        rewindStatus.textContent = `倒推完成：${parsed.changes.length} 处条目改动${parsed.ignored.length ? `（忽略了不认识的：${parsed.ignored.join('、')}）` : ''}，逐条核对。`;
+        render();
+    }
+
+    const keeper = createKeeper({
+        getContext, kind: 'rollback', busy: () => busy,
+        collect: () => generated && rewindResult ? {
+            ...generated,
+            state: stateRow?.field && stateRow.field.value !== rewindResult.state ? stateRow.field.value : null,
+            edits: Object.fromEntries(rewindRows.map(row => [row.change.title, {
+                checked: row.box.checked, ...(row.field && row.field.value !== row.change.content ? { text: row.field.value } : {}),
+            }])),
+        } : null,
+    });
+
+    function restore(saved) {
+        const wanted = String(saved.from);
+        if (![...fromSelect.options].some(option => option.value === wanted)) return;
+        if (fromSelect.value !== wanted) {
+            fromSelect.value = wanted;
+            recompute();
+        }
+        if (!legacy) return;
+        const request = rewindRequest(getContext());
+        if (sourceKey(request.user) !== saved.key) {
+            rewindStatus.textContent = '上次倒推之后世界书或章节摘要又变了，那份结果不能用了，要重新倒推。';
+            return;
+        }
+        applyResponse(saved.response, request.candidates);
+        generated = { from: saved.from, key: saved.key, response: saved.response };
+        if (stateRow?.field && typeof saved.state === 'string') {
+            stateRow.field.value = saved.state;
+            stateRow.field.dispatchEvent(new Event('input'));
+        }
+        for (const row of rewindRows) {
+            const edit = saved.edits?.[row.change.title];
+            if (!edit) continue;
+            row.box.checked = Boolean(edit.checked);
+            if (row.field && typeof edit.text === 'string') {
+                row.field.value = edit.text;
+                row.field.dispatchEvent(new Event('input'));
+            }
+        }
+        rewindStatus.textContent = `已恢复上次倒推的结果（${savedTime(saved)}），没有重新请求。${rewindStatus.textContent}`;
+    }
+    const resume = () => keeper.open({ lock: value => { busy = value; refresh(); }, note: text => { rewindStatus.textContent = text; }, restore });
+
+    rewindButton.addEventListener('click', () => void keeper.run(async () => {
         busy = true;
         refresh();
         const live = getContext();
@@ -282,31 +359,22 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
             assertSameChat(target, live);
             book = await readBook(live, target.name);
             plan = planUndo(volume.journal, from(), book);
-            simulated = simulate();
-            const n = from();
-            const previous = n - 1 > volume.startedThrough ? latestChapterReply(live, n - 1)?.text : null;
-            const request = buildRewindRequest(simulated, {
-                target: n - 1 > volume.startedThrough ? `第${volume.volume ?? ''}卷第${n - 1}章结束时` : `第${volume.volume ?? ''}卷开头（还没写任何章节）`,
-                before: range(volume.startedThrough + 1, n - 1).map(number => chapterDigest(live, volume, number)).join('\n'),
-                ending: previous ? endingOf(previous) : volume.previousEnding,
-                discarded: range(legacy.from, legacy.to).map(number => chapterDigest(live, volume, number)).join('\n'),
-                state: findState(simulated)?.content ?? '',
-            });
-            const response = await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, 0, false), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。', onRaw: raw.capture() });
+            const request = rewindRequest(live);
+            const response = String(await runTask(live, 'rewind', { system: rewindInstructions(stateLimit, 0, false), user: request.user, json: true, format: '只输出一个 JSON 对象：{"state":"","recap":"","updates":[…],"remove":[…]}，不要任何其他文字。', onRaw: raw.capture() }));
             assertSameChat(target, getContext());
-            const parsed = parseRewind(response, request.candidates, simulated);
-            if (!historyState && !parsed.state) throw new Error('模型没有给出退回后的剧情状态，请重新倒推。');
-            if (!historyState) parsed.state = `${STATE_TITLE}｜截至${n - 1 > volume.startedThrough ? `第${volume.volume ? `${volume.volume}卷第` : ''}${n - 1}章` : '本卷开头'}\n${parsed.state.replace(new RegExp(`^${STATE_TITLE}[^\\n]*\\n`), '')}`;
-            rewindResult = parsed;
-            rewindStatus.textContent = `倒推完成：${parsed.changes.length} 处条目改动${parsed.ignored.length ? `（忽略了不认识的：${parsed.ignored.join('、')}）` : ''}，逐条核对。`;
-            render();
+            applyResponse(response, request.candidates);
+            generated = { from: from(), key: sourceKey(request.user), response };
+            await keeper.save();
+            return '';
         } catch (error) {
-            rewindStatus.textContent = raw.hint(error.message || '倒推失败，请重试。');
+            const message = error.message || '倒推失败，请重试。';
+            rewindStatus.textContent = raw.hint(message);
+            return message;
         } finally {
             busy = false;
             refresh();
         }
-    });
+    }));
 
     runButton.addEventListener('click', async () => {
         const n = from();
@@ -344,6 +412,8 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
             }
             assertSameChat(target, getContext());
             await saveBookData(live, target.name, current);
+            // 世界书已经退回去了，倒推的结果用掉了；清掉的状态跟着下面几次保存落盘，也不会被复制进分支
+            keeper.drop();
             const applied = [...undo.applied, ...rewind.applied];
             report.push(`退回了${stateRow?.box.checked ? '剧情状态' : ''}${applied.length ? `${stateRow?.box.checked ? '和' : ''} ${applied.length} 个条目` : ''}`);
             const skipped = [...undo.skipped, ...rewind.skipped];
@@ -423,5 +493,7 @@ export async function showRollbackDialog({ getContext, notice, target, onReplan 
     });
 
     recompute();
+    void resume();
     await popup.show();
+    void keeper.close();
 }

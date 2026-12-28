@@ -7,6 +7,7 @@ import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
+import { createKeeper, savedTime, sourceKey } from './dialog-results.js';
 import { readVolume } from './volume.js';
 import { isLoreEntry } from './lore.js';
 import { findByTitle, findOutlineEntry, stripOutlinePrefix } from './volume-close.js';
@@ -85,7 +86,11 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
     extractButton.type = 'button';
     const extractStatus = el('span', 'novel-workflow-hint');
     extractStatus.setAttribute('role', 'status');
-    extractActions.append(extractButton, extractStatus);
+    const dropButton = el('button', 'menu_button', '不用这次整理的');
+    dropButton.type = 'button';
+    dropButton.title = '丢掉整理结果，文本框换回现在存着的故事线表';
+    dropButton.hidden = true;
+    extractActions.append(extractButton, dropButton, extractStatus);
     const picker = buildRoutePicker(getContext, ['threads'], { busy: () => busy });
     const extractBox = el('div', 'novel-workflow-section');
     extractBox.append(el('h4', '', 'AI 整理'), el('span', 'novel-workflow-hint',
@@ -105,6 +110,12 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
     let busy = false;
     let warned = false;
     const dirty = () => area.value.trim() !== base;
+    // 整理过、还没保存：框里的内容（连同手改）存进对话，关掉弹窗再打开接着核对
+    let extracted = false;
+    const keeper = createKeeper({
+        getContext, kind: 'threads', busy: () => busy,
+        collect: () => extracted && dirty() ? { tableKey: sourceKey(base), text: area.value } : null,
+    });
 
     function render() {
         const threads = parseThreads(area.value);
@@ -128,7 +139,8 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
             : '还没有故事线。新建小说世界书时会按讨论自动生成；已经在写的书用下面的「AI 整理」。';
         summary.dataset.tone = active > MAX_ACTIVE ? 'warn' : '';
         saveButton.disabled = busy || !dirty();
-        extractButton.disabled = busy;
+        extractButton.disabled = dropButton.disabled = busy;
+        dropButton.hidden = !extracted;
         picker.refresh();
     }
     area.addEventListener('input', () => {
@@ -137,8 +149,8 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
     });
     render();
 
-    extractButton.addEventListener('click', async () => {
-        if (busy) return;
+    extractButton.addEventListener('click', () => void keeper.run(async () => {
+        if (busy) return '';
         busy = true;
         render();
         const live = getContext();
@@ -160,13 +172,39 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
             area.value = formatThreads(merged.threads);
             warned = false;
             extractStatus.textContent = `整理好了：新增 ${merged.added.length} 条${merged.changed.length ? `，更新 ${merged.changed.length} 条` : ''}。核对后点「保存」。`;
+            extracted = true;
+            await keeper.save();
+            return '';
         } catch (error) {
-            extractStatus.textContent = raw.hint(error.message || '整理失败，请重试。');
+            const message = error.message || '整理失败，请重试。';
+            extractStatus.textContent = raw.hint(message);
+            return message;
         } finally {
             busy = false;
             render();
         }
+    }));
+
+    dropButton.addEventListener('click', async () => {
+        if (busy) return;
+        extracted = false;
+        area.value = base;
+        extractStatus.textContent = '已换回现在存着的故事线表。';
+        render();
+        await keeper.clear();
     });
+
+    function restore(saved) {
+        // 之后表又改过（收卷、手改）：上次整理的是旧表，填回来再保存会把后来的进度冲掉
+        if (saved.tableKey !== sourceKey(base)) {
+            keeper.drop();
+            extractStatus.textContent = '上次整理之后故事线表又改过，那份结果已经过时，没有采用。';
+            return;
+        }
+        area.value = String(saved.text ?? '');
+        extracted = true;
+        extractStatus.textContent = `已恢复上次整理的结果（${savedTime(saved)}），还没保存，没有重新请求。核对后点「保存」。`;
+    }
 
     saveButton.addEventListener('click', async () => {
         if (busy) return;
@@ -184,6 +222,8 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
             if (result !== 'unchanged') await saveBookData(live, book, data);
             area.value = formatThreads(threads);
             base = area.value.trim();
+            extracted = false;
+            await keeper.clear();
             status.textContent = result === 'removed' ? `已清空，删掉了「${THREADS_TITLE}」条目。` : '已保存。';
             onSaved?.();
         } catch (error) {
@@ -203,11 +243,14 @@ export async function showThreadsDialog({ getContext, notice, onSaved }) {
         okButton: '关闭',
         onClosing: () => {
             if (busy) return false;
-            if (!dirty() || warned) return true;
+            // AI 整理过的会存下来，下次打开还在，不用拦
+            if (!dirty() || warned || extracted) return true;
             warned = true;
             status.textContent = '还没保存：点「保存」，或再点一次「关闭」放弃修改。';
             return false;
         },
     });
+    void keeper.open({ lock: value => { busy = value; render(); }, note: text => { extractStatus.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
 }

@@ -10,6 +10,7 @@ import { findProfile, runTask } from './llm.js';
 import { getLimit, getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
+import { createKeeper, savedTime, sourceKey } from './dialog-results.js';
 import { diffSentences, applyLoreChanges } from './lore.js';
 import { END_RULE, takeEnd } from './endmark.js';
 import { hideEndFor } from './finalize.js';
@@ -208,6 +209,8 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
     let oldState = '';
     let looks = null;
     let fulfilled = [];
+    // 整理的回复和当时的情况，关掉弹窗再打开接着核对
+    let generated = null;
     const refresh = () => {
         picker.refresh();
         run.disabled = skip.disabled = save.disabled = busy;
@@ -218,6 +221,8 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
 
     async function finish(note) {
         const live = getContext();
+        // 写回了（或者跳过了），存着的整理结果用不上了；跟着下面这次保存一起清掉
+        keeper.drop();
         // 用 saveChat 而不是 writeVolume 的 saveMetadata：上面可能刚在内存里藏了旧章（TauriTavern 的 saveMetadata 不存消息）
         live.updateChatMetadata({ [VOLUME_KEY]: { ...readVolume(live), tidiedThrough: Math.max(to, readVolume(live).tidiedThrough) } });
         await live.saveChat();
@@ -227,7 +232,50 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
         await onArrange();
     }
 
-    run.addEventListener('click', async () => {
+    /** 把整理的回复（刚回来的，或者上次关弹窗前存下的）填进界面 */
+    function show(raw, book) {
+        original = findState(book);
+        oldState = original?.content ?? '';
+        looks = readLooks(book);
+        const end = takeEnd(raw);
+        const parsed = parseTidy(end.text);
+        if (!parsed.state) throw new Error('整理结果里没有【剧情状态】，可以重试，或者跳过直接排下一批。');
+        fulfilled = parsed.fulfilled;
+        state.input.value = parsed.state;
+        renderDiff(stateDiffText, oldState.replace(/^[^\n]*\n/, ''), parsed.state);
+        stateDiff.hidden = !oldState;
+        used.input.value = parsed.used || looks.used;
+        const preview = markWants(looks.wants, fulfilled);
+        marked.textContent = preview.marked.length ? `想看清单里勾掉：${preview.marked.join('、')}` : '想看清单这一批没有勾掉的。';
+        results.hidden = false;
+        status.textContent = end.complete ? '整理好了，核对后写回。' : '回复末尾没有结束标记【完】，可能被截断了，核对完整再写回。';
+        status.dataset.tone = end.complete ? '' : 'warn';
+    }
+    const basis = book => sourceKey(`${findState(book)?.content ?? ''}\n${readLooks(book).used}`);
+    const keeper = createKeeper({
+        getContext, kind: 'tidy', busy: () => busy,
+        collect: () => generated && { ...generated, state: state.input.value, used: used.input.value },
+    });
+    async function restore(saved) {
+        if (saved.from !== from || saved.to !== to) {
+            keeper.drop();
+            status.textContent = `上次整理的是第 ${saved.from}～${saved.to} 章，之后进度变了，要重新整理。`;
+            return;
+        }
+        const book = await readBook(getContext(), target.name);
+        if (saved.key !== basis(book)) {
+            keeper.drop();
+            status.textContent = '上次整理之后剧情状态或看点又被改过，那份结果不能用了，要重新整理。';
+            return;
+        }
+        show(saved.response, book);
+        generated = { from, to, key: saved.key, response: saved.response };
+        state.input.value = String(saved.state ?? state.input.value);
+        used.input.value = String(saved.used ?? used.input.value);
+        status.textContent = `已恢复上次关闭前的结果（${savedTime(saved)}），没有重新请求。${status.textContent}`;
+    }
+
+    run.addEventListener('click', () => void keeper.run(async () => {
         busy = true;
         refresh();
         const live = getContext();
@@ -236,9 +284,8 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
         try {
             assertSameChat(target, live);
             const book = await readBook(live, target.name);
-            original = findState(book);
-            oldState = original?.content ?? '';
-            looks = readLooks(book);
+            const old = findState(book)?.content ?? '';
+            const current = readLooks(book);
             const persona = Object.values(book.entries).find(entry => String(entry.comment ?? '').trim() === PERSONA_TITLE)?.content ?? '';
             const chapters = batchChapters(live.chat, from, to, leadingChapter, message => messageText(live, message));
             if (!chapters.length) throw new Error(`聊天里找不到第 ${from}～${to} 章的正文（可能被删了），可以跳过直接排下一批。`);
@@ -247,35 +294,28 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
                 system: tidyInstructions(getLimit(live, 'stateLimit')),
                 user: JSON.stringify({
                     人设: persona || '（没有）',
-                    旧的剧情状态: oldState || '（还没有）',
-                    看点清单: wantsText(looks.wants) || '（没有）',
-                    已用的花样: looks.used || '（还没有）',
+                    旧的剧情状态: old || '（还没有）',
+                    看点清单: wantsText(current.wants) || '（没有）',
+                    已用的花样: current.used || '（还没有）',
                     本批正文: chapters.map(item => item.text),
                 }),
                 format: `依次写「【剧情状态】」「【看点记录】」「【这批写到的想看】」三个标记，每个标记下面写对应内容。${END_RULE}`,
                 markers: ['【剧情状态】', '【看点记录】'],
                 onRaw: rawBox.capture(),
             });
-            const end = takeEnd(raw);
-            const parsed = parseTidy(end.text);
-            if (!parsed.state) throw new Error('整理结果里没有【剧情状态】，可以重试，或者跳过直接排下一批。');
-            fulfilled = parsed.fulfilled;
-            state.input.value = parsed.state;
-            renderDiff(stateDiffText, oldState.replace(/^[^\n]*\n/, ''), parsed.state);
-            stateDiff.hidden = !oldState;
-            used.input.value = parsed.used || looks.used;
-            const preview = markWants(looks.wants, fulfilled);
-            marked.textContent = preview.marked.length ? `想看清单里勾掉：${preview.marked.join('、')}` : '想看清单这一批没有勾掉的。';
-            results.hidden = false;
-            status.textContent = end.complete ? '整理好了，核对后写回。' : '回复末尾没有结束标记【完】，可能被截断了，核对完整再写回。';
-            status.dataset.tone = end.complete ? '' : 'warn';
+            show(raw, book);
+            generated = { from, to, key: basis(book), response: String(raw) };
+            await keeper.save();
+            return '';
         } catch (error) {
-            status.textContent = rawBox.hint(error.message || '整理失败。');
+            const message = error.message || '整理失败。';
+            status.textContent = rawBox.hint(message);
+            return message;
         } finally {
             busy = false;
             refresh();
         }
-    });
+    }));
 
     save.addEventListener('click', async () => {
         busy = true;
@@ -313,7 +353,9 @@ export async function showTidyDialog({ getContext, notice, onArrange }) {
             refresh();
         }
     });
+    void keeper.open({ lock: value => { busy = value; refresh(); }, note: text => { status.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
 }
 
 /** 看点：想看的清单和已用的花样，作者随时可以加想看的、改记录 */
@@ -395,6 +437,8 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
 
     let busy = false;
     let generated = null;
+    // 整理的回复和当时写到第几章，关掉弹窗再打开接着核对
+    let kept = null;
     const refresh = () => {
         picker.refresh();
         run.disabled = confirm.disabled = busy;
@@ -402,10 +446,37 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
     refresh();
     const popup = popupOf(context, root, { onClosing: () => !busy });
 
-    run.addEventListener('click', async () => {
+    function show(raw) {
+        generated = readJson(raw);
+        outline.input.value = String(generated.outline ?? '').trim();
+        lore.input.value = (Array.isArray(generated.lore) ? generated.lore : [])
+            .filter(item => item?.title && item?.content)
+            .map(item => `【${String(item.title).trim()}】\n${(Array.isArray(item.keywords) ? item.keywords : []).join('、')}\n${String(item.content).trim()}`).join('\n\n');
+        const threads = mergeThreads([], generated.threads).threads;
+        threadsField.input.value = threads.map(thread => `${thread.name}（${thread.type || '其他'}）：${thread.progress}`).join('\n');
+        results.hidden = false;
+        status.textContent = '整理好了，核对后点「确认升级」。';
+    }
+    const keeper = createKeeper({
+        getContext, kind: 'upgrade', busy: () => busy,
+        collect: () => kept && { ...kept, outline: outline.input.value, lore: lore.input.value },
+    });
+    function restore(saved) {
+        show(saved.response);
+        kept = { through: saved.through, response: saved.response };
+        outline.input.value = String(saved.outline ?? outline.input.value);
+        lore.input.value = String(saved.lore ?? lore.input.value);
+        const moved = saved.through !== volume.archivedThrough;
+        status.textContent = `已恢复上次关闭前的结果（${savedTime(saved)}），没有重新请求。${moved
+            ? `整理时写到第 ${saved.through} 章，现在是第 ${volume.archivedThrough} 章，后来写的没算进去，建议重新整理。` : '核对后点「确认升级」。'}`;
+        status.dataset.tone = moved ? 'warn' : '';
+    }
+
+    run.addEventListener('click', () => void keeper.run(async () => {
         busy = true;
         refresh();
         const live = getContext();
+        status.dataset.tone = '';
         status.textContent = `正在用${routeLabel(live, 'buildBook')}整理…`;
         rawBox.clear();
         try {
@@ -427,22 +498,19 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
                 format: '只输出一个 JSON 对象：{"outline":"","lore":[…],"threads":[…],"focus":""}，不要任何其他文字。',
                 onRaw: rawBox.capture(),
             });
-            generated = readJson(raw);
-            outline.input.value = String(generated.outline ?? '').trim();
-            lore.input.value = (Array.isArray(generated.lore) ? generated.lore : [])
-                .filter(item => item?.title && item?.content)
-                .map(item => `【${String(item.title).trim()}】\n${(Array.isArray(item.keywords) ? item.keywords : []).join('、')}\n${String(item.content).trim()}`).join('\n\n');
-            const threads = mergeThreads([], generated.threads).threads;
-            threadsField.input.value = threads.map(thread => `${thread.name}（${thread.type || '其他'}）：${thread.progress}`).join('\n');
-            results.hidden = false;
-            status.textContent = '整理好了，核对后点「确认升级」。';
+            show(raw);
+            kept = { through: volume.archivedThrough, response: String(raw) };
+            await keeper.save();
+            return '';
         } catch (error) {
-            status.textContent = rawBox.hint(error.message || '整理失败。');
+            const message = error.message || '整理失败。';
+            status.textContent = rawBox.hint(message);
+            return message;
         } finally {
             busy = false;
             refresh();
         }
-    });
+    }));
 
     confirm.addEventListener('click', async () => {
         if (!outline.input.value.trim()) {
@@ -473,7 +541,8 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
             await saveBookData(live, book, data);
             // 到目前为止写的所有段合起来算第 1 卷（和总纲对上，见 upgradedVolume），之后收卷、规划后续卷都按卷来
             assertSameChat(target, getContext());
-            await writeVolume(live, upgradedVolume(readVolume(live)));
+            keeper.drop();
+            await writeVolume(getContext(), upgradedVolume(readVolume(getContext())));
             busy = false;
             await popup.complete(live.POPUP_RESULT.AFFIRMATIVE);
             notice(`已升级成剧情模式：写了全书总纲${loreResult.applied.length ? `、${loreResult.applied.length} 个人物条目` : ''}${threads.length ? '、故事线' : ''}。这个对话从现在起算第 1 卷。下一步：写完后「收卷」，再「规划后续卷」。`, 'success');
@@ -485,7 +554,9 @@ export async function showUpgradeDialog({ getContext, notice, onDone }) {
             refresh();
         }
     });
+    void keeper.open({ lock: value => { busy = value; refresh(); }, note: text => { status.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
 }
 
 /**

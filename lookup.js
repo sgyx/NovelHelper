@@ -8,6 +8,7 @@ import {
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
+import { createKeeper, savedTime } from './dialog-results.js';
 import { messageText } from './textfilter.js';
 import { activeChat } from './world-state.js';
 import { readVolume } from './volume.js';
@@ -122,6 +123,16 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
 
     let busy = false;
     let asked = '';
+    // 最近一次查到的依据（回答和问题就在框里），关掉弹窗再打开接着看
+    let quotes = null;
+    const keeper = createKeeper({
+        getContext, kind: 'lookup', busy: () => busy,
+        collect: () => quotes && answer.value.trim() ? {
+            asked, question: question.value, keywords: keywords.value, chapters: picked().map(source => source.number), answer: answer.value, quotes, checked,
+        } : null,
+    });
+    // 查的时候勾了哪几章：依据只在这几章里核对，之后改了勾选也不影响
+    let checked = [];
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
 
@@ -159,18 +170,18 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
         evidenceBox.firstChild.dataset.tone = missing ? 'warn' : '';
     }
 
-    run.addEventListener('click', async () => {
+    run.addEventListener('click', () => void keeper.run(async () => {
         flushKeywords();
         const text = question.value.trim();
         const chosen = picked();
         if (!text) {
             runStatus.textContent = '请先写下要查的问题。';
             question.focus();
-            return;
+            return '';
         }
         if (!chosen.length) {
             runStatus.textContent = '请至少勾选一章。';
-            return;
+            return '';
         }
         busy = true;
         refresh();
@@ -193,16 +204,37 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
             asked = text;
             renderEvidence(result.quotes, chosen);
             runStatus.textContent = `查完了（${chosen.length} 章）。`;
+            quotes = result.quotes;
+            checked = chosen.map(source => source.number);
+            await keeper.save();
+            return '';
         } catch (error) {
-            runStatus.textContent = rawBox.hint(error.message || '查原文失败，请重试。');
+            const message = error.message || '查原文失败，请重试。';
+            runStatus.textContent = rawBox.hint(message);
+            return message;
         } finally {
             busy = false;
             refresh();
         }
-    });
+    }));
+
+    function restore(saved) {
+        question.value = String(saved.question ?? '');
+        keywords.value = String(saved.keywords ?? '');
+        for (const [number, box] of boxes) box.checked = (saved.chapters ?? []).includes(number);
+        answer.value = String(saved.answer ?? '');
+        asked = String(saved.asked ?? '');
+        quotes = Array.isArray(saved.quotes) ? saved.quotes : [];
+        checked = saved.checked ?? [];
+        renderEvidence(quotes, sources.filter(source => checked.includes(source.number)));
+        runStatus.dataset.tone = '';
+        runStatus.textContent = `这是上次查的结果（${savedTime(saved)}），没有重新请求。要查别的，直接改上面的问题。`;
+    }
 
     insert.addEventListener('click', async () => {
         const note = lookupNote(asked || question.value.trim(), answer.value.trim());
+        // 已经用掉了，下次打开是空的。只改内存、跟下一次保存落盘：没落盘最多是又看到一次旧结果
+        keeper.drop();
         await popup.complete(POPUP_RESULT.AFFIRMATIVE);
         insertNote(note);
     });
@@ -219,5 +251,7 @@ export async function showLookupDialog({ getContext, notice, insertNote }) {
 
     refreshTotal();
     refresh();
+    void keeper.open({ lock: value => { busy = value; refresh(); }, note: text => { runStatus.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
 }

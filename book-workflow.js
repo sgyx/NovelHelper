@@ -1,5 +1,6 @@
 import { createWorldInfoEntry, METADATA_KEY, worldInfoCache, getSanitizedFilename, worldNames } from './st-api.js';
 import { activeChat, listCharacterChats, worldRequest } from './world-state.js';
+import { RESULTS_KEY } from './dialog-results.js';
 
 import { BUDGET_EXEMPT_TITLES, OUTLINE_KEY, OUTLINE_PREFIX, OUTLINE_TITLE } from './constants.js';
 import { chatTitle, isDefaultChatName, uniqueChatName } from './chatname.js';
@@ -107,7 +108,11 @@ export function assertWritingChat(expected, context) {
 export async function bindBook(getContext, chat, name, extra = null) {
     const context = getContext();
     assertWritingChat(chat, context);
-    context.updateChatMetadata({ [METADATA_KEY]: name, ...(extra ?? {}) });
+    context.updateChatMetadata({
+        [METADATA_KEY]: name, ...(extra ?? {}),
+        // 弹窗里存着没写回的结果是按原来那本书生成的，换了书就再也用不上，别留着让对话文件变大
+        ...(context.chatMetadata?.[RESULTS_KEY] ? { [RESULTS_KEY]: null } : {}),
+    });
     await (extra ? context.saveChat() : context.saveMetadata());
 
     // The native save function reports some failures in its own UI instead of throwing.

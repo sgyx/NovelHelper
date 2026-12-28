@@ -1181,7 +1181,8 @@ async function openFromWorldbook() {
             // 剧情模式：体检结果先存在这个对话里，聊定故事后「新建小说世界书」时才按它复制原书
             const live = getContext();
             assertWritingChat(chat, live);
-            await writeVolume(live, { ...readVolume(live), fromBook: result.state, ...(previous ? {} : { newBook: null }) });
+            result.done();
+            await writeVolume(getContext(), { ...readVolume(live), fromBook: result.state, ...(previous ? {} : { newBook: null }) });
             notice(previous
                 ? `体检结果已更新。之后讨论时附上的设定、建书时复制的条目都按新的来。`
                 : `已在这个对话里接上《${result.state.source}》的设定。和 AI 聊这本书讲什么故事（输入框上方「规划提示词」有专门的几步），聊定了点「新建小说世界书」。`, 'success');
@@ -1437,6 +1438,7 @@ async function openCheckBook() {
                 protectedCount ? `${protectedCount} 条关键条目设成不受预算限制` : '',
             ].filter(Boolean).join('，') || '没有要改的';
         });
+        await result.done();
     } catch (error) {
         notice(error.message || '无法体检这本书。', 'error');
     }

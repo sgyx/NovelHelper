@@ -9,6 +9,7 @@ import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
+import { createKeeper, savedTime } from './dialog-results.js';
 import { readJson } from './draft.js';
 import { PACES } from './book-rules.js';
 import {
@@ -141,6 +142,22 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
     let busy = false;
     let result = null;
     let styleArea = null;
+    // AI 整理过写作要求、还没用掉：两个框里的内容存进对话，关掉弹窗再打开不用重新请求
+    let styleKept = false;
+    let styleStatus = null;
+    const keeper = createKeeper({
+        getContext, kind: 'wbStyle', busy: () => busy,
+        collect: () => styleKept && source && styleArea ? { source: source.name, write: styleArea.value, voice: voiceArea?.value ?? '', pace } : null,
+    });
+    function restoreStyle() {
+        const saved = keeper.read();
+        if (!saved || !styleArea || saved.source !== source?.name) return;
+        styleArea.value = String(saved.write ?? '');
+        voiceArea.value = String(saved.voice ?? '');
+        pace = PACES.includes(saved.pace) ? saved.pace : '';
+        styleKept = true;
+        styleStatus.textContent = `已恢复上次整理的结果（${savedTime(saved)}），没有重新请求，可以直接改。`;
+    }
     // 口吻类要求（1.27.0）：进本书设置的【文风】，和正文要求分开
     let voiceArea = null;
     let pace = '';
@@ -193,8 +210,11 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
         const name = sourceSelect.value;
         body.replaceChildren();
         refreshers.length = 0;
+        // 换一本书之前，上一本手改过的先存下（要在清掉 source 之前）
+        void keeper.save();
         source = null;
         // 上一本书的写作要求、节奏、关键词统计都不能带到这一本
+        styleKept = false;
         styleArea = null;
         voiceArea = null;
         pace = '';
@@ -214,6 +234,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
             renderBody();
             if (previous?.source === name && styleArea && previous.style) styleArea.value = previous.style;
             if (previous?.source === name && voiceArea && previous.voice) voiceArea.value = previous.voice;
+            restoreStyle();
         } catch (error) {
             source = null;
             body.replaceChildren(el('p', 'novel-workflow-hint', error.message || '读取失败。'));
@@ -413,6 +434,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
         const run = button('让 AI 整理');
         const runStatus = el('span', 'novel-workflow-hint');
         runStatus.setAttribute('role', 'status');
+        styleStatus = runStatus;
         row.append(run, runStatus);
         box.append(picker.root, row, el('b', '', '正文要求'), styleArea, el('b', '', '文风'), voiceArea);
         const raw = rawOutputBox().place(runStatus);
@@ -449,6 +471,8 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
                 voiceArea.value = String(data.voice ?? '').trim();
                 pace = PACES.includes(String(data.pace ?? '').trim()) ? String(data.pace).trim() : '';
                 runStatus.textContent = styleArea.value || voiceArea.value ? `已整理，可以直接改${pace ? `；节奏建议「${pace}」，会一起写进本书设置` : ''}。` : '没有整理出内容，可以自己写。';
+                styleKept = Boolean(styleArea.value || voiceArea.value);
+                await keeper.save();
             } catch (error) {
                 runStatus.textContent = raw.hint(error.message || '整理失败，可以重试或自己写。');
             } finally {
@@ -469,6 +493,8 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
             voice: voiceArea?.value.trim() ?? '',
             pace,
             protect: protectBox.checked,
+            // 真正写进书里之后才清：写回失败的话重新打开还在
+            done: () => keeper.clear(),
         };
         await popup.complete(POPUP_RESULT.AFFIRMATIVE);
     });
@@ -477,6 +503,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
         if (!source || !heroInput.value.trim() || busy || migrateBlocked()) return;
         result = {
             mode: 'plot',
+            done: () => keeper.drop(),
             state: fromBookForSave({
                 source: source.name, protagonist: heroInput.value.trim(), plan: { ...plan },
                 removedKeys: activeRemovals(),
@@ -514,6 +541,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
             .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.uid - b.uid);
         plan = defaultPlan(entries);
         renderBody();
+        restoreStyle();
     }
     if (previous && names.includes(previous.source)) {
         sourceSelect.value = previous.source;
@@ -523,6 +551,7 @@ export async function showWorldbookCheckDialog({ getContext, target = null, prev
     }
     refreshAll();
     await popup.show();
+    void keeper.close();
     return result;
 }
 

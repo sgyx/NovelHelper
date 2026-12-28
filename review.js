@@ -9,6 +9,7 @@ import { findProfile, runTask } from './llm.js';
 import { getRoute } from './settings.js';
 import { getPromptExtra, withChatExtra } from './prompt-extras.js';
 import { buildRoutePicker } from './route-picker.js';
+import { createKeeper, savedTime } from './dialog-results.js';
 import { formatCard, leadingChapter, nextCard, readVolume } from './volume.js';
 import { isLight, positionText, readRules } from './book-rules.js';
 import { LIGHT_REVIEW_INSTRUCTIONS, readLooks } from './light.js';
@@ -117,6 +118,7 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
         </label>
         <div class="novel-workflow-actions">
             <button data-run type="button" class="menu_button">开始审稿</button>
+            <button data-restore type="button" class="menu_button" hidden>看上次的审稿意见</button>
             <span data-run-status role="status" aria-live="polite"></span>
         </div>
         <label>审稿意见 <span class="novel-workflow-hint">可删掉不同意的条目再插入</span>
@@ -205,13 +207,14 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
     review.addEventListener('change', runChecks);
     text.addEventListener('change', fillCard);
 
-    run.addEventListener('click', async () => {
+    run.addEventListener('click', () => void keeper.run(async () => {
         const chapter = text.value.trim();
         if (!chapter) {
             runStatus.textContent = '请先填入待审正文。';
-            return;
+            return '';
         }
         busy = true;
+        restoreButton.hidden = true;
         refresh();
         const context = getContext();
         runStatus.textContent = `正在用${routeLabel(context, 'review')}审稿…`;
@@ -226,12 +229,48 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
             runStatus.textContent = `审稿完成（附带了 ${result.extras.join('，')}）。${warnings.length ? ` ${warnings.join('；')}。` : ''}`;
             runStatus.dataset.tone = warnings.length ? 'warn' : '';
             runChecks();
+            generated = { message: runStatus.textContent, warn: warnings.length > 0 };
+            await keeper.save();
+            return '';
         } catch (error) {
-            runStatus.textContent = error.message || '审稿失败，请重试。';
+            return runStatus.textContent = error.message || '审稿失败，请重试。';
         } finally {
             busy = false;
             refresh();
         }
+    }));
+
+    // 上次关掉前的意见：原始输出常带几万字思考过程，不存。查照抄用的后续章节卡按现在的本卷大纲重新取
+    let generated = null;
+    const keeper = createKeeper({
+        getContext, kind: 'review', busy: () => busy,
+        collect: () => generated && review.value.trim() ? { ...generated, text: text.value, card: card.value, review: review.value } : null,
+    });
+    const restoreButton = $('[data-restore]');
+    async function restore(saved) {
+        text.value = String(saved.text ?? '');
+        card.value = String(saved.card ?? '');
+        review.value = String(saved.review ?? '');
+        rawBox.hidden = true;
+        generated = { message: saved.message, warn: saved.warn };
+        try {
+            const context = getContext();
+            const volume = readVolume(context);
+            const number = leadingChapter(text.value) ?? nextCard(volume)?.number ?? null;
+            futureSources = futurePlan(await readBook(context, target.name), volume, number).sources;
+        } catch (error) {
+            console.warn('[novel-writing-workflow] 恢复审稿意见时没取到后续章节卡，照抄检查跳过。', error);
+        }
+        runStatus.textContent = `已恢复上次的审稿意见（${savedTime(saved)}），没有重新请求。${saved.message ?? ''}`;
+        runStatus.dataset.tone = saved.warn ? 'warn' : '';
+        runChecks();
+        refresh();
+    }
+    const lock = value => { busy = value; refresh(); };
+    const say = value => { runStatus.textContent = value; };
+    restoreButton.addEventListener('click', () => {
+        restoreButton.hidden = true;
+        void keeper.open({ lock, note: say, restore });
     });
 
     let inserting = false;
@@ -266,5 +305,18 @@ export async function showReviewDialog({ getContext, notice, target, chapterText
     });
 
     refresh();
+    void keeper.open({
+        lock,
+        note: say,
+        restore: async saved => {
+            // 自动填进来的正文和上次审的是同一版才直接恢复；改过一版了就不擅自换掉，给个按钮
+            const filled = String(chapterText ?? '').trim();
+            if (!filled || String(saved.text ?? '').trim() === filled) return void await restore(saved);
+            restoreButton.hidden = false;
+            restoreButton.title = savedTime(saved);
+            runStatus.textContent = '已填入最近一章 AI 回复。上次审的是另一版正文，那份意见还在，点右边按钮可以看。';
+        },
+    });
     await popup.show();
+    void keeper.close();
 }

@@ -24,6 +24,7 @@ import { isLoreEntry } from './lore.js';
 import { ABORT_NAME, findProfile, runTask } from './llm.js';
 import { bookRegistry, getRoute, getSettings, saveVoiceRecord } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
+import { createKeeper, savedTime, sourceKey } from './dialog-results.js';
 import { captureToasts } from './autopilot.js';
 import { isBlockedError, isGenericError } from './chunking.js';
 import { takeEnd } from './endmark.js';
@@ -666,7 +667,10 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
     const mergeButton = button('让模型合并、找重复');
     const mergeStatus = el('span', 'novel-workflow-hint');
     mergeStatus.setAttribute('role', 'status');
-    mergeActions.append(mergeButton, mergeStatus);
+    const undoButton = button('换回对话里的小结');
+    undoButton.title = '不用合并稿，右边框换回对话里最后一份【文风小结】';
+    undoButton.hidden = true;
+    mergeActions.append(mergeButton, undoButton, mergeStatus);
     const conflictsBox = el('pre', 'novel-workflow-hint novel-workflow-voice-checks');
     conflictsBox.hidden = true;
     mergeBox.append(
@@ -728,39 +732,72 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
     actions.append(save, status);
     root.append(actions);
 
-    let controller = null;
-    mergeButton.addEventListener('click', async () => {
-        if (merging || busy) return;
-        merging = true;
-        mergeButton.disabled = true;
-        save.disabled = true;
-        controller = new AbortController();
-        mergeStatus.textContent = '请求中…';
+    // 模型合并的结果，关掉弹窗再打开接着用
+    let merged = null;
+    function showMerge(parsed) {
+        modelDups = parsed.dups;
+        conflictsBox.textContent = parsed.conflicts.length ? `新旧冲突的地方（合并稿照新的写了，要改回去就在右边框里改）：\n${parsed.conflicts.map(line => `· ${line}`).join('\n')}` : '';
+        conflictsBox.hidden = !parsed.conflicts.length;
+        mergeStatus.textContent = `${opened.voice ? '合并好了，右边换成了合并稿。' : ''}${parsed.dups.length ? `模型找出正文要求里 ${parsed.dups.length} 条重复，在下面标出来了，要删的自己勾。` : '模型没找到正文要求里重复的条目。'}`;
+        undoButton.hidden = !opened.voice;
+        showChecks();
+        renderDuplicates();
+    }
+    const lock = value => {
+        merging = value;
+        mergeButton.disabled = undoButton.disabled = save.disabled = area.disabled = value;
         mergePicker.refresh();
+    };
+    const keeper = createKeeper({
+        getContext, kind: 'voiceMerge', busy: () => merging || busy,
+        collect: () => merged && { ...merged, text: area.value, drop: dupChecks.filter(item => item.check.checked).map(item => item.index) },
+    });
+    // 旧文风、正文要求、对话里的小结有一样变了，合并稿和「第几条重复」就都对不上了
+    const mergeKey = sourceKey([opened.voice, opened.write, found.text].join('\n〓\n'));
+    function restore(saved) {
+        if (saved.key !== mergeKey) {
+            keeper.drop();
+            mergeStatus.textContent = '上次合并之后，文风小结或本书设置又变了，那份合并稿不能用了，需要的话重新合并。';
+            return;
+        }
+        merged = { key: saved.key, conflicts: saved.conflicts ?? [], dups: saved.dups ?? [] };
+        area.value = String(saved.text ?? area.value);
+        showMerge(merged);
+        for (const item of dupChecks) item.check.checked = (saved.drop ?? []).includes(item.index);
+        mergeStatus.textContent = `已恢复上次合并的结果（${savedTime(saved)}），没有重新请求。${mergeStatus.textContent}`;
+    }
+    undoButton.addEventListener('click', () => {
+        merged = null;
+        area.value = found.text;
+        modelDups = [];
+        conflictsBox.hidden = undoButton.hidden = true;
+        mergeStatus.textContent = '已换回对话里的小结。';
+        showChecks();
+        renderDuplicates();
+        void keeper.clear();
+    });
+    mergeButton.addEventListener('click', () => void keeper.run(async () => {
+        if (merging || busy) return '';
+        lock(true);
+        mergeStatus.textContent = '请求中…';
         try {
             const raw = await ask(getContext, 'voiceMerge', {
                 system: MERGE_INSTRUCTIONS, user: mergeRequest({ old: opened.voice, fresh: area.value, write: opened.write }),
-                format: MERGE_FORMAT, markers: MERGE_MARKERS, signal: controller.signal,
+                format: MERGE_FORMAT, markers: MERGE_MARKERS,
             });
             const parsed = parseMerge(raw, opened.write);
             if (!parsed) throw new Error('模型没按格式回（找不到「〓合并后的文风〓」），右边的内容没动。可以换个模型再试。');
             if (opened.voice) area.value = parsed.merged;
-            modelDups = parsed.dups;
-            conflictsBox.textContent = parsed.conflicts.length ? `新旧冲突的地方（合并稿照新的写了，要改回去就在右边框里改）：\n${parsed.conflicts.map(line => `· ${line}`).join('\n')}` : '';
-            conflictsBox.hidden = !parsed.conflicts.length;
-            mergeStatus.textContent = `${opened.voice ? '合并好了，右边换成了合并稿。' : ''}${parsed.dups.length ? `模型找出正文要求里 ${parsed.dups.length} 条重复，在下面标出来了，要删的自己勾。` : '模型没找到正文要求里重复的条目。'}`;
-            showChecks();
-            renderDuplicates();
+            merged = { key: mergeKey, conflicts: parsed.conflicts, dups: parsed.dups };
+            showMerge(merged);
+            await keeper.save();
+            return '';
         } catch (error) {
-            mergeStatus.textContent = error?.name === ABORT_NAME ? '停下了。' : error.message || '请求失败。';
+            return mergeStatus.textContent = error.message || '请求失败。';
         } finally {
-            merging = false;
-            controller = null;
-            mergeButton.disabled = false;
-            save.disabled = false;
-            mergePicker.refresh();
+            lock(false);
         }
-    });
+    }));
 
     const { Popup, POPUP_TYPE, POPUP_RESULT } = context;
     let busy = false;
@@ -790,6 +827,7 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
             const rules = { ...now, voice, write: drop.length ? dropItems(now.write, drop) : now.write };
             applyRules(latest, rules, { createEntry: createWorldInfoEntry, syncOriginal: setWIOriginalDataValue });
             await saveBookData(live, book, latest);
+            await keeper.clear();
             notice(`已写进《${book}》本书设置的【文风】${drop.length ? `，从正文要求里删了 ${drop.length} 条` : ''}。之后每章写正文都会带上。`, 'success');
             onSaved?.();
             await popup.complete(POPUP_RESULT.AFFIRMATIVE);
@@ -802,14 +840,11 @@ export async function showVoiceMergeDialog({ getContext, notice, messages, isBus
         }
     });
 
-    const popup = new Popup(root, POPUP_TYPE.TEXT, '', {
-        wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭',
-        onClosing: () => {
-            controller?.abort();
-            return true;
-        },
-    });
+    // 合并的请求没回来时也能关：结果照样会存，再打开接着用（以前一关就中断，等于白等）
+    const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭' });
+    void keeper.open({ lock, note: text => { mergeStatus.textContent = text; }, restore });
     await popup.show();
+    void keeper.close();
 }
 
 /* ---- 校准文风（从卷对话开） ---- */

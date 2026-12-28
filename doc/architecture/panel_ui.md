@@ -1,6 +1,6 @@
 # 面板、「下一步」、弹窗约定与提醒
 
-> 类别：architecture · 更新：2026-12-23 · 状态：已实现
+> 类别：architecture · 更新：2026-12-28 · 状态：已实现
 
 插件的界面入口有三处：酒馆扩展抽屉里的**面板**、输入框上方的**快捷按钮栏**（含一个装着完整面板的弹出菜单）、
 输入框左侧的**定稿归档图标**。日常写作只点「下一步」一个按钮：它按当前对话的进度算出该做什么。
@@ -120,12 +120,37 @@
 
 - 用酒馆原生弹窗：`new Popup(root, POPUP_TYPE.TEXT, '', { wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: '关闭', onClosing })`；确认框用 `callGenericPopup(…, POPUP_TYPE.CONFIRM)`，输入框用 `Popup.show.input`。
 - 根元素一般是 `<section class="novel-workflow-archive …">`，各文件自带一个 `el(tag, className, text)` 小工具，文字一律走 `textContent`（只有固定模板用 `innerHTML`）。
-- **生成或写回进行中不让关**：`onClosing: () => !busy`（或 `!saving`），关掉后请求照样在跑但看不到结果。
+- **写回进行中不让关**（`onClosing: () => !saving`）。生成进行中：接了 `createKeeper` 的弹窗多数可以关，结果照样存下（见下面「关掉弹窗不丢结果」）；故事线、轻量整理、升级、世界书体检仍是请求进行中不让关。
 - **防重复打开**：`index.js` 每个入口都有模块级标志（`archiveOpen`、`reviewOpen`、`closingOpen`、`sideOpen`、`newBookOpen`……），`finally` 里复位并 `refreshStatus()`。
 - **自动写作运行时**：会写对话或世界书的入口先 `autopilotBusy()`，返回真就提示「先在自动写本卷里停止」并退出。
 - 入口统一 `try { … } catch (error) { notice(error.message || '无法……', 'error') }`：抛出的 `Error` 文案就是给作者看的，要写成能看懂、能照做的中文。
 - `notice(message, level)` 是 `toastr[level](message, '小说写作助手', { escapeHtml: true })`。
 - 指令**只插进输入框、不自动发送**（`insertTemplate` 接在已有文字后面、光标放到末尾或第一个空位 `firstBlank`）；自动写本卷是唯一例外。
+
+### 关掉弹窗不丢结果（1.33.0）
+
+`dialog-results.js` 的 `createKeeper({ getContext, kind, collect, busy })`，调模型的弹窗共用。存在对话元数据 `novel_writing_workflow_results`（`RESULTS_KEY`），每个弹窗一个 `kind`：
+
+| kind | 弹窗 | 恢复前核对什么 |
+|------|------|------|
+| `closing` | 收卷 | 逐项比旧内容指纹：变了的按现在的内容重新合并、手改不套回；退役条目原文变了的取消勾选；本卷又定稿过就提醒 |
+| `plan` / `continuePlan` | 整理进总纲（含导入）/ 整理续写方向 | 同类做法，见 `doc/planning/planning.md` |
+| `review` | 独立审稿 | 正文是不是同一版，不是就只给「看上次的审稿意见」 |
+| `lookup` | 查原文 | 不核对，只当上次的结果显示 |
+| `threads` | 故事线「AI 整理」 | 表后来改过没有 |
+| `rollback` / `rewriteStart<卷号>` / `rewriteRecap` | AI 倒推这几章 / AI 倒推起点 / 合并时的前情提要 | 请求内容或相关条目的指纹 |
+| `tidy` / `upgrade` | 轻量整理 / 升级成剧情模式 | 章号范围、剧情状态和看点 |
+| `voiceMerge` / `wbStyle` | 文风合并 / 体检的写作要求 | 合并的底稿 / 原书名 |
+
+约定和原因：
+
+- **存模型的回复 + 作者手改处 + 原文指纹**（`sourceKey`），恢复时按现在的世界书重新解析。不存总纲原文：几万字存进对话，每次保存都要多传一遍；而且拿旧原文恢复会盖掉后来的修改。
+- **只在三种时候 `saveMetadata`**：结果回来、关弹窗且手改过、写回后清掉。它会上传整个对话。后面紧跟着别的保存时用 `drop()`（只改内存），没有就用 `clear()`。
+- 请求登记在模块级 `running` 里：弹窗关了请求照跑，重开时 `open()` 等同一个 Promise。只在内存里，刷新页面就没了。
+- `keeper.run(task)` 的 `task` 自己处理报错，失败返回报错文字，成功返回空串。请求回来后不要因为弹窗关了就丢结果；换没换对话由 `save()` 按角色、对话、绑定的书核对，不会存进别的对话。
+- 一个结果都没拿到时 `collect` 要返回空，否则重开会说「已恢复」却什么都没有；新的失败不能覆盖旧的成功（收卷在 `generated = …` 那一行处理）。
+- 换绑世界书时 `book-workflow.js` 的 `bindBook` 把整个键清空。
+- 定稿（`finalize-draft.js`）、新建世界书（`newbook-state.js`）、续写和加料（IndexedDB）比它早，各存各的，没有并过来。
 
 ### 分栏填写（1.13.4）
 

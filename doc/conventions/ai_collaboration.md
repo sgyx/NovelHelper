@@ -1,6 +1,6 @@
 # AI 协作约定
 
-> 类别：conventions · 更新：2026-12-16 · 状态：现行约定
+> 类别：conventions · 更新：2026-12-28 · 状态：现行约定
 
 给在这个仓库里干活的 AI 看的：先读什么、改了什么要同步什么、拿不准时怎么办。
 
@@ -49,7 +49,7 @@
 | 改了什么 | 还要改 |
 |---------|--------|
 | 加功能、改流程、改按钮或弹窗名字 | `dialogs.js` 的 `showGuideDialog`（上手指南）、`docs/使用手册.md` 对应章节、`CHANGELOG.md`、`manifest.json` 版本号；按钮还要改 `panel.js` 的 `GROUPS` 和 `index.js` 的 `handlers`，选择窗里的选项改 `entry-choices.js` 和 `CHOICE_ACTIONS`，并全仓搜一遍旧名字 |
-| 加一个会调模型的任务 | `settings.js` 的 `TASKS`、`route-picker.js` 的 `SHORT_LABELS`、弹窗里放 `buildRoutePicker`、`prompt-extras.js` 的 `PROMPT_GROUPS`、`prompt-dialog.js` 的 `defaultText`、手册「模型怎么选」 |
+| 加一个会调模型的任务 | `settings.js` 的 `TASKS`、`route-picker.js` 的 `SHORT_LABELS`、弹窗里放 `buildRoutePicker`、接 `createKeeper`（关掉弹窗不丢结果，见 `doc/architecture/panel_ui.md`「弹窗约定」）、`prompt-extras.js` 的 `PROMPT_GROUPS`、`prompt-dialog.js` 的 `defaultText`、手册「模型怎么选」 |
 | 用到新的酒馆接口 | `st-api.js` 的导出和兜底、`compatibilityProblems()`、`tests/st-api.test.js` |
 | 新增一种插件自己的世界书条目 | `constants.js` 常量；四份排除名单（`lore.js` 的 `isLoreEntry`、`planning.js` 的 `isRetired`、`overview-data.js`、`wb-check.js` 的 `PLUGIN_TITLES`）；需要不受预算限制的加进 `BUDGET_EXEMPT_TITLES` |
 | 改条目格式里的标记（【完】【剧情状态】【近况】等） | grep 全仓：提示词、解析函数、单测往往各有一份；见 `doc/book/worldbook_entries.md` |

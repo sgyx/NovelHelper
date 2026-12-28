@@ -1,6 +1,6 @@
 # 收卷与开下一卷
 
-> 类别：lifecycle · 更新：2026-12-13 · 状态：已实现
+> 类别：lifecycle · 更新：2026-12-28 · 状态：已实现
 
 一卷写完时要解决的是「写到第五、六卷，前面的事要么丢了、要么把上下文撑爆」。
 收卷把这一卷整理进世界书，分五项各管一件事（`volume-close.js` 开头注释）：
@@ -208,6 +208,16 @@ openNextVolume → openVolumeChat({ first: false })
 - `endingOf` 要按字符截（`tests/volume-close.test.js`「按字符而不是 UTF-16 码元截」）。
 - 开下一卷的 `previousEnding` 必须在 `doNewChat()` 之前取；改名 `nameCurrentChat` 必须最后做（对话 id 会变）。
 - `parseClose` 的行首优先规则在 `endmark.js`，改它会影响收卷、定稿、整理定案等所有按标记拆的地方。
+
+### 关掉弹窗不丢结果（1.33.0）
+
+`kind: 'closing'`，用 `dialog-results.js` 的 `createKeeper`，通用约定见 `doc/architecture/panel_ui.md`「弹窗约定」。
+
+- 预览只由 `render(made, book, candidates)` 画：刚生成的和恢复的走同一段，改解析或合并只改这里。
+- `made` 里有三份回复（或各自的报错）、卷号、摘要、`basis`（定稿到第几章 + 摘要指纹）、各项旧内容的指纹 `keys`、退役条目原文的指纹 `retireKeys`。
+- 恢复时某项旧内容变过：重新合并、**不套回手改**（手改是在旧底子上做的，套回去会盖掉后来的修改），并提醒核对。
+- 三个请求全失败不存；整理那份失败而之前存着成功的，留着之前那份。
+- `keeper.drop()` 必须在写完世界书之后、`writeVolume` 之前：跟着那次保存一起落盘；写世界书失败时结果还在。
 
 ## 相关单测
 

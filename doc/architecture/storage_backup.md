@@ -1,6 +1,6 @@
 # 数据存放、快照、撤销记录与整本备份
 
-> 类别：architecture · 更新：2026-12-22 · 状态：已实现
+> 类别：architecture · 更新：2026-12-28 · 状态：已实现
 
 一本书的状态散在酒馆的好几个地方：世界书（设定、剧情状态、总纲……）、各个对话（正文、大纲、进度、撤销记录）、
 全局设置（重写合并记录），续写和原作加料的原文还在浏览器 IndexedDB 里。改功能时最容易出的事，是把新数据放进了一个
@@ -17,7 +17,7 @@
 | `history.js` | 纯逻辑：定稿日志 `journalRecord` / `planUndo` / `applyUndo` / `legacyRange`；快照命名 `snapshotName` / `volumeEndLabel`、信息条目 `withSnapshotInfo` / `snapshotInfo` / `stripSnapshotInfo`；合并作废 `supersededBy` |
 | `backup-data.js` | 纯逻辑：备份包格式 `BACKUP_FORMAT` / `BACKUP_VERSION`、`buildBackup`、`parseBackup`、`relatedBookNames`、`relatedChats`、`restoreConflicts` |
 | `backup.js` | 「备份与恢复」弹窗、`exportBook`、`restoreBook` |
-| `finalize-draft.js` / `autopilot-logic.js` | 另外两个对话元数据键：定稿草稿、自动写作运行记录 |
+| `finalize-draft.js` / `autopilot-logic.js` / `dialog-results.js` | 另外三个对话元数据键：定稿草稿、自动写作运行记录、弹窗生成结果 |
 
 ## 数据存在哪里
 
@@ -29,6 +29,7 @@
 | 对话 `chat_metadata.world_info` | `METADATA_KEY` | 对话绑定的世界书名 | 带（随对话） |
 | 对话 `chat_metadata.novel_writing_workflow` | `VOLUME_KEY` | 卷数据：大纲 `cards`、进度、摘要 `summaries`、`stateHistory`、`journal`、讨论对话的 `draft` / `newBook` / `fromBook` / `continuation` / `borrowed`、重写 `rewrite`、`epoch`、字数校准 `lengthCalibration` 等（字段全集见 `emptyVolume`） | 带 |
 | 对话 `chat_metadata.novel_writing_workflow_finalize_draft` | `DRAFT_KEY` | 定稿弹窗生成结果，关弹窗再开不用重新请求 | 带 |
+| 对话 `chat_metadata.novel_writing_workflow_results` | `RESULTS_KEY` | 其余调模型的弹窗的生成结果，每个弹窗一项，写回后清掉（1.33.0，`dialog-results.js`，见 `doc/architecture/panel_ui.md`「弹窗约定」） | 带 |
 | 对话 `chat_metadata.novel_writing_workflow_autopilot` | `RUN_KEY` | 自动写本卷的运行记录（断线后接着跑） | 带 |
 | 消息 `extra.novel_discarded` | `DISCARDED_FLAG` | 不建分支回退时作废的旧章，导出、查原文、攒章定稿都跳过 | 带 |
 | `extension_settings.novelWritingWorkflow.books[书名]` | `bookRegistry` | 重写合并记录 `{ epoch, merges: [{ epoch, from, to, at }] }`；1.26.0 起多一个 `voice`：文风的 `{ baseline 第一次校准时的统计, reference 最近插入的参照书统计, hinted 提醒过校准 }`（`saveVoiceRecord` 浅合并写） | 带（`registry`） |
