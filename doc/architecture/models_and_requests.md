@@ -44,7 +44,7 @@
       request(...)：backgroundStream 开着先走流式，不成改用非流式（见「流式接收」）
         route.profileId 为空 → 流式 streamCurrentConnection（st-api.js）
                              → 非流式 context.generateRaw({ prompt: messages, responseLength: route.maxTokens, trimNames: false })
-        否则             → service.constructPrompt(messages, id) → service.sendRequest(id, prompt, maxTokens, { includePreset: true, includeInstruct: true, signal, stream })
+        否则             → service.constructPrompt(messages, id)（1.14 没有这个函数，直接传 messages） → service.sendRequest(id, prompt, maxTokens, { includePreset: true, includeInstruct: true, signal, stream })
         流式结果由 readStream 收完，每段回调 onProgress
         每次请求后 recordTask（成功 / 失败都记，中止不记）
         回空重发 EMPTY_RETRIES 次；自动重发都回调 onResend(说明)

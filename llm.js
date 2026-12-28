@@ -177,7 +177,9 @@ export async function runTask(context, taskId, { system, user, format, json = fa
     if (!profile) throw new Error('这一步指定的连接配置已被删除，请在弹窗的「模型」一行里重选。');
     const service = context.ConnectionManagerRequestService;
     const send = async (stream, own) => {
-        const prompt = service.constructPrompt(messages, profile.id);
+        // 1.14 没有 constructPrompt：那时排版在 sendRequest 里面做，消息数组直接交给它就行。
+        // 新版拆成了两步，文本补全接口得先排好版再发，所以有这个函数时必须先调
+        const prompt = typeof service.constructPrompt === 'function' ? service.constructPrompt(messages, profile.id) : messages;
         return service.sendRequest(profile.id, prompt, route.maxTokens, { includePreset: true, includeInstruct: true, signal: own, stream });
     };
     const raw = await request({

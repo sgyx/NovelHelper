@@ -43,6 +43,23 @@ test('默认用流式，取最后一段的全文，每收到一段回调一次',
     assert.equal(progress, 4);
 });
 
+test('老酒馆没有 constructPrompt：消息数组原样交给 sendRequest，流式和非流式都能发', async () => {
+    for (const settings of [{}, { backgroundStream: false }]) {
+        const context = profileContext([settings.backgroundStream === false ? '总体判断：可以定稿' : chunks('总体判断：可以定稿')], settings);
+        const service = context.ConnectionManagerRequestService;
+        delete service.constructPrompt;
+        const send = service.sendRequest;
+        let sent = null;
+        service.sendRequest = (id, prompt, ...rest) => {
+            sent = prompt;
+            return send(id, prompt, ...rest);
+        };
+        assert.equal(await runTask(context, 'review', task), '总体判断：可以定稿');
+        assert.ok(Array.isArray(sent));
+        assert.ok(sent.some(message => message.role === 'user' && message.content.includes('正文')));
+    }
+});
+
 test('选了非流式就不用流式', async () => {
     const context = profileContext(['总体判断：可以定稿'], { backgroundStream: false });
     await runTask(context, 'review', task);
