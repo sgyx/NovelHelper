@@ -2,7 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     emptyRun, readRun, appendLog, parseVerdict, dropEchoLines, hasIssues, retryDelay, VERDICT_LABELS,
-    textKey, reviewFits, revisedFits, pendingStillOurs, sentKey,
+    textKey, reviewFits, revisedFits, pendingStillOurs, sentKey, streamBreakReason, classifyError,
 } from '../autopilot-logic.js';
 
 describe('readRun', () => {
@@ -26,6 +26,28 @@ describe('readRun', () => {
         assert.equal(run.log.length, 300);
         assert.deepEqual(run.log[0], { i: 50 });
         assert.deepEqual(run.lastStop, { reason: '出错' });
+    });
+});
+
+describe('streamBreakReason', () => {
+    const named = (name, message) => Object.assign(new Error(message), { name });
+
+    test('认得准的几种说人话，原文都附上', () => {
+        assert.match(streamBreakReason(new SyntaxError('Unexpected token')), /不是酒馆认得的格式（SyntaxError: Unexpected token）/);
+        assert.match(streamBreakReason(new TypeError("Cannot read properties of undefined (reading 'mes')")), /重新加载了对话/);
+        assert.match(streamBreakReason(new TypeError("undefined is not an object (evaluating 'chat[messageId].mes')")), /重新加载了对话/);
+        assert.match(streamBreakReason(new TypeError('network error')), /连接断了/);
+        assert.match(streamBreakReason(named('AbortError', 'signal is aborted')), /取消了/);
+    });
+
+    test('认不出的只给原文，不猜；没拿到错误也说明白', () => {
+        assert.equal(streamBreakReason(new Error('奇怪的错')), '流式输出中途断了（Error: 奇怪的错）');
+        assert.match(streamBreakReason(null), /没有给出原因/);
+    });
+
+    test('断线照常重试；数据流里夹带的 key 无效能认出来', () => {
+        assert.equal(classifyError(streamBreakReason(new TypeError('network error'))).kind, 'retry');
+        assert.equal(classifyError(streamBreakReason(new SyntaxError('Unexpected token, "invalid api key" is not valid JSON'))).kind, 'fatal');
     });
 });
 
@@ -95,7 +117,7 @@ describe('retryDelay', () => {
 });
 
 describe('报错分类（Gemini 为主）', async () => {
-    const { classifyError, retryAfterSeconds, quotaDelay, clampMaxErrors, MAX_ERRORS } = await import('../autopilot-logic.js');
+    const { retryAfterSeconds, quotaDelay, clampMaxErrors, MAX_ERRORS } = await import('../autopilot-logic.js');
     const kind = text => classifyError(text).kind;
 
     test('重试没用的：key、地区、模型名、太长、提示词被拦、参数、每日额度、中转站令牌', () => {

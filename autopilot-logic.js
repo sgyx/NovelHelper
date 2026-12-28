@@ -240,6 +240,22 @@ const ERROR_RULES = [
     { kind: 'retry', label: '输出被过滤', re: /Candidate text empty|finishReason|\bSAFETY\b|RECITATION/i, advice: '' },
 ];
 
+/**
+ * 流式写到一半断了，为什么断：酒馆把这个错误吞掉，只打印到控制台，手机上根本看不到，所以由插件写进运行记录。
+ * 只翻译认得准的几种，原文一律附上：接口在数据流里夹带的报错会出现在原文里，classifyError 靠它认出 key 无效、限流。
+ */
+export function streamBreakReason(error) {
+    const text = [error?.name, error?.message].filter(Boolean).join(': ');
+    if (!text) return '流式输出中途断了，酒馆没有给出原因';
+    let why = '';
+    if (error.name === 'SyntaxError') why = '接口发来的一段数据不是酒馆认得的格式';
+    // 酒馆往 chat[messageId] 里写字时那条消息已经没了：Chrome / Firefox 和 Safari 的说法不同
+    else if (error.name === 'TypeError' && /reading '(?:mes|extra|swipes)'|chat\[messageId\]/.test(text)) why = '正在写的那条消息不见了，多半是别的扩展或操作在这时重新加载了对话';
+    else if (error.name === 'AbortError') why = '请求被别的扩展或酒馆自己取消了';
+    else if (/network|failed to fetch|load failed|connection/i.test(text)) why = '浏览器和酒馆服务器之间的连接断了';
+    return `流式输出中途断了${why ? `，${why}` : ''}（${text}）`;
+}
+
 export function classifyError(text) {
     const value = String(text ?? '');
     for (const rule of ERROR_RULES) {

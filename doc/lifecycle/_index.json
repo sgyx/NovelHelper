@@ -31,7 +31,7 @@
       "keywords": [
         "autopilot.js", "autopilot-logic.js", "createAutopilot", "showAutopilotDialog", "step", "loop", "sendAndCheck",
         "checkReply", "recoverPending", "writeStep", "reviewStep", "finalizeStep", "finalizeWaiting", "markWrittenStep", "markStep",
-        "RetryableError", "modelError", "captureToasts", "classifyError", "ERROR_RULES", "retryDelay", "quotaDelay",
+        "RetryableError", "modelError", "captureToasts", "captureConsoleError", "streamBreakReason", "classifyError", "ERROR_RULES", "retryDelay", "quotaDelay",
         "retryAfterSeconds", "clampMaxErrors", "RUN_KEY", "readRun", "emptyRun", "textKey", "reviewFits", "revisedFits",
         "pendingStillOurs", "sentKey", "parseVerdict", "hasIssues", "looksLikeReview", "dropEchoLines", "appendReviewLog",
         "MAX_ERRORS", "MAX_ERRORS_RANGE", "QUOTA_STRIKES", "MIN_REPLY_CHARS", "REVIEW_LOG_LIMIT", "autopilotBusy",

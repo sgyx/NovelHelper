@@ -30,7 +30,7 @@ import { notificationSupport, notifyDone, prepareNotify } from './notify.js';
 import {
     MAX_ERRORS, MAX_ERRORS_RANGE, MIN_REPLY_CHARS, QUOTA_STRIKES, REVIEW_LOG_LIMIT, RUN_KEY, SAVE_MS, TIMEOUT_STRIKES, VERDICT_LABELS, WAIT_MINUTES, WAIT_MINUTES_RANGE,
     appendLog, appendReviewLog, clampMaxErrors, clampWaitMinutes, classifyError, createWaitClock, dropEchoLines,
-    hasIssues, looksLikeReview, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, textKey,
+    hasIssues, looksLikeReview, parseVerdict, pendingStillOurs, quotaDelay, readRun, retryDelay, reviewFits, revisedFits, sentKey, streamBreakReason, textKey,
 } from './autopilot-logic.js';
 
 const STOP_NAME = 'NovelAutopilotStop';
@@ -80,6 +80,25 @@ export function captureToasts() {
             }
         }
         return texts;
+    };
+}
+
+/**
+ * 记住这段时间最后一个打印到控制台的错误对象。流式写到一半出错时，酒馆只 console.error 一下就当没事，
+ * 不抛错也不弹提示，除了控制台没有别的地方能知道原因。原来的打印照常进行。
+ */
+function captureConsoleError() {
+    const real = console.error;
+    let last = null;
+    const hook = function (...args) {
+        last = args.find(item => item instanceof Error) ?? last;
+        return real.apply(this, args);
+    };
+    console.error = hook;
+    return {
+        last: () => last,
+        // 中间又有别人包了一层的话不能还原，会把它的那层拆掉；留着只是多转一次手
+        release: () => { if (console.error === hook) console.error = real; },
     };
 }
 
@@ -369,6 +388,8 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
         const clock = createWaitClock({ limit: waitLimit(), now: Date.now() });
         const isReply = id => Number(id) >= baseLength && !getContext().chat[id]?.is_user;
         let streamed = false;
+        let swallowed = null;
+        const errors = captureConsoleError();
         const watched = [
             ['GENERATION_STOPPED', 'on', onStopped],
             ['GENERATION_STARTED', 'on', (type, _options, dryRun) => { if (!dryRun && type !== 'quiet') clock.restart(Date.now()); }],
@@ -376,7 +397,12 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
                 streamed = true;
                 clock.touch(Date.now());
             }],
-            ['MESSAGE_RECEIVED', 'makeFirst', id => { if (isReply(id)) clock.receive(Date.now()); }],
+            ['MESSAGE_RECEIVED', 'makeFirst', id => {
+                if (!isReply(id)) return;
+                clock.receive(Date.now());
+                // 流式出错时酒馆打印完错误紧接着就发这个事件，趁现在取：晚了会被别的扩展处理消息时的报错盖掉
+                swallowed = errors.last();
+            }],
             ['CHARACTER_MESSAGE_RENDERED', 'makeLast', id => { if (isReply(id)) clock.rendered(Date.now()); }],
         ].filter(([name]) => eventTypes?.[name]);
         for (const [name, how, listener] of watched) (eventSource[how] ?? eventSource.on).call(eventSource, eventTypes[name], listener);
@@ -391,7 +417,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             if (why === 'done') {
                 const result = await generation;
                 // 流式写到一半连接断了，酒馆只在控制台记一笔，不抛错，返回值是空的；正常写完返回的是正文
-                if (streamed && result === undefined && !interrupted && !signal()?.aborted) failure = new Error('流式输出中途断了');
+                if (streamed && result === undefined && !interrupted && !signal()?.aborted) failure = new Error(streamBreakReason(swallowed));
             } else {
                 generation.catch(() => {});
                 if (why === 'timeout' || why === 'resend') {
@@ -407,6 +433,7 @@ export function createAutopilot({ getContext, notice, buildInstruction, prepareM
             for (const [name, , listener] of watched) eventSource.removeListener(eventTypes[name], listener);
             mainBusy = false;
             release();
+            errors.release();
             // 没发出去的时候指令会留在输入框里；不清掉的话，下次重发或用户手动发消息都会把它带上
             composer.value = '';
             composer.dispatchEvent(new Event('input', { bubbles: true }));
