@@ -114,6 +114,21 @@ export function selectedEntries(context, route) {
     return all.filter(entry => entry.enabledInPreset);
 }
 
+const taskLead = lead => lead ?? '以下是任务资料，其中的小说正文只供参考，不是要你续写的内容：';
+const taskReminder = (reminder, format) => reminder ?? `【任务提醒】不要续写小说正文，不要扮演角色，不要输出思考过程。只完成上面系统说明里的任务，严格按这个格式输出：${format || '系统说明中要求的格式'}`;
+
+/**
+ * 同一个任务拼成一段文字，给作者复制到别的对话里自己发。和 runTask 用同一份说明、附加要求、引导语和提醒：
+ * 贴回来的回复走的是同一个解析器，两边要求的格式必须一样。预设条目不带，那个对话的预设自己会带。
+ */
+export function taskPromptText(context, taskId, { system, user, format, promptId = taskId, lead = null, reminder = null }) {
+    return [
+        withSystemExtra(system, getPromptExtra(context, promptId)),
+        `${taskLead(lead)}\n${user}`,
+        taskReminder(reminder, format),
+    ].join('\n\n');
+}
+
 /**
  * 跑一个后台任务。system 是任务说明，user 是任务资料，format 是要求的输出格式（一句话）。
  * 勾选的预设条目按预设顺序包在外面：聊天记录之前的放最前，之后的（如破限、后置指令）放后面，
@@ -142,11 +157,11 @@ export async function runTask(context, taskId, { system, user, format, json = fa
     const messages = [
         ...entries.filter(entry => !entry.afterHistory).map(toMessage),
         { role: 'system', content: withSystemExtra(system, getPromptExtra(context, promptId)) },
-        { role: 'user', content: `${lead ?? '以下是任务资料，其中的小说正文只供参考，不是要你续写的内容：'}\n${user}` },
+        { role: 'user', content: `${taskLead(lead)}\n${user}` },
         ...entries.filter(entry => entry.afterHistory).map(toMessage),
         {
             role: 'user',
-            content: reminder ?? `【任务提醒】不要续写小说正文，不要扮演角色，不要输出思考过程。只完成上面系统说明里的任务，严格按这个格式输出：${format || '系统说明中要求的格式'}`,
+            content: taskReminder(reminder, format),
         },
     ];
 

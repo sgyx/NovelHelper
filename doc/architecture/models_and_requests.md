@@ -1,6 +1,6 @@
 # 模型选择与后台请求
 
-> 类别：architecture · 更新：2026-12-22 · 状态：已实现
+> 类别：architecture · 更新：2026-12-29 · 状态：已实现
 
 插件的模型请求分两类：**正文**（开卷排纲、写本章、按审稿意见修改、压缩扩写）在聊天里生成，走酒馆自己的
 生成流程，插件只负责把指令插进输入框、必要时先切连接；**后台任务**（整理定案、生成条目、定稿、审稿、收卷……）
@@ -11,7 +11,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `llm.js` | 后台任务唯一入口 `runTask`；`presetEntriesFor` / `selectedEntries`；流式接收 `readStream`；重发 `request`（`EMPTY_RETRIES`）；中止 `ABORT_NAME`；正文切连接 `switchMainProfile` |
+| `llm.js` | 后台任务唯一入口 `runTask`；给作者复制用的 `taskPromptText`；`presetEntriesFor` / `selectedEntries`；流式接收 `readStream`；重发 `request`（`EMPTY_RETRIES`）；中止 `ABORT_NAME`；正文切连接 `switchMainProfile` |
 | `st-api.js` | `streamCurrentConnection`：跟随当前连接时怎么发流式 |
 | `settings.js` | 任务表 `TASKS`、流式开关 `backgroundStream`、路由 `getRoute` / `saveRoute`、篇幅 `LIMITS` / `getLimit` |
 | `route-picker.js` | 弹窗里的「模型」一行 `buildRoutePicker`；状态区「正文模型」`describeMainModel` |
@@ -108,6 +108,8 @@
 
 写作预设的后置条目多是「输出正文」一类指令，模型最听最后一条；资料里又是大段小说正文，不加提醒模型很容易接着写小说。
 所以提醒排在**所有预设条目之后**。要写正文的后台任务得通过 `lead` / `reminder` 换掉默认的两句，否则模型在「写」和「不要写」之间摇摆。目前没有调用方传这两个参数（用过的原作加料 1.21.0 删掉了），接口留着给重做的加料用。
+
+`taskPromptText`（1.34.0）把同一个任务拼成一段文字，给「新建小说世界书」的「复制提示词」用，和 `runTask` 共用引导语（`taskLead`）和提醒（`taskReminder`），见 `doc/book/newbook.md`。
 
 ### 流式接收（1.30.0）
 

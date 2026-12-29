@@ -3,6 +3,8 @@
 // 存什么：书名、整理好的定案资料和没定论的事项（导入底稿的对话不存这两项，大纲存在 draft.revised，见 draft.js），
 // 以及第二步生成的条目（build：按哪份资料生成的 source、条目 specs 含作者改过的内容、导入底稿时的逐节去处 map）。
 //
+// copied：点「复制提示词」时那份资料的指纹。拿去别的对话生成要先关掉弹窗，回来贴回复时靠它认出资料中途改过。
+//
 // 什么时候作废、什么时候删：
 // - 条目只对生成它的那份资料有效：资料改了（手改、重新整理、第一步又落了一次修改）就不再恢复，存的时候顺手丢掉；
 // - 「创建并绑定」成功后整个删掉：内容都进了世界书，对话绑定后这个弹窗也打不开了，留着只是让对话文件变大；
@@ -67,6 +69,7 @@ export function readNewBook(saved) {
             keep: build.keep && typeof build.keep === 'object' && Number.isInteger(build.keep.chapter) ? build.keep : null,
             at: Number(build.at) || 0,
         } : null,
+        copied: typeof value.copied === 'string' ? value.copied : '',
     };
 }
 
@@ -75,6 +78,18 @@ export function buildFor(state, source) {
     const build = state?.build;
     if (!build || !build.specs.length) return null;
     return build.sourceHash === sourceKey(source) ? build : null;
+}
+
+/**
+ * 贴回来的回复，是不是按框里现在这份资料生成的。返回 { error, note }：
+ * 导入的底稿对不上就拦（error）：回复里只有节号，底稿改过分节就错位，内容会归到别的节去，还看不出来；
+ * 普通定案对不上只提醒（note）：条目正文都在回复里，用不用作者自己定。没点过「复制提示词」（copied 为空）的无从判断，不提。
+ */
+export function pastedMismatch(copied, source, { draft = false } = {}) {
+    if (!copied || copied === sourceKey(source)) return { error: '', note: '' };
+    return draft
+        ? { error: '复制提示词之后，大纲框里的内容改过，这份回复里的节号对不上了。请重新复制提示词生成一次，或者把大纲改回去。', note: '' }
+        : { error: '', note: '复制提示词之后定案资料改过，这些条目是按改之前的资料生成的，请核对。' };
 }
 
 /**

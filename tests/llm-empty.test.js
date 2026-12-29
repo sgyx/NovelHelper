@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SETTINGS_KEY } from '../settings.js';
-import { EMPTY_REPLY, EMPTY_RETRIES, emptyBodyMessage, runTask } from '../llm.js';
+import { EMPTY_REPLY, EMPTY_RETRIES, emptyBodyMessage, runTask, taskPromptText } from '../llm.js';
 import { classifyError, looksLikeReview } from '../autopilot-logic.js';
 import { isTooLongError } from '../chunking.js';
 
@@ -102,4 +102,13 @@ test('三种报错在自动写本卷里都算可重试，补档也不当成请�
         assert.equal(classifyError(message).label, '', reason);
         assert.equal(isTooLongError(message), false, reason);
     }
+});
+
+test('复制到别的对话用的提示词和后台请求发的是同一份', async () => {
+    const context = fakeContext(['第一条意见']);
+    context.extensionSettings[SETTINGS_KEY].promptExtras = { review: '多看人物' };
+    await runTask(context, 'review', task);
+    const sent = context.sent[0].prompt.map(message => message.content).join('\n\n');
+    assert.equal(taskPromptText(context, 'review', task), sent);
+    assert.match(sent, /多看人物/);
 });

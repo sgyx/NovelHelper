@@ -13,13 +13,13 @@ import {
     SECRET_BATCH, SECRET_SPLIT_INSTRUCTIONS, WB_BUILD_NOTE, WB_DIGEST_NOTE, applySecretSplits, buildCopy, insertSecrets, parseSecretSplit, readFromBook, secretCandidates,
 } from './wb-check.js';
 import { THREADS_TITLE } from './threads.js';
-import { findProfile, runTask } from './llm.js';
+import { findProfile, runTask, taskPromptText } from './llm.js';
 import { getRoute } from './settings.js';
 import { buildRoutePicker } from './route-picker.js';
 import { rawOutputBox } from './raw-output.js';
 import { VOLUME_KEY, readVolume, writeVolume } from './volume.js';
-import { buildFor, digestStatus as savedDigestStatus, discussionCount, packRevision, readNewBook, sourceKey } from './newbook-state.js';
-import { messageText } from './textfilter.js';
+import { buildFor, digestStatus as savedDigestStatus, discussionCount, packRevision, pastedMismatch, readNewBook, sourceKey } from './newbook-state.js';
+import { filterOutput, messageText } from './textfilter.js';
 import { diffSentences } from './lore.js';
 import {
     DESTINATIONS, DRAFT_BUILD_INSTRUCTIONS, DRAFT_REVISE_AGAIN_NOTE, DRAFT_REVISE_INSTRUCTIONS, assembleOutline, draftForModel, joinDraft, mergeDraft, parseDraftMap, readJson, readRevision,
@@ -81,7 +81,17 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             <h4>第二步：生成条目</h4>
             <div class="novel-workflow-actions">
                 <button data-build type="button" class="menu_button">生成条目</button>
+                <button data-copy-prompt type="button" class="menu_button">复制提示词</button>
             </div>
+            <details data-manual><summary>粘贴模型的回复（在别的对话里生成时用）</summary>
+                <p class="novel-workflow-hint">点「复制提示词」，新开一个对话贴进去发送，等模型回复完，点那条回复的「复制」按钮，再回到现在这个对话、打开这个弹窗贴到下面。回复长度按酒馆的「最大回复长度」算，条目多时先调大。</p>
+                <textarea data-prompt class="text_pole" rows="6" readonly hidden></textarea>
+                <textarea data-reply class="text_pole" rows="6" placeholder="把模型的整条回复贴到这里"></textarea>
+                <div class="novel-workflow-actions">
+                    <button data-read-reply type="button" class="menu_button">读取回复</button>
+                    <span data-manual-status role="status" aria-live="polite"></span>
+                </div>
+            </details>
             <div data-map class="novel-workflow-draft-map" hidden></div>
             <div data-secrets class="novel-workflow-section" hidden></div>
             <div data-book-preview class="novel-workflow-book-preview"></div>
@@ -98,6 +108,11 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     const digest = $('[data-digest]');
     const digestStatus = $('[data-digest-status]');
     const build = $('[data-build]');
+    const copyPrompt = $('[data-copy-prompt]');
+    const manual = $('[data-manual]');
+    const reply = $('[data-reply]');
+    const readReply = $('[data-read-reply]');
+    const manualStatus = $('[data-manual-status]');
     const create = $('[data-create]');
     const first = $('[data-first]');
     const preview = $('[data-book-preview]');
@@ -192,7 +207,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     function refresh() {
         picker.refresh();
         const locked = busy || Boolean(savedName);
-        build.disabled = name.disabled = material.disabled = locked;
+        build.disabled = copyPrompt.disabled = reply.disabled = readReply.disabled = name.disabled = material.disabled = locked;
         for (const button of root.querySelectorAll('[data-secrets] button')) button.disabled = locked;
         digest.disabled = locked || !transcript.count;
         create.disabled = busy || (!savedName && !rows.some(row => row.field.value.trim()));
@@ -281,7 +296,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         clearTimeout(saveTimer);
         saveTimer = setTimeout(() => void saveState(), SAVE_DELAY);
     }
-    /** revision：第一步落修改的结果（导入底稿）；digest：整理定案的结果（普通开书）；build：刚生成的条目 */
+    /** revision：第一步落修改的结果（导入底稿）；digest：整理定案的结果（普通开书）；build：刚生成的条目；copied：复制提示词时资料的指纹 */
     async function saveState(changes = {}) {
         clearTimeout(saveTimer);
         saveTimer = null;
@@ -293,7 +308,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         });
         await saveRunning;
     }
-    async function writeState({ revision, digest: digested, build: built }) {
+    async function writeState({ revision, digest: digested, build: built, copied }) {
         const context = getContext();
         try {
             assertWritingChat(chat, context);
@@ -328,6 +343,7 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
                 open: draft ? '' : digested?.open ?? previous.open,
                 count: draft ? 0 : digested?.count ?? previous.count,
                 build: kept,
+                copied: copied ?? previous.copied,
             };
             const empty = !state.name && !state.material.trim() && !state.build;
             next.newBook = empty ? null : state;
@@ -451,21 +467,18 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         }
     }
 
-    /** 导入底稿的第二步：模型给每节的去处和要重新组织的部分，总纲用原文拼 */
-    async function buildFromDraft(requestedName, source) {
-        const context = getContext();
-        assertWritingChat(chat, context);
-        status.textContent = `正在用${routeLabel(context, 'buildBook')}按节归位、生成条目…`;
-        const { sections } = splitDraft(source);
+    // 第二步拆成「拼请求」和「读回复」两半：弹窗自己发请求、作者拿到别的对话里生成再贴回来，用的是同一份提示词和同一个解析
+    /** 导入底稿：模型给每节的去处和要重新组织的部分，总纲用原文拼 */
+    function draftRequest(requestedName, source) {
         const adapt = Boolean(draft.adapt);
-        const generated = await runTask(context, 'buildBook', {
+        return {
             system: adapt ? `${DRAFT_BUILD_INSTRUCTIONS}\n${ADAPT_BUILD_NOTE}` : DRAFT_BUILD_INSTRUCTIONS,
-            user: JSON.stringify({ 书名: requestedName, 大纲: draftForModel(sections) }),
-            json: true,
+            user: JSON.stringify({ 书名: requestedName, 大纲: draftForModel(splitDraft(source).sections) }),
             format: `只输出一个 JSON 对象：{"map":[…],"settings":{…},"foundation":"","lore":[…],"threads":[…],"secrets":[…]${adapt ? ',"keep":null' : ''}}，不要任何其他文字。`,
-            onRaw: bookRaw.capture(),
-        });
-        assertWritingChat(chat, getContext());
+        };
+    }
+    function readDraftReply(generated, source) {
+        const { sections } = splitDraft(source);
         const data = readJson(generated);
         const map = parseDraftMap(data.map, sections);
         const outline = assembleOutline(sections, map, data.secrets);
@@ -476,49 +489,81 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
             outline,
             threads: data.threads,
         }));
-        if (specs.skipped) status.dataset.skipped = specs.skipped;
+        const skipped = specs.skipped ?? 0;
         // 改写原作、讨论里定了保留原作前面一段：建前情提要和剧情状态，建书后「开第一卷」从保留部分之后接着写（见 adapt.js）
-        lastKeep = adapt ? parseAdaptKeep(data.keep) : null;
-        if (lastKeep) {
+        const keep = draft.adapt ? parseAdaptKeep(data.keep) : null;
+        if (keep) {
             specs.push(
-                { title: RECAP_TITLE, content: lastKeep.recap, keys: [], constant: true },
-                { title: STATE_TITLE, content: lastKeep.state ? `${STATE_TITLE}｜截至原作${lastKeep.through}\n${lastKeep.state}` : '', keys: [], constant: true },
+                { title: RECAP_TITLE, content: keep.recap, keys: [], constant: true },
+                { title: STATE_TITLE, content: keep.state ? `${STATE_TITLE}｜截至原作${keep.through}\n${keep.state}` : '', keys: [], constant: true },
             );
         }
-        renderMap(sections, map);
-        lastMap = [...map.entries()];
-        return specs;
+        return { specs, skipped, dropped: 0, keep, sections, map };
     }
     // 导入底稿时的逐节去处，跟条目一起存，重开弹窗时还能看到每一节放到了哪里
     let lastMap = null;
     // 改写原作：讨论里定的「原作保留到哪一章」，跟条目一起存；null = 从头改写
     let lastKeep = null;
 
-    build.addEventListener('click', async () => {
+    /** 普通开书、借设定、用现成世界书 */
+    async function materialRequest(requestedName, source) {
+        return {
+            system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : fromBook ? `${BUILD_BOOK_INSTRUCTIONS}\n${WB_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
+            user: JSON.stringify(fromBook ? { 书名: requestedName, 定案资料: source, 已有条目: await existingTitles() } : { 书名: requestedName, 定案资料: source }),
+            format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
+        };
+    }
+    async function readMaterialReply(generated) {
+        const proposed = proposedEntries(generated);
+        const { kept: specs, dropped } = fromBook ? supplementSpecs(proposed, await existingTitles()) : { kept: proposed, dropped: 0 };
+        // 借设定时勾了「带上原作文风」：和续写一样加一条常驻的文风样本，清空就跳过
+        if (borrowed?.styleSample) {
+            specs.push({ title: STYLE_TITLE, keys: [], constant: true, content: `文风要点：${borrowed.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${borrowed.styleSample}` });
+        }
+        // 跳过的坏条目要让作者知道，不然少了人物也看不出来
+        return { specs, skipped: proposed.skipped ?? 0, dropped, keep: null, sections: null, map: null };
+    }
+
+    const buildRequest = (requestedName, source) => (draft ? draftRequest(requestedName, source) : materialRequest(requestedName, source));
+    const readBuildReply = (generated, source) => (draft ? readDraftReply(generated, source) : readMaterialReply(generated));
+
+    /** 把读出来的条目放进弹窗并存进对话。note：接在「已生成 N 条」后面的提醒 */
+    async function showBuilt({ specs, skipped, dropped, keep, sections, map }, source, note = '') {
+        clearPreview();
+        lastKeep = keep;
+        lastMap = map ? [...map.entries()] : null;
+        if (map) renderMap(sections, map);
+        renderRows(specs);
+        renderSecrets();
+        status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${note}${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}${skipped ? `有 ${skipped} 条人物或设定缺标题或正文，已跳过，需要的话重新生成或在世界书里补。` : ''}`;
+        await saveState({ build: { sourceHash: sourceKey(source), specs: currentSpecs(), map: lastMap, keep: lastKeep, at: Date.now() } });
+    }
+
+    /** 书名和资料都填了才能往下走；没填时在 line 里提示 */
+    function buildInput(line) {
         const requestedName = name.value.trim();
         const source = material.value.trim();
-        if (!requestedName || !source) {
-            status.textContent = '请填写书名和定案资料。';
-            return;
-        }
+        if (requestedName && source) return { requestedName, source };
+        line.textContent = `请填写书名和${draft ? '大纲' : '定案资料'}。`;
+        return null;
+    }
+
+    build.addEventListener('click', async () => {
+        const input = buildInput(status);
+        if (!input) return;
+        const { requestedName, source } = input;
         clearPreview();
-        delete status.dataset.skipped;
         bookRaw.clear();
+        manualStatus.textContent = '';
         busy = true;
         refresh();
         try {
             const context = getContext();
             assertWritingChat(chat, context);
-            lastMap = null;
-            const specs = draft ? await buildFromDraft(requestedName, source) : await buildFromMaterial(context, requestedName, source);
-            renderRows(specs);
-            renderSecrets();
-            const dropped = Number(status.dataset.dropped) || 0;
-            const skipped = Number(status.dataset.skipped) || 0;
-            delete status.dataset.dropped;
-            delete status.dataset.skipped;
-            status.textContent = `已生成 ${rows.length} 条。可修改正文，清空某条可以跳过它。${dropped ? `模型重写了 ${dropped} 条原书已有的条目，没有采用（原书条目原样复制）。` : ''}${skipped ? `有 ${skipped} 条人物或设定缺标题或正文，已跳过，需要的话重新生成或在世界书里补。` : ''}`;
-            await saveState({ build: { sourceHash: sourceKey(source), specs: currentSpecs(), map: lastMap, keep: lastKeep, at: Date.now() } });
+            status.textContent = `正在用${routeLabel(context, 'buildBook')}${draft ? '按节归位、生成条目' : '根据定案资料生成世界书条目'}…`;
+            const generated = await runTask(context, 'buildBook', { ...await buildRequest(requestedName, source), json: true, onRaw: bookRaw.capture() });
+            assertWritingChat(chat, getContext());
+            await showBuilt(await readBuildReply(generated, source), source);
         } catch (error) {
             status.textContent = bookRaw.hint(error.message || '世界书生成失败，请重试。');
         } finally {
@@ -527,26 +572,76 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         }
     });
 
-    async function buildFromMaterial(context, requestedName, source) {
-        status.textContent = `正在用${routeLabel(context, 'buildBook')}根据定案资料生成世界书条目…`;
-        const existing = fromBook ? await existingTitles() : [];
-        const generated = await runTask(context, 'buildBook', {
-            system: borrowed ? `${BUILD_BOOK_INSTRUCTIONS}\n${BORROW_BUILD_NOTE}` : fromBook ? `${BUILD_BOOK_INSTRUCTIONS}\n${WB_BUILD_NOTE}` : BUILD_BOOK_INSTRUCTIONS,
-            user: JSON.stringify(fromBook ? { 书名: requestedName, 定案资料: source, 已有条目: existing } : { 书名: requestedName, 定案资料: source }),
-            json: true,
-            format: '只输出一个 JSON 对象：{"settings":{"focus":"","pace":"","structure":"","plan":"","write":""},"foundation":"","lore":[{"title":"","keywords":[""],"content":""}],"outline":"","threads":[{"name":"","type":"","people":"","arc":"","status":""}]}，不要任何其他文字。',
-            onRaw: bookRaw.capture(),
-        });
-        assertWritingChat(chat, getContext());
-        const proposed = proposedEntries(generated);
-        // 跳过的坏条目要让作者知道，不然少了人物也看不出来
-        if (proposed.skipped) status.dataset.skipped = proposed.skipped;
-        const specs = fromBook ? supplementSpecs(proposed, existing) : proposed;
-        // 借设定时勾了「带上原作文风」：和续写一样加一条常驻的文风样本，清空就跳过
-        if (borrowed?.styleSample) {
-            specs.push({ title: STYLE_TITLE, keys: [], constant: true, content: `文风要点：${borrowed.style || '（模型没给，可自己补）'}\n\n原文节选（只用来模仿语感和节奏，不要照抄情节）：\n${borrowed.styleSample}` });
+    copyPrompt.addEventListener('click', async () => {
+        manual.open = true;
+        const input = buildInput(manualStatus);
+        if (!input) return;
+        busy = true;
+        refresh();
+        try {
+            const context = getContext();
+            assertWritingChat(chat, context);
+            const text = taskPromptText(context, 'buildBook', await buildRequest(input.requestedName, input.source));
+            const copied = await copyFrom($('[data-prompt]'), text);
+            // 接下来要关掉弹窗去别的对话：书名、资料和「复制的是哪一份」都得先存下
+            await saveState({ copied: sourceKey(input.source) });
+            manualStatus.textContent = copied
+                ? `已复制（约 ${charCount(text)} 字）。关掉弹窗，新开一个对话贴进去发送。`
+                : '浏览器不允许直接复制，已选中上面的文字，请手动复制。';
+        } catch (error) {
+            manualStatus.textContent = error.message || '复制失败，请重试。';
+        } finally {
+            busy = false;
+            refresh();
         }
-        return specs;
+    });
+
+    readReply.addEventListener('click', async () => {
+        const input = buildInput(manualStatus);
+        if (!input) return;
+        if (!reply.value.trim()) {
+            manualStatus.textContent = '先把模型的回复贴到上面。';
+            return;
+        }
+        busy = true;
+        refresh();
+        try {
+            const context = getContext();
+            assertWritingChat(chat, context);
+            const { error: mismatch, note } = pastedMismatch(readNewBook(readVolume(context).newBook).copied, input.source, { draft: Boolean(draft) });
+            if (mismatch) throw new Error(mismatch);
+            // 先读通了再换掉下面的条目：贴错了东西，之前生成好的还在
+            const built = await readBuildReply(filterOutput(context, reply.value, { json: true }), input.source);
+            bookRaw.clear();
+            await showBuilt(built, input.source, note);
+            reply.value = '';
+            manualStatus.textContent = '已读取，条目在下面。';
+        } catch (error) {
+            // 弹窗里的最大长度管不到别的对话，不能照搬那句「点开模型一行调大」
+            manualStatus.textContent = error?.truncated
+                ? '贴进来的回复不完整，写到一半就停了。先确认整条都复制到了；确实没写完的话，把酒馆的「最大回复长度」调大再生成一次。'
+                : error.message || '读取失败，请检查贴进来的内容。';
+        } finally {
+            busy = false;
+            refresh();
+        }
+    });
+
+    /** 复制到剪贴板，成功返回 true。云酒馆走 http 时没有 navigator.clipboard，退回选中复制；都不行就把文字留在框里让作者自己复制 */
+    async function copyFrom(area, text) {
+        area.hidden = true;
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch {
+            area.value = text;
+            area.hidden = false;
+            area.focus();
+            area.select();
+            const done = document.execCommand?.('copy') === true;
+            if (done) area.hidden = true;
+            return done;
+        }
     }
 
     // ───── 用现成世界书开书：只补缺的、秘密拆分 ─────
@@ -574,20 +669,19 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
     }
     /**
      * 模型照规则不该写已有的条目，写了也丢掉：原书条目原样复制，重写一遍会覆盖原书作者的设定。
-     * 体检时整理的写作要求、节奏并进本书设置（讨论里另定了的以讨论为准）。
+     * 体检时整理的写作要求、节奏并进本书设置（讨论里另定了的以讨论为准）。返回 { kept, dropped }。
      */
     function supplementSpecs(specs, existing) {
         const titles = new Set(existing);
         const kept = specs.filter(spec => spec.disable || spec.constant || spec.keys.includes(OUTLINE_KEY) || !titles.has(spec.title));
+        const dropped = specs.length - kept.length;
         const rules = kept.find(spec => spec.title === BOOK_RULES_TITLE);
         if (fromBook.style || fromBook.voice || fromBook.pace) {
             const value = mergeMigrated(rules ? parseRules(rules.content) : parseRules(''), fromBook);
             if (rules) rules.content = formatRules(value);
             else kept.push({ title: BOOK_RULES_TITLE, content: formatRules(value), keys: [], constant: false, disable: true });
         }
-        const dropped = specs.length - kept.length;
-        if (dropped) status.dataset.dropped = String(dropped);
-        return kept;
+        return { kept, dropped };
     }
 
     const secretsBox = $('[data-secrets]');
@@ -782,6 +876,12 @@ export async function showNewBookDialog({ getContext, notice, chat, latestReply,
         status.textContent = `已恢复上次生成的 ${rows.length} 条（改过的内容也在）。核对后点「创建并绑定」；资料改了的话重新生成。`;
     } else if (saved.build) {
         status.textContent = '上次生成的条目是按改之前的资料生成的，已作废，请重新生成。';
+    }
+
+    // 复制过提示词、还没有条目：多半是从别的对话生成完回来贴的，直接把贴的地方展开
+    if (!rows.length && saved.copied) {
+        manual.open = true;
+        manualStatus.textContent = '上次复制过提示词，生成好了就把回复贴到上面。';
     }
 
     refresh();

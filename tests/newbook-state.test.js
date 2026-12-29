@@ -1,13 +1,13 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFor, digestStatus, discussionCount, packRevision, readNewBook, sourceKey } from '../newbook-state.js';
+import { buildFor, digestStatus, discussionCount, packRevision, pastedMismatch, readNewBook, sourceKey } from '../newbook-state.js';
 import { discussionTranscript } from '../discussion.js';
 import { readRevision } from '../draft.js';
 
 describe('新建世界书弹窗的中间结果', () => {
     test('没存过、类型不对时给空值', () => {
-        assert.deepEqual(readNewBook(null), { split: null, name: '', material: '', open: '', count: 0, build: null });
-        assert.deepEqual(readNewBook({ name: 3, material: [], build: { source: '资料', specs: [] } }), { split: null, name: '', material: '', open: '', count: 0, build: null });
+        assert.deepEqual(readNewBook(null), { split: null, name: '', material: '', open: '', count: 0, build: null, copied: '' });
+        assert.deepEqual(readNewBook({ name: 3, material: [], build: { source: '资料', specs: [] } }), { split: null, name: '', material: '', open: '', count: 0, build: null, copied: '' });
     });
 
     test('条目里坏掉的项丢掉，缺的字段补上', () => {
@@ -20,6 +20,17 @@ describe('新建世界书弹窗的中间结果', () => {
         assert.ok(buildFor(state, '## 第一卷\n资料'));
         assert.equal(buildFor(state, '## 第一卷\n资料改过'), null);
         assert.equal(buildFor(readNewBook(null), '资料'), null);
+    });
+
+    test('贴回来的回复：资料中途改过，底稿拦下、普通定案只提醒', () => {
+        const { copied } = readNewBook({ copied: sourceKey('大纲') });
+        assert.deepEqual(pastedMismatch(copied, ' 大纲\n', { draft: true }), { error: '', note: '' });
+        assert.match(pastedMismatch(copied, '大纲改过', { draft: true }).error, /节号对不上/);
+        const plain = pastedMismatch(copied, '大纲改过');
+        assert.equal(plain.error, '');
+        assert.match(plain.note, /改之前的资料/);
+        // 没点过「复制提示词」（自己拼的提示词、老数据）不拦也不提
+        assert.deepEqual(pastedMismatch(readNewBook({}).copied, '大纲', { draft: true }), { error: '', note: '' });
     });
 
     test('重开时整理定案那一行的说明', () => {

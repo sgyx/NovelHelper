@@ -1,6 +1,6 @@
 # 开新书：新建小说世界书与导入已有大纲
 
-> 类别：book · 更新：2026-12-18 · 状态：已实现（1.21.0 导入大纲多了「改写原作」的底稿）
+> 类别：book · 更新：2026-12-29 · 状态：已实现（1.21.0 导入大纲多了「改写原作」的底稿）
 
 开新书 = 在一个「还不属于任何作品」的讨论对话里聊定方案，然后点「新建小说世界书」，
 让模型把讨论整理成一本作品世界书（条目组成见 `doc/book/worldbook_entries.md`），绑定到这个对话，再「开第一卷」。
@@ -40,11 +40,14 @@
   │    splitDraft(大纲框) → reviseRange(上次的 through) → runTask(json)
   │    → mergeDraft → joinDraft 回填大纲框 → revisionSummary
   ├─ 第二步 build 按钮
-  │    普通：buildFromMaterial → runTask('buildBook', BUILD_BOOK_INSTRUCTIONS, json) → proposedEntries
+  │    普通：materialRequest → runTask('buildBook', BUILD_BOOK_INSTRUCTIONS, json) → readMaterialReply → proposedEntries
   │          现成世界书再过 supplementSpecs；借设定勾了文风再加一条 STYLE_TITLE 常驻条目
-  │    导入：buildFromDraft → runTask(DRAFT_BUILD_INSTRUCTIONS) → parseDraftMap → assembleOutline → proposedEntries
+  │    导入：draftRequest → runTask(DRAFT_BUILD_INSTRUCTIONS) → readDraftReply → parseDraftMap → assembleOutline → proposedEntries
   │          改写原作再加 ADAPT_BUILD_NOTE → parseAdaptKeep(data.keep) → 有 keep 多两条：前情提要、当前剧情状态
   │    → renderRows（每条一个可编辑框，清空 = 跳过）→ saveState({ build })
+  ├─ 第二步在别的对话里做（1.34.0）
+  │    copyPrompt → buildRequest → llm.js taskPromptText → 剪贴板；saveState({ copied: 资料指纹 })
+  │    readReply → pastedMismatch → filterOutput(json) → readBuildReply → showBuilt（和 build 按钮同一条路）
   ├─ 「创建并绑定」
   │    rows 里非空的 → (现成世界书：sourceCopy + applySecretSplits + insertSecrets)
   │    → createNovelBook → bindBook → writeVolume({ role:'discussion', newBook:null, fromBook:null, draft 去掉 revised })
@@ -56,6 +59,18 @@
 
 两步共用路由 `buildBook`（设置里叫「生成作品世界书」，`maxTokens: 8192`）。第一步的附加要求取 `promptId: 'digest'`
 （导入大纲的「落修改」也用它），第二步取默认的 `buildBook`，秘密拆分取单独的 `wbSecrets`（作者给生成条目加的要求不该带进去）。
+
+## 第二步：在别的对话里生成再贴回来（1.34.0）
+
+为什么要有：后台请求不走酒馆正常聊天那套流程，靠聊天流程生效的脚本在这一步不起作用；作者要的是「这一步也在对话里做」。
+
+- **拼请求和读回复拆成两半**：`buildRequest`（`draftRequest` / `materialRequest`）和 `readBuildReply`（`readDraftReply` / `readMaterialReply`），弹窗自己发和贴回来的共用。改提示词或解析只改一处。
+- `taskPromptText`（`llm.js`）用的说明、附加要求、引导语、任务提醒和 `runTask` 是同一份，`tests/llm-empty.test.js` 对照着测。预设条目不带：目标对话的预设自己会带，再拼一遍就重复了。
+- 弹窗是模态的，去别的对话必须先关掉，所以复制时立刻 `saveState`；重开时有 `copied`、还没有条目就自动展开「粘贴模型的回复」。
+- `pastedMismatch`（`newbook-state.js`）：导入大纲的回复只有节号，大纲改过分节就错位，内容归到别的节还看不出来，所以拦下；普通定案的条目正文都在回复里，只提醒。没有 `copied` 时无从判断，不拦。
+- 先解析成功再 `clearPreview`：贴错东西时，之前生成好的条目还在。
+- 截断时不用 `TRUNCATED_JSON` 原句：那句让人调弹窗里的最大长度，管不到别的对话。
+- 复制不只用 `navigator.clipboard`：云酒馆走 http 时没有它，退回选中 + `execCommand`，再不行把文字留在框里。
 
 ## 第二步：模型输出与 `proposedEntries`
 
@@ -117,7 +132,8 @@ newBook = {
   name, material,            // 书名、定案资料（导入大纲的对话 material 存空串，大纲在 draft.revised）
   open, count,               // 没定论的事项、整理时讨论有几条消息
   build: { source, specs, map, keep, at },   // 第二步结果：按哪份资料生成、条目（含手改）、导入大纲的逐节去处、改写原作的 keep（1.21.0，没有是 null）
-  split: { source, items, tried, remaining }  // 现成世界书的秘密拆分
+  split: { source, items, tried, remaining },  // 现成世界书的秘密拆分
+  copied                     // 点「复制提示词」时那份资料的指纹（1.34.0），没点过是空串
 }
 ```
 
